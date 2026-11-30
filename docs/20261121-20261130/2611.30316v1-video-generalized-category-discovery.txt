@@ -1,0 +1,1366 @@
+Video Generalized Category Discovery
+Bardia Safaei
+Johns Hopkins University
+bsafaei1@jhu.edu
+Vishal M. Patel
+Johns Hopkins University
+vpatel36@jhu.edu
+Generalized Category Discovery (GCD) aims to catego-
+rize unlabeled data from both known and unknown classes
+using labeled data from only the known classes. While recent
+GCD methods have shown promise on static images, their
+performance degrades in videos due to temporal dynamics,
+larger intra-class variation, and the lack of temporal consis-
+tency in existing approaches. We introduce VideoGCD,
+a framework tailored for video action recognition under
+the GCD setting. Our method integrates (i) a partitioned
+Mixture-of-Experts module that encourages specialization
+for known and novel categories, (ii) a novel-class balanc-
+ing loss to reduce bias toward known classes, and (iii) a
+temporal optimal transport loss that promotes consistent
+routing across frames. Experiments on three video bench-
+marks demonstrate that VideoGCD significantly improves
+performance over existing GCD methods, particularly on
+novel categories. Our findings highlight the importance of
+combining temporal modeling and expert specialization for
+video GCD.
+1. Introduction
+In recent years, deep learning has achieved remarkable suc-
+cess in various visual recognition tasks, such as classifica-
+tion [21, 29], segmentation [4, 45], and object detection
+[14, 35], by training models on large datasets with full su-
+pervision. However, this approach assumes a closed-world
+setting where the categories seen during training match those
+encountered at test time. In many real-world applications
+such as autonomous driving or video surveillance, this as-
+sumption rarely holds. New classes may appear during de-
+ployment, and manual annotation is often costly or impracti-
+cal. Generalized Category Discovery (GCD) [34] addresses
+this challenge by leveraging a small labeled dataset of known
+classes together with a large unlabeled dataset containing
+both known and unknown classes. The goal is to correctly
+classify the known categories while discovering and group-
+ing the unknown ones, enabling recognition systems that can
+adapt without full supervision.
+The GCD problem has been explored through contrastive
+representation learning [7, 26, 34, 46], clustering-based
+discovery [24, 34], prototypical parametric classification
+All
+Novel
+Old
+32
+42
+52
+62
+72
+Accuracy (%)
+51.6
+43.1
+68.3
+46.6
+36.6
+66.2
+VideoGCD
+(Ours)
+SPTNet
+Figure 1. Average clustering accuracy on three benchmark datasets
+(UCF-101, HMDB-51, and Something-Something-V2) compared
+to the state-of-the-art method SPTNet. VideoGCD achieves sig-
+nificant improvements in overall performance, particularly on the
+Novel subset, demonstrating its strong generalization ability for the
+GCD task.
+[1, 15, 39], and prompt learning [27, 47]. While these meth-
+ods have shown strong performance on static image datasets,
+their extension to video remains underexplored. Videos
+introduce unique challenges such as temporal redundancy,
+stronger intra-class variation, motion blur, and background
+clutter, all of which amplify pseudo-label noise and make
+novel category discovery more difficult. Moreover, existing
+image-based GCD methods do not enforce temporal consis-
+tency across frames, which is crucial for coherent representa-
+tion learning in videos [41]. Compounding these challenges,
+the GCD setting introduces an additional difficulty in videos:
+the strong supervision available for labeled known classes
+often dominates the learning process, causing the model to
+bias its representations toward known categories while under-
+utilizing unlabeled samples that may belong to novel classes.
+In addition, video data exhibits strong temporal redundancy,
+where frames belonging to the same action should ideally
+produce consistent representations. However, frame-level
+features may fluctuate due to background frames, motion
+blur, or noisy predictions, leading to unstable similarity rela-
+tionships across time. Such instability can negatively affect
+clustering and category discovery in video models.
+To address these challenges, we propose VideoGCD,
+a framework for generalized category discovery in video
+arXiv:2611.30316v1  [cs.CV]  23 Nov 2026
+
+
+action recognition.
+VideoGCD introduces a partitioned
+mixture-of-experts architecture that encourages balanced ca-
+pacity allocation for both known and novel categories while
+maintaining a shared backbone representation. To stabilize
+expert utilization during training, we introduce a balancing
+objective and a novel-class balancing loss, denoted as Lbal
+and Lncb, which encourage equitable expert activation and
+ensure that unlabeled samples receive sufficient learning sig-
+nal. To further improve stability in video representations, we
+introduce a temporal consistency objective based on optimal
+transport, denoted as Ltot, which aligns routing distributions
+across consecutive frames and encourages temporally coher-
+ent expert assignments. Combined with the standard con-
+trastive learning objective, these components form a unified
+framework that promotes temporally stable representations
+for video-based category discovery.
+In summary, this work makes the following contributions:
+• We provide the first systematic analysis of generalized cat-
+egory discovery in the context of video action recognition,
+highlighting key challenges related to temporal dynamics
+and feature domain gap.
+• We propose VideoGCD, a framework that integrates a
+partitioned Mixture-of-Experts architecture, a novel-class
+balancing loss, and a temporal optimal transport loss to
+address key challenges in video GCD.
+• Through extensive experiments on UCF-101, HMDB-
+51, and Something-Something-V2, we demonstrate that
+VideoGCD consistently outperforms state-of-the-art GCD
+baselines, especially in novel class discovery (see Fig. 1).
+2. Related Work
+Generalized Category Discovery (GCD) GCD [19, 31, 33,
+34, 43, 48] addresses the challenge of learning from partially
+labeled datasets where the unlabeled set may contain both
+known and novel categories. Early work, such as ORCA
+[5] addressed the bias toward seen classes by introducing
+an uncertainty-adaptive margin that balances the learning
+of discriminative features for known and novel categories,
+hence reducing the gap in intra-class variance. DCCL [26]
+improved clustering by alternating between estimating vi-
+sual concepts and learning their representations, using a
+dynamic concept generation and update mechanism to main-
+tain consistency during training. More recent approaches
+have moved toward parametric classifiers and improved fine-
+tuning strategies. In SimGCD [39], the authors utilize a para-
+metric classification objective with entropy regularization.
+AdaptGCD [27] extended this idea by introducing adapter
+tuning for better adaptation to the target dataset. Unlike
+AdaptGCD, which is designed for static images, VideoGCD
+addresses video-specific challenges through novel-class ex-
+pert balancing and temporally consistent frame-level rout-
+ing using partition-aware optimal transport. Prompt-based
+methods such as SPTNet [36] employed spatial prompts to
+maintain discriminative features, while SelEx [28] adopted
+hierarchical semi-supervised clustering to improve discovery
+on fine-grained datasets. While these methods have shown
+strong performance on static image datasets, they do not
+explicitly address the additional challenges introduced by
+video data, such as temporal consistency and larger domain
+gap, motivating our proposed framework.
+Video Action Recognition A wide range of approaches
+have been explored for video action recognition [25, 37, 38,
+40], each emphasizing different aspects of spatiotemporal
+modeling. Early convolutional methods include I3D [6]
+that uses 3D convolutions to capture motion, and TSM [18]
+which adapts 2D convolutions with temporal shifts. SlowFast
+[11] employs two parallel pathways: a slow branch that
+samples frames sparsely to focus on spatial details, and a
+fast branch that processes frames more densely to better
+capture motion and other short-term temporal patterns. TPN
+[42] focused on improving the integration of multi-level
+features. More recently, transformer-based models such
+as Video Swin Transformer [20] and VideoMAE [32] have
+achieved strong results by leveraging large-scale pretraining
+to build richer video representations.
+Mixture of Experts (MoE) The Mixture of Experts
+framework increases model capacity by splitting the input
+space into multiple regions and assigning each region to
+a dedicated expert network. A gating module selects the
+most relevant experts for each input, and their outputs are
+combined to produce the final prediction [3, 23, 49]. This
+design allows experts to specialize on different parts of the
+data distribution and has been widely adopted in various
+applications.
+In our framework, we leverage a partitioned MoE archi-
+tecture to encourage balanced capacity allocation for both
+known and novel categories in the generalized category dis-
+covery setting. The backbone video encoder is adapted using
+parameter-efficient fine-tuning (LoRA) to allow lightweight
+adaptation while keeping most pretrained parameters fixed.
+3. Preliminaries
+Video Generalized Category Discovery. We define a video
+dataset D = DL ∪DU, where DL = {(vi, yi) | vi ∈V, yi ∈
+YL} is the labeled subset containing videos from a set of
+known action classes YL, and DU = {vj | vj ∈V} is
+the unlabeled subset. The labels for DU are drawn from
+YU = YL ∪YN, where YN = YU \ YL represents novel
+classes not seen in DL. We denote the total number of
+classes as K = |YU| = |YL| + |YN|. Each video v ∈V is
+a sequence of T frames v = {f1, f2, . . . , fT }. The goal of
+Video GCD is to train a model Fθ(·) using both DL and DU
+so that it can (1) correctly classify videos from the known
+classes YL, and (2) automatically discover and cluster videos
+from the novel classes YN. This problem is more challenging
+
+
+than the image-based GCD setting because videos introduce
+challenges such as temporal dynamics, long-range dependen-
+cies, and intra-class variation. Furthermore, video backbones
+are often pretrained on smaller, action-centric datasets (e.g.,
+Kinetics), which creates a larger domain gap. These factors
+make clustering and category discovery significantly harder.
+Overview of SimGCD. Our method builds on SimGCD [39],
+a parametric GCD approach that jointly learns discriminative
+representations and class prototypes using both labeled and
+unlabeled data.
+Representation learning. SimGCD employs supervised
+and self-supervised contrastive learning. Given two aug-
+mented views vi and v′
+i of the same video, the unsupervised
+contrastive loss is calcualted as:
+  \mat h
+c
+al 
+{
+L}_
+{ \te
+xt {un
+s up
+}} = 
+\
+frac {1}{|
+B |}
+ \sum _{i \in B} - \log \frac {\exp (z_i^\top z_i' / \tau _u)}{\sum _{j \neq i} \exp (z_i^\top z_j' / \tau _u)} , 
+where zi = G(F(vi)) is the normalized feature from the
+backbone F(·) and projector G(·), and τu is the temperature.
+For labeled videos, positives are defined by class labels:
+  \m a
+t
+hcal
+ 
+{L}_
+{
+\tex
+t
+ {su
+p }} 
+= \fra
+c {
+1}{|B
+_
+l|} \sum _
+{ i 
+\in B_l} \frac {1}{|\mathcal {N}_i|} \sum _{k \in \mathcal {N}_i} - \log \frac {\exp (z_i^\top z_k' / \tau _c)} {\sum _{j \neq i} \exp (z_i^\top z_j' / \tau _c)} , 
+where Ni is the set of labeled videos of the same class.
+The total representation loss is Lrep = λLsup +(1−λ)Lunsup.
+Prototypical classification. A set of prototypes C =
+{c1, . . . , cK} represent all known and novel classes. Predic-
+tions are obtained via cosine similarity:
+  p_
+i
+^
+{(k)} 
+= \frac
+ 
+{\ exp (h
+_ i^\top c_k / \tau _s)} {\sum _{k'} \exp (h_i^\top c_{k'} / \tau _s)} , 
+(1)
+where hi = F(vi) is the feature for video vi and τs is the
+temperature. The classification loss is
+  \m a
+t
+hcal
+ 
+{L}_
+{\tex t { c l
+s}}
+ 
+= \
+frac
+ { 1}{ | B_l|} \sum _{i \in B_l} \ell (y_i, p_i) + \frac {1}{|B|} \sum _{i \in B} \ell (q_i', p_i) - \epsilon H(\bar {p}) , 
+where q′
+i is the soft pseudo-label for unlabeled videos, and
+H(¯p) = −P
+k ¯p(k) log ¯p(k) is an entropy regularizer on the
+average class prediction ¯p to avoid prototype collapse.
+The final SimGCD loss for videos is Lbase = Lrep + Lcls.
+Optimal Transport (OT). OT provides a way to transform
+one probability distribution into another at the lowest possi-
+ble cost. Given two discrete probability distributions p ∈Rn
+and q ∈Rm, and a cost function c(xi, yj) that measures
+the cost of moving mass from xi to yj, the OT problem is
+defined as:
+  \b eg i
+n {
+aligne
+d
+}
+ W(
+p
+,
+ q)
+ = \m in _{\m u 
+\in 
+\
+m
+athb b { R}^
+{
+n
+ \ti me s m}} & \sum _{i=1}^n \sum _{j=1}^m c(x_i, y_j) \mu (i,j) \\ \text {s.t.} \quad & \sum _j \mu (i,j) = p_i, \quad \sum _i \mu (i,j) = q_j, \end {aligned} 
+where µ(i, j), known as the transport plan, indicates how
+much mass is moved from xi to yj. The Wasserstein dis-
+tance W(p, q) gives the total cost of aligning p and q. To
+make the optimization stable and computationally efficient,
+entropic regularization [8] is usually included, and the prob-
+lem is solved using the Sinkhorn algorithm [9]. In this work,
+we use OT along the temporal dimension to match expert
+assignments across different frames of the same video. We
+construct a partition-aware cost matrix that penalizes incon-
+sistencies both across time and between expert partitions
+(e.g., known vs. novel experts). This temporal OT encour-
+ages stable and consistent routing over time and reduces
+noise in the learned video representations.
+4. Proposed Method: VideoGCD
+In this section, we detail our framework for the Video GCD
+problem. Our approach builds on SimGCD [39], which
+has shown strong results on image-based GCD. However,
+SimGCD is not designed for videos, and in its original form,
+only finetunes the last transformer block and the projec-
+tor. While this strategy works for images, it is suboptimal
+for videos. Video models often face a larger domain gap
+between pretraining and target datasets and must handle
+temporal dependencies that SimGCD does not address. To
+overcome these issues, we extend the video backbone with
+MoE modules inserted in the last M layers, inspired by their
+success in open-world learning frameworks [10, 27, 44]. We
+further utilize two balancing losses that stabilize the routing
+mechanism and ensure that unlabeled novel-class samples re-
+ceive sufficient training signal, as these samples are typically
+weaker in supervision. We also introduce a temporal optimal
+transport (TOT) loss to enforce consistent expert assign-
+ments across frames. In our implementation, we adapt the
+pretrained backbone using parameter-efficient fine-tuning
+(LoRA), while keeping most backbone parameters frozen.
+(see Fig. 2).
+4.1. Mixture-of-Experts (MoE) Design
+We incorporate MoE modules into the last M transformer
+blocks of the video backbone. Each MoE module operates at
+the frame level, dynamically routing tokens across a set of E
+experts based on frame-global features as follows. The same
+set of E experts is shared across all temporal positions; only
+the routing probabilities are computed at the frame level.
+Given an input sequence of patch tokens x ∈RB×N×D,
+where B is the batch size, N = T ·Hp·Wp is the total number
+of tokens, and D is the feature dimension, we reshape x into
+  x \i n \ma
+t h bb {R}^{B \times T \times S \times D}, \quad S = H_p \cdot W_p, 
+where T is the number of temporal bins and S is the number
+of spatial patches per frame. For each frame t = 1, . . . , T,
+we compute the frame-global feature by averaging over the
+
+
+Video data
+LayerNorm
+Multi-Head 
+Attention
+MoE
+Adapters
+MLP
+LN
+Pooling
+...
+GELU
+GELU
+GELU
+Known Experts
+Novel Experts
+Router
+...
+...
+Temporal OT Loss
+Novel-Class Loss
+Average across samples from
+novel and
+known classes
+Average across all samples
+and all frames
+Balancing 
+Loss
+Trainable
+Frozen
+Mixture of Experts
+Module
+Figure 2. Overview of the proposed VideoGCD framework for Generalized Category Discovery (GCD) in video action recognition. Frame-
+global representations (g1, gt, gT ) are obtained via temporal pooling and routed through the MoE module, which consists of known and
+novel experts. The router predicts expert assignment probabilities, and each expert applies low-rank adapters (Ue, Ve) for parameter-efficient
+fine-tuning. Three auxiliary losses are used: (i) Balancing Loss promotes uniform expert usage, (ii) Novel-Class Balancing Loss ensures
+sufficient learning signal for novel-class experts, and (iii) Temporal OT Loss enforces consistent expert assignments across frames. The
+updated representations are integrated back into the transformer backbone. For simplicity, LoRA fine-tuning on the multi-head attention
+modules is not shown.
+spatial patches: gt = 1
+S
+PS
+s=1 xt,s where gt ∈RB×D. Then,
+a gating network Wg predicts the routing weights over E
+experts for each frame as follows:
+  \ pi _t =
+ \tex
+t
+ 
+{
+so f tmax}\left ( \frac {W_g g_t}{\tau } \right ), \quad \pi _t \in \mathbb {R}^{B \times E}, 
+where Wg ∈RE×D and τ is a temperature.
+Each ex-
+pert e applies a low-rank residual transformation to the
+frame-global feature as ∆(e)
+t
+= U (e) GELU
+ V (e)gt
+
+where
+V (e) ∈RD×r and U (e) ∈Rr×D are the expert projec-
+tion matrices with rank r ≪D. The value of r is set to
+4 in our experiments. The MoE residual update is a mix-
+ture of all experts weighted by their routing probabilities:
+∆t = PE
+e=1 π(e)
+t
+∆(e)
+t . Finally, the residual update is broad-
+cast back to all spatial patches of the frame t and added to
+the input tokens:
+  y_ { t,s} = x_
+{ t ,s } + \alpha \, \Delta _t, \quad s = 1, \dots , S. 
+Here α is a fixed scaling value which we set to 0.1. This
+frame-wise design allows each expert to specialize in differ-
+ent parts of the data distribution, while the gating mechanism
+selects appropriate experts for each frame.
+4.2. Balancing Loss (Lbal
+The goal of Lbal is to prevent expert collapse by encouraging
+a balanced use of all experts, a common objective in the MoE
+literature [22]. We use the routing probabilities πt ∈RB×E,
+and compute the average routing probability across the entire
+batch and all frames as:
+  \
+o
+m e g
+a
+ 
+_e 
+=
+ 
+\fr
+ac {
+1}{ B
+ \ cd o t T } \sum _{b=1}^{B} \sum _{t=1}^{T} \pi _{b,t}^{(e)}, \quad e = 1, \dots , E. 
+We then enforce that this average distribution is close to the
+uniform distribution qe = 1
+E where e = 1, . . . , E. The loss
+is defined as the KL divergence between the average routing
+distribution and the uniform distribution:
+  \m a thcal {L }
+_
+{
+\te
+xt {b al
+}}
+ = D_{\mathrm {KL}}(\omega \; \| \; q) = \sum _{e=1}^{E} \omega _e \log \frac {\omega _e}{q_e}. 
+This loss ensures that, on average, all experts are utilized
+evenly, enhancing the robustness of learned representations.
+However, it does not explicitly account for the imbalance
+between labeled known samples and unlabeled samples that
+may correspond to novel classes. The novel-class balancing
+loss complements this objective by encouraging separate
+groups of experts to receive sufficient training signal from
+both known and novel samples. Lbal balances expert utiliza-
+tion rather than the semantic class distribution. Its statistics
+are aggregated over B × T routing observations and only
+E = 8 experts, so full class coverage within each mini-batch
+is not required.
+4.3. Novel-Class Balancing Loss (Lncb
+Since samples from known classes are partially labeled, they
+receive much stronger supervision than unlabeled novel-
+class samples, which only benefit from weaker unsupervised
+
+
+signals. As a result, the model can easily become biased
+toward known classes, diminishing the contribution of novel-
+class samples to the learned feature representations. To ad-
+dress this issue, we introduce the novel-class balancing loss
+Lncb, which ensures that experts dedicated to novel classes
+receive sufficient training signal. We explicitly partition the
+E experts into two equal groups: the set of known-class
+experts Eknown and the set of novel-class experts Enovel. For
+labeled data, we use the ground-truth labels, and for unla-
+beled data, we use pseudo-labels to determine whether a
+sample belongs to a known or novel class. We then compute
+the average routing probabilities for each group:
+  \beg
+i
+n
+ 
+{aligned
+}
+ \omega ^{\t
+ext 
+{kn o
+wn}}_e
+ 
+&
+=
+ \frac {
+1
+}{|\mathcal 
+{D}_
+{\t ext {known}}|} \sum _{(b,t) \in \mathcal {D}_{\text {known}}} \pi _{b,t}^{(e)}, \\ \omega ^{\text {novel}}_e &= \frac {1}{|\mathcal {D}_{\text {novel}}|} \sum _{(b,t) \in \mathcal {D}_{\text {novel}}} \pi _{b,t}^{(e)}. \end {aligned} 
+We then encourage these distributions to match uniform
+targets over their respective expert groups:
+  \beg
+i
+n
+ 
+{
+aligned} 
+q ^ {\text 
+{k
+nown}}_e &
+= \beg
+i
+n
+ 
+{
+cases} \f
+r a c {1}{|
+\m
+athcal {E}_{\text {known}}|}, & e \in \mathcal {E}_{\text {known}}, \\ 0, & \text {otherwise}, \end {cases} \\[6pt] q^{\text {novel}}_e &= \begin {cases} \frac {1}{|\mathcal {E}_{\text {novel}}|}, & e \in \mathcal {E}_{\text {novel}}, \\ 0, & \text {otherwise}. \end {cases} \end {aligned} 
+In practice, the routing probabilities are considered within
+their corresponding known or novel expert partition when
+computing the balancing objective. The loss is finally defined
+as:
+  \m a thc
+a
+l {L}_ { \text {
+n cb}
+}
+ = D_{ \ mathrm 
+{KL}}\big (\omega ^{\text {known}} \; \| \; q^{\text {known}}\big ) + D_{\mathrm {KL}}\big (\omega ^{\text {novel}} \; \| \; q^{\text {novel}}\big ). 
+This encourages known-class samples to activate the known-
+class experts and novel-class samples to activate the novel-
+class experts, ensuring that novel categories have a distinct
+and reliable learning path.
+4.4. Temporal Optimal Transport Loss (Ltot
+To enforce temporal consistency in expert routing, we in-
+troduce the Temporal Optimal Transport loss Ltot. This
+loss encourages consecutive frames from the same video
+to activate similar experts, thereby stabilizing the learned
+representations over time. Let πb,t ∈RE denote the routing
+probability vector over the E experts for the b-th video in
+the batch at temporal step t. For consecutive time steps t and
+t+1, we measure the similarity of their routing distributions
+using the optimal transport (OT) cost:
+  \m at h
+cal
+ {C}(p,q
+)
+ 
+= \
+m
+i
+n _
+{\mu \ in \ Gamma (p,q)} \sum _{i=1}^{E} \sum _{j=1}^{E} \mu (i,j) \, C(i,j), 
+where p = πb,t and q = πb,t+1. Here, µ ∈RE×E is the
+transport plan that determines how much probability mass
+is moved from expert i at time t to expert j at time t + 1.
+The set Γ(p, q) denotes all valid transport plans that
+satisfy the marginal constraints P
+j µ(i, j)
+=
+pi and
+P
+i µ(i, j) = qj. The cost matrix C ∈RE×E penalizes
+changes in expert assignments as follows: (i) C(i, i) = 0 for
+staying with the same expert, (ii) C(i, j) = cin for switching
+to another expert within the same partition (known or novel),
+and (iii) C(i, j) = ccross for switching across partitions. We
+set cin = 0.1 and ccross = 1. This partition-aware structure
+encourages consistent routing while allowing smooth tran-
+sitions when necessary. Finally, the temporal OT loss is
+averaged across all consecutive temporal bins and all videos
+in the batch:
+  \m a
+t
+hca l {
+L
+}
+_{t
+o t}
+ 
+= \
+frac {1 }{B(T-1)} \sum _{b=1}^{B} \sum _{t=1}^{T-1} \mathcal {C}(\pi _{b,t}, \pi _{b,t+1}). 
+Minimizing Ltot encourages the routing probabilities of con-
+secutive frames to remain similar, i.e., to have a low OT cost,
+which improves temporal consistency and the overall feature
+quality.
+4.5. Overall Loss and Training
+Our final training objective combines the SimGCD loss Lbase
+with the three MoE losses as follows:
+  \mathc a l {L} _ { \text {ove r all}} = \mathcal {L}_{\text {base}} + \beta \left ( \mathcal {L}_{bal} + \mathcal {L}_{ncb} + \mathcal {L}_{tot} \right ). 
+During training, we apply parameter-efficient fine-tuning
+(LoRA) to the Q, K, and V projection matrices of the trans-
+former backbone. This approach allows the model to adapt
+more effectively to the video GCD setting while preserving
+the generalization capability of the pretrained features.
+5. Experiments
+We conduct extensive experiments on three widely used
+video action recognition datasets, namely UCF-101 [30],
+HMDB-51 [17], and Something-Something-V2 (SS-V2)
+[12], to demonstrate the effectiveness of VideoGCD. All
+experiments are run with three different random seeds, and
+we report the average results. To ensure fair comparisons,
+we use the exact same pretrained VideoMAE backbone as
+the initialization for all GCD methods.
+Datasets. UCF-101 [30] contains 13,320 videos in 101 ac-
+tion categories and covers a wide range of scenes and record-
+ing conditions. HMDB-51 [17] includes 6,766 videos across
+51 action categories and is considered challenging due to
+heavy camera motion and background variations. Something-
+Something-V2 (SS-V2) [12] is a larger dataset with 220,847
+videos in 174 categories and focuses on fine-grained object
+interactions, requiring stronger temporal reasoning.
+
+
+Table 1. Comparison of different GCD methods on SS-V2, UCF-101 and HMDB-51. We report clustering accuracy (%) on the All, Old, and
+New class splits. Best results are shown in bold, and the second-best results are underlined. We run each experiment three times and report
+the average results. All compared methods start from the same pretrained video backbone.
+Method
+SS-V2
+UCF-101
+HMDB-51
+All
+Old
+New
+All
+Old
+New
+All
+Old
+New
+k-means [2]
+9.8
+10.4
+9.5
+24.4
+21.6
+25.7
+15.8
+12.5
+17.6
+RankStats+ [13]
+6.4
+5.6
+6.7
+21.7
+18.3
+23.3
+15.3
+‘12.8
+16.6
+GCD [34]
+15.4
+20.9
+12.8
+41.6
+51.7
+36.8
+26.3
+32.3
+23.0
+ORCA [5]
+25.1
+35.0
+20.2
+61.1
+77.6
+53.3
+39.1
+57.7
+29.1
+SimGCD [39]
+31.6
+40.8
+27.1
+64.1
+87.9
+52.7
+42.6
+70.6
+27.4
+AdaptGCD [27]
+31.4
+39.5
+27.4
+58.6
+76.1
+50.2
+39.6
+64.8
+26.0
+SPTNet [36]
+31.9
+41.2
+27.3
+61.4
+87.7
+48.8
+44.4
+67.8
+31.8
+VideoGCD (Ours)
+35.5
+43.3
+31.8
+74.5
+92.6
+65.8
+46.6
+71.2
+33.4
+Table 2. Ablation study on UCF-101 and HMDB-51 datasets. ✓indicates the inclusion of each loss component.
+Index
+Method
+LoRA
+Lbal
+Lncb
+Ltot
+UCF-101
+HMDB-51
+All
+Old
+New
+All
+Old
+New
+(1)
+SimGCD
+-
+–
+–
+–
+64.1
+87.9
+52.7
+42.6
+70.6
+27.4
+(2)
+SimGCD
+✓
+–
+–
+69.9
+88.2
+61.2
+43.3
+66.1
+30.9
+(3)
+VideoGCD
+✓
+✓
+–
+–
+72.6
+92.4
+63.1
+44.5
+67.2
+31.7
+(4)
+VideoGCD
+✓
+✓
+✓
+–
+72.7
+91.0
+64.0
+45.5
+71.7
+31.8
+(5)
+VideoGCD
+✓
+✓
+✓
+✓
+74.5
+92.6
+65.8
+46.6
+71.2
+33.4
+Following the standard GCD protocol, we split each
+dataset into disjoint sets of known and novel classes. Specif-
+ically, UCF-101 is divided into 50 known and 51 novel
+classes, HMDB-51 into 25 known and 26 novel classes, and
+SS-V2 into 87 known and 87 novel classes. For each dataset,
+half of the videos from the known classes are treated as la-
+beled, while the remaining videos from the known and all
+videos from the novel classes are used as unlabeled data.
+Evaluation Metrics.
+We follow standard practice [34,
+39] and report clustering accuracy (ACC) to measure
+model performance.
+Given the ground-truth labels y∗
+and predicted labels ˆy, ACC is computed as ACC =
+1
+P
+PP
+i=1 1 (y∗
+i = p(ˆyi)) , where P = |Du| is the number of
+unlabeled samples and p(·) is the optimal permutation that
+aligns the predicted clusters with the ground-truth classes.
+Following prior work, we report ACC on three subsets: All
+(all classes), Old (only known classes), and New (only novel
+classes).
+Implementation details. We adopt VideoMAE [32] as the
+video backbone, initialized with Kinetics-400 [16] pretrained
+weights. MoE modules are inserted into the last M = 2
+transformer blocks with E = 8 experts, and LoRA with rank
+r = 4 is applied to the Q, K, and V projection matrices of
+all transformer blocks. Models are trained for 500 epochs
+with a batch size of 96 using the AdamW optimizer and a
+cosine learning rate schedule starting at 5 × 10−4. We set
+β = 0.05 and λ = 0.65 for the auxiliary losses, and follow
+the official VideoMAE and SimGCD implementations for
+other details. All experiments are conducted on NVIDIA
+A6000 GPUs.
+Baselines. We compare VideoGCD against a range of state-
+of-the-art GCD methods, including ORCA [5], RankStats+
+[13], GCD [34], SimGCD [39], AdaptGCD [27], and SPT-
+Net [36]. We also compare with simple k-means [2] cluster-
+ing on pretrained model’s features. All baselines are trained
+and evaluated under the same dataset splits and evaluation
+protocol described above for a fair comparison. More details
+are in the supplementary material.
+5.1. Main Results
+Comparison with State-of-the-Art. As shown in Table 1,
+VideoGCD consistently outperforms existing GCD methods
+across all three datasets. Specifically, on UCF-101, our ap-
+proach achieves a substantial improvement of 10.4% in over-
+all accuracy compared to the next best method (SimGCD),
+and a 12.5% gain on novel classes, highlighting the effec-
+
+
+tiveness of our novel-class balancing loss to maintain strong
+learning path for unlabeled novel samples.
+Additionally, substantial improvements are observed on
+the challenging SS-V2 dataset, where VideoGCD improves
+overall accuracy by 3.6% and novel-class accuracy by 4.5%
+over SPTNet. Given the heavy camera motion and temporal
+variations in the SS-V2 dataset, this improvement shows
+the efficacy of the temporal OT loss in reducing prediction
+noise and enhancing temporal consistency. Performance
+on HMDB-51 shows similar gains where we outperform
+the second-best GCD method by 2.2% in overall accuracy.
+These results show that the combination of MoE-based ex-
+pert balancing, temporal consistency, and LoRA fine-tuning
+enables VideoGCD to effectively address the unique chal-
+lenges of video GCD, particularly for novel classes where
+other methods struggle.
+Table 3. Effect of backbone adaptation across GCD methods
+Method
+UCF-101
+HMDB-51
+All
+Old
+New
+All
+Old
+New
+GCD
+54.7
+61.7
+51.4
+32.7
+41.3
+28.1
+SimGCD
+69.9
+88.2
+61.2
+43.3
+66.1
+30.9
+AdaptGCD
+71.3
+88.7
+63.0
+44.7
+66.4
+33.0
+VideoGCD
+74.5
+92.6
+65.8
+46.6
+71.2
+33.4
+Table 4. Comparison of different methods on UCF-101 and HMDB-
+51 when the number of classes is not known a priori.
+Methods
+Known K
+UCF-101
+HMDB-51
+All
+Old New
+All
+Old New
+GCD
+✓
+41.6 51.7 36.8 26.3 32.3 23.0
+SimGCD
+✓
+64.1 87.9 52.7 42.6 70.6 27.4
+SPTNet
+✓
+61.4 87.7 48.8 44.4 67.8 31.8
+VideoGCD
+✓
+74.5 92.6 65.8 46.6 71.2 33.4
+GCD
+– (w/ Est.) 39.0 43.9 36.7 24.5 30.6 21.2
+SimGCD
+– (w/ Est.) 59.9 82.3 49.2 39.9 63.9 26.9
+SPTNet
+– (w/ Est.) 59.0 87.5 45.4 34.5 39.0 33.0
+VideoGCD – (w/ Est.) 72.5 94.3 62.1 41.0 66.6 27.2
+Ablation Study. In Table 2, we conduct ablation experi-
+ments on UCF-101 and HMDB-51 to evaluate the contri-
+bution of each component in VideoGCD. Starting from the
+SimGCD baseline (row 1), adding LoRA fine-tuning (row
+2) improves the accuracy on UCF-101 by 5.8%, showing its
+importance in bridging the domain gap between pretraining
+and target datasets. Incorporating the MoE modules with the
+balancing loss Lbal (row 3) and the novel-class balancing
+loss Lncb (row 4) further boosts performance, as these losses
+reduce expert collapse and ensure sufficient representation
+learning for novel classes. Finally, adding the temporal OT
+Table 5. Hyperparameter analysis on HMDB-51: Accuracy (%)
+and improvement over the corresponding baseline setting on All,
+New, and Old classes.
+Hyperparam. Value
+Accuracy (%)
+Improvement (%)
+All New Old ∆All ∆New ∆Old
+β
+0
+43.3 30.9 66.1
+–
+–
+–
+0.01
+47.1 32.0 75.0 +3.8
++1.1
++8.9
+0.05
+46.6 33.4 71.2 +3.3
++2.5
++5.1
+0.1
+47.4 33.6 73.1 +4.1
++2.7
++7.0
+0.5
+46.3 32.0 73.0 +3.0
++1.1
++6.9
+M
+0
+43.3 30.9 66.1
+–
+–
+–
+1
+46.6 32.2 73.4 +3.3
++1.3
++7.3
+2
+46.6 33.4 71.2 +3.3
++2.5
++5.1
+4
+46.1 31.1 73.7 +2.8
++0.2
++7.6
+8
+44.9 31.0 70.4 +1.6
++0.1
++4.3
+E
+0
+43.3 30.9 66.1
+–
+–
+–
+2
+46.1 31.9 72.2 +2.8
++1.0
++6.1
+4
+47.1 32.9 73.3 +3.8
++2.0
++7.2
+6
+46.3 32.0 73.0 +3.0
++1.1
++6.9
+8
+46.6 33.4 71.2 +3.3
++2.5
++5.1
+loss Ltot (row 5) provides the largest gain on HMDB-51 and
+additional improvements on UCF-101 by enhancing tempo-
+ral consistency. The results confirm that each component
+contributes to GCD performance, with the full VideoGCD
+model achieving the best accuracy across all splits.
+Effect of Backbone Adaptation. Table 3 evaluates the im-
+pact of applying parameter-efficient backbone adaptation
+using LoRA to several GCD methods that typically update
+the final block of the network. We observe consistent im-
+provements across all baselines when backbone adaptation is
+enabled. Importantly, even under the same backbone adapta-
+tion setting, our proposed VideoGCD framework continues
+to show substantial improvements over the baselines on both
+UCF-101 and HMDB-51. This indicates that the gains are
+not attributed to backbone adaptation alone, but stem from
+the proposed mechanisms for balanced expert specialization
+and temporal consistency.
+Robustness to Unknown Class Number. In many real-
+world scenarios, the total number of categories is not known
+in advance. To evaluate this setting, we follow the class num-
+ber estimation strategy used in [34] and compare VideoGCD
+with other methods when the number of classes is unknown.
+As shown in Table 4, the performance of all methods drops
+slightly compared to the setting with a known class number.
+However, VideoGCD still achieves the highest accuracy on
+both UCF-101 and HMDB-51, with 72.5% and 41.0% over-
+all accuracy respectively, compared to the next best method
+SimGCD at 59.9% and 39.9%. This margin demonstrates
+that our approach remains consistently stronger even under
+this more challenging setting, confirming its robustness to
+the realistic case where the number of categories must be
+estimated rather than provided a priori.
+Sensitivity to Hyperparameters. We analyze the effect of
+
+
+three key hyperparameters, namely balancing loss weight
+β, number of MoE layers M, and number of experts E on
+HMDB-51. Table 5 summarizes the results. In all cases, the
+model shows consistent gains over the baseline configura-
+tion, indicating robustness to a range of settings. Varying β
+controls the relative strength of the regularization terms. Per-
+formance improves with small values and peaks at β=0.1,
+beyond which we observe marginal drops. This suggests
+that the regularization is beneficial but may lead to dimin-
+ishing returns when overemphasized. For the number of
+MoE layers, M=1 and M=2 provide the best trade-off be-
+tween complexity and performance. Deeper configurations
+(M=4, M=8) yield slightly lower results, but the degrada-
+tion is minimal. Increasing the number of experts E leads to
+consistent improvements up to E=4, after which the trend
+flattens or slightly declines. This behavior is likely due to
+over-partitioning or reduced expert utility at larger values.
+Overall, we observe that the proposed method is not overly
+sensitive to hyperparameter choices, and strong performance
+can be achieved with moderate settings.
+Table 6. Effect of different temporal consistency losses. Our
+partition-aware OT loss outperforms alternatives.
+Temporal Loss
+UCF-101
+HMDB-51
+All
+Old New
+All
+Old New
+No temporal loss
+72.7 91.0 64.0 45.5 71.7 31.8
+KL divergence
+73.7 91.7 65.3 45.9 71.8 32.5
+OT (uniform cost)
+73.9 92.1 65.1 46.2 70.6 33.2
+OT (partition-aware) 74.5 92.6 65.8 46.6 71.2 33.4
+Different Temporal Consistency Losses. To assess the im-
+pact of our temporal consistency formulation, we compare
+the proposed partition-aware optimal transport (OT) loss
+against several alternatives in Table 6. Removing the tempo-
+ral loss leads to a notable performance drop on both UCF-
+101 and HMDB-51, highlighting the importance of aligning
+frame-level routing decisions. Incorporating a simple frame-
+level KL divergence improves performance but remains sub-
+optimal. Using OT with a uniform cost matrix yields further
+gains by allowing flexible alignment between routing distri-
+butions; however, it treats all expert transitions equally. In
+contrast, our partition-aware OT loss introduces a structured
+cost that penalizes transitions across partitions (e.g., from
+known to novel experts or vice versa) more severely. This
+design encourages temporally consistent and semantically
+coherent expert routing, resulting in performance improve-
+ments across nearly all subsets and datasets. These findings
+validate the effectiveness of our proposed loss formulation.
+Empirical Validation of Balancing Losses. To validate the
+effect of our balancing losses, we visualize the per-expert
+routing probabilities for old and novel class samples on
+HMDB-51 in Fig. 3. Without any balancing loss, routing col-
+lapses onto experts E2 and E7, leaving most experts unused.
+Figure 3. Empirical validation of balancing losses
+Figure 4. Known/Novel expert ratio in MoE
+Adding Lbal resolves this collapse, producing a uniform dis-
+tribution across all experts. Adding Lncb further introduces a
+clear separation: Known experts (E1-E4) are activated for
+old samples, while novel experts (E5-E8) are activated for
+novel samples. These results confirm that Lbal effectively
+prevents expert collapse, and Lncb ensures that novel-class
+samples are routed through dedicated experts, providing a
+reliable learning path for novel category discovery.
+Known/Novel Expert Ratio in MoE. In Fig. 4, we show
+that the ratio of known and novel experts in our MoE module
+is flexible and has little correlation with the known/novel
+class split in the GCD setting. Specifically, we vary the
+known-to-novel expert ratio from 1:3 to 3:1 on HMDB-51
+and SSv2. We observe that the performance remains robust
+across all expert ratios and consistently outperforms the
+baseline without MoE.
+6. Conclusion
+In this paper, we introduced VideoGCD, a framework for
+generalized category discovery in video action recognition.
+Our approach is motivated by two key challenges in video
+GCD: the bias toward labeled known classes caused by
+stronger supervision, and the temporal instability of frame-
+level representations in video data. To address these is-
+sues, VideoGCD encourages balanced expert specialization
+while enforcing temporal consistency in the learning pro-
+cess, enabling the model to better allocate capacity for both
+known and novel categories. Comprehensive experiments
+on three benchmark datasets demonstrate that VideoGCD
+consistently improves performance over existing approaches
+and remains effective even when the number of categories
+is unknown. As part of future work, we plan to investigate
+the use of additional modalities such as optical flow and
+audio, as well as synthetic video data, to further enhance
+representation learning and advance generalized category
+discovery in videos.
+
+
+References
+[1] Wenbin An, Feng Tian, Qinghua Zheng, Wei Ding, QianYing
+Wang, and Ping Chen. Generalized category discovery with
+decoupled prototypical network. In Proceedings of the AAAI
+Conference on Artificial Intelligence, pages 12527–12535,
+2023.
+[2] David Arthur and Sergei Vassilvitskii. k-means++: The ad-
+vantages of careful seeding. Technical report, Stanford, 2006.
+[3] Weilin Cai, Juyong Jiang, Fan Wang, Jing Tang, Sunghun
+Kim, and Jiayi Huang. A survey on mixture of experts in
+large language models. IEEE Transactions on Knowledge
+and Data Engineering, 2025.
+[4] Hu Cao, Yueyue Wang, Joy Chen, Dongsheng Jiang, Xi-
+aopeng Zhang, Qi Tian, and Manning Wang. Swin-unet:
+Unet-like pure transformer for medical image segmentation.
+In European conference on computer vision, pages 205–218.
+Springer, 2022.
+[5] Kaidi Cao, Maria Brbic, and Jure Leskovec. Open-world
+semi-supervised learning. In International Conference on
+Learning Representations, 2022.
+[6] Joao Carreira and Andrew Zisserman. Quo vadis, action
+recognition? a new model and the kinetics dataset. In pro-
+ceedings of the IEEE Conference on Computer Vision and
+Pattern Recognition, pages 6299–6308, 2017.
+[7] Sua Choi, Dahyun Kang, and Minsu Cho. Contrastive mean-
+shift learning for generalized category discovery. In Proceed-
+ings of the IEEE/CVF Conference on Computer Vision and
+Pattern Recognition, pages 23094–23104, 2024.
+[8] Christian Clason, Dirk A Lorenz, Hinrich Mahler, and
+Benedikt Wirth. Entropic regularization of continuous opti-
+mal transport problems. Journal of Mathematical Analysis
+and Applications, 494(1):124432, 2021.
+[9] Cuturi M Sinkhorn Distances. Lightspeed computation of
+optimal transport. Advances in neural information processing
+systems, 26(2292-2300):5, 2013.
+[10] Zhenbang Du, Jiayu An, Yunlu Tu, Jiahao Hong, and Dongrui
+Wu. Mixture-of-experts for open set domain adaptation: A
+dual-space detection approach. IEEE Transactions on Artifi-
+cial Intelligence, 2025.
+[11] Christoph Feichtenhofer, Haoqi Fan, Jitendra Malik, and
+Kaiming He. Slowfast networks for video recognition. In
+Proceedings of the IEEE/CVF international conference on
+computer vision, pages 6202–6211, 2019.
+[12] Raghav Goyal, Samira Ebrahimi Kahou, Vincent Michal-
+ski, Joanna Materzynska, Susanne Westphal, Heuna Kim,
+Valentin Haenel, Ingo Fruend, Peter Yianilos, Moritz Mueller-
+Freitag, et al. The” something something” video database for
+learning and evaluating visual common sense. In Proceed-
+ings of the IEEE international conference on computer vision,
+pages 5842–5850, 2017.
+[13] Kai Han, Sylvestre-Alvise Rebuffi, Sebastien Ehrhardt, An-
+drea Vedaldi, and Andrew Zisserman. Autonovel: Automati-
+cally discovering and learning novel visual categories. IEEE
+Transactions on Pattern Analysis and Machine Intelligence,
+44(10):6767–6781, 2021.
+[14] Kaiming He, Georgia Gkioxari, Piotr Doll´ar, and Ross Gir-
+shick. Mask r-cnn. In Proceedings of the IEEE international
+conference on computer vision, pages 2961–2969, 2017.
+[15] Zhanxuan Hu, Yu Duan, Yaming Zhang, Rong Wang, and
+Feiping Nie. Prototypical classifier with distribution consis-
+tency regularization for generalized category discovery: A
+strong baseline. Neural Networks, 182:106908, 2025.
+[16] Will Kay, Joao Carreira, Karen Simonyan, Brian Zhang,
+Chloe Hillier, Sudheendra Vijayanarasimhan, Fabio Viola,
+Tim Green, Trevor Back, Paul Natsev, et al. The kinetics hu-
+man action video dataset. arXiv preprint arXiv:1705.06950,
+2017.
+[17] Hildegard Kuehne, Hueihan Jhuang, Est´ıbaliz Garrote,
+Tomaso Poggio, and Thomas Serre. Hmdb: a large video
+database for human motion recognition. In 2011 International
+conference on computer vision, pages 2556–2563. IEEE,
+2011.
+[18] Ji Lin, Chuang Gan, and Song Han. Tsm: Temporal shift
+module for efficient video understanding. In Proceedings of
+the IEEE/CVF international conference on computer vision,
+pages 7083–7093, 2019.
+[19] Yuanpei Liu, Zhenqi He, and Kai Han. Hyperbolic category
+discovery. In Proceedings of the Computer Vision and Pattern
+Recognition Conference, pages 9891–9900, 2025.
+[20] Ze Liu, Jia Ning, Yue Cao, Yixuan Wei, Zheng Zhang,
+Stephen Lin, and Han Hu. Video swin transformer. In Pro-
+ceedings of the IEEE/CVF conference on computer vision and
+pattern recognition, pages 3202–3211, 2022.
+[21] Dengsheng Lu and Qihao Weng. A survey of image classifi-
+cation methods and techniques for improving classification
+performance. International journal of Remote sensing, 28(5):
+823–870, 2007.
+[22] Tongxu Luo, Jiahe Lei, Fangyu Lei, Weihao Liu, Shizhu
+He, Jun Zhao, and Kang Liu. Moelora: Contrastive learning
+guided mixture of experts on parameter-efficient fine-tuning
+for large language models. arXiv preprint arXiv:2402.12851,
+2024.
+[23] Saeed Masoudnia and Reza Ebrahimpour. Mixture of experts:
+a literature survey. Artificial Intelligence Review, 42(2):275–
+293, 2014.
+[24] Jona Otholt, Christoph Meinel, and Haojin Yang. Guided
+cluster aggregation: A hierarchical approach to generalized
+category discovery. In Proceedings of the IEEE/CVF Winter
+Conference on Applications of Computer Vision, pages 2618–
+2627, 2024.
+[25] Hieu H Pham, Louahdi Khoudour, Alain Crouzil, Pablo
+Zegers, and Sergio A Velastin. Video-based human action
+recognition using deep learning: a review. arXiv preprint
+arXiv:2208.03775, 2022.
+[26] Nan Pu, Zhun Zhong, and Nicu Sebe. Dynamic conceptional
+contrastive learning for generalized category discovery. In
+Proceedings of the IEEE/CVF conference on computer vision
+and pattern recognition, pages 7579–7588, 2023.
+[27] Yuxun Qu, Yongqiang Tang, Chenyang Zhang, and Wensheng
+Zhang. Adaptgcd: Multi-expert adapter tuning for generalized
+category discovery. arXiv preprint arXiv:2410.21705, 2024.
+[28] Sarah Rastegar, Mohammadreza Salehi, Yuki M Asano, Hazel
+Doughty, and Cees GM Snoek.
+Selex: Self-expertise in
+
+
+fine-grained generalized category discovery. In European
+Conference on Computer Vision, pages 440–458. Springer,
+2024.
+[29] Bardia Safaei, VS Vibashan, Celso M de Melo, Shuowen Hu,
+and Vishal M Patel. Open-set automatic target recognition.
+In ICASSP 2023-2023 IEEE International Conference on
+Acoustics, Speech and Signal Processing (ICASSP), pages
+1–5. IEEE, 2023.
+[30] Khurram Soomro, Amir Roshan Zamir, and Mubarak Shah.
+Ucf101: A dataset of 101 human actions classes from videos
+in the wild. arXiv preprint arXiv:1212.0402, 2012.
+[31] Zhaorui Tan, Chengrui Zhang, Xi Yang, Jie Sun, and Kaizhu
+Huang. Revisiting mutual information maximization for gen-
+eralized category discovery. arXiv preprint arXiv:2405.20711,
+2024.
+[32] Zhan Tong, Yibing Song, Jue Wang, and Limin Wang. Video-
+mae: Masked autoencoders are data-efficient learners for
+self-supervised video pre-training. Advances in neural infor-
+mation processing systems, 35:10078–10093, 2022.
+[33] Yuanpeng Tu, Zhun Zhong, Yuxi Li, and Hengshuang
+Zhao. Memory consistency guided divide-and-conquer learn-
+ing for generalized category discovery.
+arXiv preprint
+arXiv:2401.13325, 2024.
+[34] Sagar Vaze, Kai Han, Andrea Vedaldi, and Andrew Zisser-
+man. Generalized category discovery. In Proceedings of
+the IEEE/CVF conference on computer vision and pattern
+recognition, pages 7492–7501, 2022.
+[35] Vibashan VS, Poojan Oza, and Vishal M Patel. Towards
+online domain adaptive object detection. In Proceedings of the
+IEEE/CVF Winter Conference on Applications of Computer
+Vision, pages 478–488, 2023.
+[36] Hongjun Wang, Sagar Vaze, and Kai Han. Sptnet: An efficient
+alternative framework for generalized category discovery with
+spatial prompt tuning.
+arXiv preprint arXiv:2403.13684,
+2024.
+[37] Limin Wang, Bingkun Huang, Zhiyu Zhao, Zhan Tong, Yi-
+nan He, Yi Wang, Yali Wang, and Yu Qiao. Videomae v2:
+Scaling video masked autoencoders with dual masking. In
+Proceedings of the IEEE/CVF conference on computer vision
+and pattern recognition, pages 14549–14560, 2023.
+[38] Lei Wang, Xiuyuan Yuan, Tom Gedeon, and Liang Zheng.
+Taylor videos for action recognition.
+arXiv preprint
+arXiv:2402.03019, 2024.
+[39] Xin Wen, Bingchen Zhao, and Xiaojuan Qi. Parametric classi-
+fication for generalized category discovery: A baseline study.
+In Proceedings of the IEEE/CVF international conference on
+computer vision, pages 16590–16600, 2023.
+[40] Di Wu, Nabin Sharma, and Michael Blumenstein. Recent
+advances in video-based human action recognition using deep
+learning: A review. In 2017 International joint conference on
+neural networks (IJCNN), pages 2865–2872. IEEE, 2017.
+[41] Wilson Yan, Danijar Hafner, Stephen James, and Pieter
+Abbeel. Temporally consistent transformers for video gen-
+eration. In International Conference on Machine Learning,
+pages 39062–39098. PMLR, 2023.
+[42] Ceyuan Yang, Yinghao Xu, Jianping Shi, Bo Dai, and Bolei
+Zhou. Temporal pyramid network for action recognition. In
+Proceedings of the IEEE/CVF conference on computer vision
+and pattern recognition, pages 591–600, 2020.
+[43] Fengxiang Yang, Nan Pu, Wenjing Li, Zhiming Luo, Shaozi
+Li, Nicu Sebe, and Zhun Zhong. Learning to distinguish
+samples for generalized category discovery. In European
+Conference on Computer Vision, pages 105–122. Springer,
+2024.
+[44] Jiazuo Yu, Yunzhi Zhuge, Lu Zhang, Ping Hu, Dong Wang,
+Huchuan Lu, and You He. Boosting continual learning of
+vision-language models via mixture-of-experts adapters. In
+Proceedings of the IEEE/CVF Conference on Computer Vi-
+sion and Pattern Recognition, pages 23219–23230, 2024.
+[45] Ying Yu, Chunping Wang, Qiang Fu, Renke Kou, Fuyu
+Huang, Boxiong Yang, Tingting Yang, and Mingliang Gao.
+Techniques and challenges of image segmentation: A review.
+Electronics, 12(5):1199, 2023.
+[46] Sheng Zhang, Salman Khan, Zhiqiang Shen, Muzammal
+Naseer, Guangyi Chen, and Fahad Shahbaz Khan. Prompt-
+cal: Contrastive affinity learning via auxiliary prompts for
+generalized novel category discovery. In Proceedings of the
+IEEE/CVF conference on computer vision and pattern recog-
+nition, pages 3479–3488, 2023.
+[47] Wei Zhang, Baopeng Zhang, Zhu Teng, Wenxin Luo, Junnan
+Zou, and Jianping Fan. Less attention is more: Prompt trans-
+former for generalized category discovery. In Proceedings
+of the Computer Vision and Pattern Recognition Conference,
+pages 30322–30331, 2025.
+[48] Haiyang Zheng, Nan Pu, Wenjing Li, Nicu Sebe, and Zhun
+Zhong.
+Textual knowledge matters: Cross-modality co-
+teaching for generalized visual class discovery. In European
+Conference on Computer Vision, pages 41–58. Springer, 2024.
+[49] Yanqi Zhou, Tao Lei, Hanxiao Liu, Nan Du, Yanping Huang,
+Vincent Zhao, Andrew M Dai, Quoc V Le, James Laudon,
+et al. Mixture-of-experts with expert choice routing. Advances
+in Neural Information Processing Systems, 35:7103–7114,
+2022.

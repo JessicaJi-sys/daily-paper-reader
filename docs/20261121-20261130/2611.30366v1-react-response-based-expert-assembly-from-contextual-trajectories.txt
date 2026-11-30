@@ -1,0 +1,1177 @@
+Preprint
+REACT: RESPONSE-BASED EXPERT ASSEMBLY FROM
+CONTEXTUAL TRAJECTORIES
+Hesen Yang1, Yuxue Liu2, Yanzhe Chen1, Weibo Zhao2, Junwei Su3, Dan Hu4,
+Shenggan Cheng1, Xuanlei Zhao1, Wenchao Zhou2, Junhua Wang2, Lansong Diao2, Yang You1
+1National University of Singapore
+2Alibaba Group
+3University of Science and Technology of China
+4Shanghai Jiao Tong University
+ABSTRACT
+Dense feed-forward networks are unaffected by how their neurons are grouped:
+every neuron is evaluated.
+Sparse execution makes this grouping consequen-
+tial, because each input can access only a few experts. An arbitrary partition
+can therefore retain pretrained weights while separating computations that an in-
+put needs together. We argue that upcycling should organize neurons according
+to their responses to similar inputs. To establish this correspondence, we in-
+troduce a context-guided upcycling approach REACT, Response-based Expert
+Assembly from Contextual Trajectories, that uses frozen denoising trajectories to
+connect input contexts with pretrained neuron responses. We first identify con-
+texts after timestep-wise centering to account for distribution shifts across noise
+levels, then use their associated responses to allocate intact neurons to routed ex-
+perts. The same contexts initialize the corresponding router entries, aligning ex-
+pert contents with their intended inputs, while global activation statistics select
+an always-active shared expert. Layer-wise reconstruction and end-to-end adapta-
+tion refine this initialization for sparse execution. On ImageNet-1K, our approach
+achieves better generation quality while activating only 37.5% of the original FFN
+parameters and reducing total per-token activated parameters by 27.6%.
+1
+INTRODUCTION
+In a dense feed-forward network (FFN), how hidden units are grouped has no functional effect
+because every input evaluates every unit. Sparse execution removes this invariance: once a to-
+ken reaches only its top-K experts, the grouping of pretrained units determines which compu-
+tations remain accessible (Figure 1).
+Dense-to-sparse upcycling is therefore a correspondence
+problem between input contexts, pretrained unit responses, and router access, not merely a mat-
+ter of reusing weights.
+This correspondence is particularly consequential for Diffusion Transformers (DiTs) (Peebles &
+Xie, 2023), whose dense FFNs process every spatial token at every denoising step, whereas a
+sparse mixture-of-experts (MoE) layer activates only a few experts per token
+(Shazeer et al.,
+2017; Lepikhin et al., 2020; Fedus et al., 2022). Sparse upcycling reuses a dense checkpoint (Ko-
+matsuzaki et al., 2022), but weight reuse alone does not specify which pretrained functions each
+routing decision can access. Existing conversions replicate the dense FFN, partially reinitialize
+it, partition its neurons, or initialize the router from intermediate representations (Komatsuzaki
+et al., 2022; Nakamura et al., 2025; Zhang et al., 2022; Zhu et al., 2024; Jiang et al., 2025); re-
+cent LLM and CLIP methods couple expert construction with router initialization (Pei et al., 2026;
+Chu et al., 2026), and Dense2MoE converts DiTs through importance-based initialization and dis-
+tillation (Zheng et al., 2025). We ask a narrower, diffusion-specific question: can denoising tra-
+jectories provide one context index that both allocates intact source FFN units to routed experts
+and initializes the corresponding router rows?
+Diffusion makes this nontrivial because the same FFN serves every noise level, so activations pooled
+over a trajectory mix between-timestep mean shifts with the within-timestep variation that distin-
+guishes local contexts. We introduce REACT (Figure 2) to address this. Frozen denoising trajecto-
+ries provide FFN inputs and unit activations; subtracting original-timestep means and normalizing
+1
+arXiv:2611.30366v1  [cs.CV]  23 Nov 2026
+
+
+Preprint
+Dense FFN
+every hidden unit is evaluated
+h
+F(h)
+wj, bj
+vj
+φ
+8 / 8
+all 8 units this token needs (orange)
+are evaluated, whatever their grouping
+Random partition
+units split across experts at random
+α1
+α3
+h
+F̃(h)
+top-2
+4 / 8
+the two selected experts hold
+only 4 of the 8 needed units
+REACT (ours)
+units grouped by response to similar inputs
+αe
+α1
+e
+h
+F̃(h)
+top-2
+row e from
+cluster e
+8 / 8
+expert e holds all 8 needed units
+and router row e selects it
+Figure 1: Why grouping matters under sparse execution. Orange marks the eight of 32 pretrained
+units needed by one token. Dense execution reaches all units, whereas a random partition leaves
+only four accessible through top-2 routing. REACT groups units by response and initializes each
+router row from the matching context, restoring access to all eight. This is a conceptual illustration,
+not a measurement.
+the residual directions yields a layer-local context partition. A trajectory-wide co-activation score se-
+lects units for an always-active shared expert, and cluster-conditioned response scores allocate units
+to routed experts, each copied intact as one input–nonlinearity–output tuple; padded units fill any
+remaining capacity. The normalized context centroids initialize the same-index rows of a learnable
+top-K router, so context e names both routed expert e and router row e. Layer-wise reconstruction
+against frozen dense teachers and end-to-end diffusion training then recover the sparse model.
+Controlled recovery experiments on class-conditional ImageNet-1K at 256 × 256 support this
+matched construction.
+REACT reports lower FID than bundled random initialization at every
+checkpoint from 100K to 500K for both DiT-XL and DiT-M sources (2.54 versus 2.78 and 8.60
+versus 10.26 at 500K), and a matched M-source contrast that holds expert assembly fixed favors
+same-index router initialization (8.60 versus 8.90). A separately trained DiT-XL/2 conversion, RE-
+ACT-M32, attains 2.21 FID versus 2.27 for DiT-XL/2 (Peebles & Xie, 2023). It activates 37.5% of
+the dense FFN parameters and uses 489M non-router parameters per token—27.6% fewer than the
+dense model’s 675M—while sampling 1.47× faster in a shared profiling setup.
+Our contributions are:
+1. Layer-local token contexts derived from original-timestep-centered denoising trajectories,
+which separate cross-timestep shifts from the residual token geometry used for dense-to-
+sparse DiT conversion.
+2. A matched sparse initialization that allocates intact source units by cluster-conditioned re-
+sponse and initializes the corresponding router row from the same context index, coupling
+expert contents to router access.
+3. Recovery curves at two source scales, crossed initialization controls, routing diagnostics,
+and sensitivity studies that evaluate the complete pipeline, together with quality, activation,
+and latency operating points.
+2
+RELATED WORK
+Sparse experts for diffusion.
+Sparse MoEs activate a small expert subset per token (Shazeer
+et al., 2017; Lepikhin et al., 2020; Fedus et al., 2022), while shared-expert variants reserve always-
+active capacity for common computation
+(Dai et al., 2024).
+Switch-DiT and DiT-MoE intro-
+duce shared or token-choice experts along the denoising trajectory, and ProMoE augments rout-
+ing with conditional and prototypical guidance
+(Park et al., 2024; Fei et al., 2024; Wei et al.,
+2026). These designs focus on routing and expert layout rather than on initializing expert con-
+tents from a dense checkpoint; REACT studies dense-to-sparse initialization for a conventional
+shared-plus-Top-2 target.
+2
+
+
+Preprint
+Dense-to-MoE upcycling and coupled initialization.
+Sparse Upcycling replicates a dense FFN,
+Drop-Upcycling partially reinitializes the copies, and MoEfication and LLaMA-MoE partition pre-
+trained units (Komatsuzaki et al., 2022; Nakamura et al., 2025; Zhang et al., 2022; Zhu et al., 2024).
+Closer to our setting, representation-based upcycling initializes routers from language-model states,
+activation-pattern restructuring constructs shared and routed LLM experts with an analytical router,
+and Cluster-Aware Upcycling couples activation clusters, centroid routing, and low-rank CLIP ex-
+perts (Jiang et al., 2025; Pei et al., 2026; Chu et al., 2026). REACT brings this coupled construc-
+tion to diffusion: timestep-centered trajectory contexts allocate intact source units and initialize the
+same-index router rows, and the router remains trainable thereafter.
+Dense DiT conversion.
+Dense2MoE, the closest prior DiT conversion method, assigns pretrained
+units to experts by a global Taylor-importance criterion computed once for all contexts and recov-
+ers quality through distillation (Zheng et al., 2025), so its expert contents and router initialization
+are not tied to particular token contexts. REACT instead derives a layer-local context partition
+from denoising trajectories and conditions both unit allocation and router-row initialization on it.
+Methods that keep the dense FFN and adapt computation dynamically across timesteps or tokens,
+or that train diffusion MoEs from scratch, are complementary and are surveyed in Appendix C
+(Zhao et al., 2025; Chang et al., 2026; Sehwag et al., 2025).
+3
+METHOD
+Overview.
+REACT converts the FFNs of a pretrained Diffusion Transformer (DiT) into sparse
+mixture-of-experts (MoE) layers. Its key design is to derive expert contents and router initial-
+ization from one layer-specific partition of token contexts. For each layer, token cluster e sup-
+plies the prototype responses that select the source units of routed expert e, and its normalized
+centroid initializes router row e. The shared cluster index therefore couples expert construction
+to initial router access; the router is trained afterwards, so the coupling is an initialization de-
+vice rather than a routing constraint.
+Conversion is performed offline with the dense DiT frozen. Denoising trajectories provide FFN in-
+puts and post-GELU activations. Trajectory-wide activation statistics select an always-active shared
+expert, and cluster-conditioned prototype responses select the units of the routed experts. The sparse
+model is then recovered by layer-wise teacher matching followed by end-to-end diffusion training.
+Figure 2 summarizes the pipeline; Sections 3.1–3.4 define the sparse target, construct the token
+contexts, initialize experts and router, and describe the two recovery stages.
+3.1
+SPARSE TARGET AND SOURCE-UNIT TRANSFER
+Consider block ℓ∈{1, . . . , L} of a dense DiT with model width d and FFN width H, and let ϕ
+denote its tanh-approximated GELU. We treat hidden unit j as one tuple: input row w⊤
+ℓ,j, input bias
+bℓ,j, the nonlinearity, and the paired output column vℓ,j. The dense FFN is the sum of its units,
+Fℓ(h) =
+H
+X
+j=1
+vℓ,j ϕ
+ w⊤
+ℓ,jh + bℓ,j
+
++ b(2)
+ℓ.
+(1)
+An intact transfer copies a unit’s full tuple, so every inherited unit initially computes exactly
+what it computed in the dense FFN.
+The converted layer has one shared expert of width S and E routed experts of width R. Each expert
+has the form of Eq. equation 1 restricted to an index set of source units: the shared expert uses
+Ish
+ℓ
+and keeps the dense output bias b(2)
+ℓ, and routed expert e uses Iℓ,e with a zero output bias.
+Routed slots that receive no source unit hold trainable padding units whose output columns are zero,
+so padding contributes nothing at initialization; all inherited and padded units are trained during
+recovery. The shared expert is always active, and a trainable router selects K routed experts per
+token. For the selected set Tℓ,K(h, t) (Section 3.3), the converted layer computes
+eFℓ(h, t) = F sh
+ℓ(h) +
+X
+e∈Tℓ,K(h,t)
+αℓ,e(h, t) F (e)
+ℓ
+(h),
+(2)
+3
+
+
+Preprint
+a
+Offline conversion   frozen DiT
+intact unit
+zero-output padding
+unused
+1 Record trajectories
+t = T
+t = 0
+denoising
+Dense DiT block ℓ
+Attn
+FFN
+t
+h
+a
+timestep FFN input
+post-GELU
+h, t
+a
+2 Cluster and score
+Token clusters  → routed experts
+h
+− μκ(t)
+norm
+z
+K-means
+cluster e
+ce
+h̄e
+φ
+Ae,j
+Co-activation  → shared experts
+a
+Σk
+top-S
+qj
+3 Build experts and router
+Dense FFN  · H units
+=
+wj, bj
+φ
+vj
+router routed experts e
+1
+2
+E
+one cluster e defines both
+router row e and expert e
+shared top-S · always on
+copy
+center ce  →  router row e
+b
+Sparse FFN at run time
+tokens h at timestep t
+Shared
+Expert 1
+Expert 2
+Expert E
+Router
+buckets κ(t)
+h
+r = h − μκ(t)
+− μκ(t)
+c1
+cE
+c2
+r
+ge = ce
+⊤r
+1
+2 E
+top-K
+α1
+αE
+softmax · top-K
+t
+raw h
+α1
+αE
+F̃ℓ(h, t)
+c
+Two-stage recovery
+frozen
+trained
+Stage I  teacher matching · all L blocks in parallel
+block ℓ
+hℓ
+Dense FFN
+MoE-FFN
+dense output stays on the residual stream
+MSE
+ℒI = Σℓ MSE(F̃ℓ, Fℓ) + λ ℒbal
+Stage II  end-to-end adaptation · all parameters trained
+xt, t
+Sparse DiT
+L blocks
+Attn
+Attn
+ℒII = ℒdiff + λ ℒbal
+Figure 2: REACT pipeline. (a) Frozen trajectories define timestep-centered token clusters whose
+responses assemble routed experts and whose centroids initialize same-index router rows; pooled
+co-activation selects shared units. (b) Only the router input is centered at run time; experts receive
+the original state. (c) Stage I matches sparse FFNs to dense teachers, and Stage II adapts the full
+denoiser.
+where αℓ,e is the router probability renormalized over the selected experts. The layer stores S +ER
+expert-unit slots and activates S + KR per token; for the configurations in Section 4, more than half
+of the routed slots are padding (Appendix A.2). The remaining subsections specify how the index
+sets and the router are initialized and how the converted model is recovered.
+3.2
+TRAJECTORY-CONDITIONED CONTEXTS
+Token contexts are formed from the within-timestep variation of the FFN inputs, after subtracting
+the mean input of each noise level. We run frozen class-conditional reverse trajectories and record,
+for each block, the AdaLN-modulated FFN input hℓ,i ∈Rd, its post-GELU activation aℓ,i ∈RH,
+and the original diffusion timestep ti, where i ranges over spatial tokens from both classifier-free-
+guidance branches. All recorded tokens enter the mean and activation statistics below; a subsample
+Sℓ(one token per sequence and sampling call; Appendix A.4) is retained for clustering.
+Timesteps are grouped into B buckets by κ(t) = ⌊tB/Tdiff⌋, where Tdiff is the number of original
+diffusion steps, and µℓ,b is the mean FFN input over the recorded tokens of bucket b. Each sampled
+input is centered by its bucket mean and scaled to unit length,
+zℓ,i = norm
+ hℓ,i −µℓ,κ(ti)
+
+,
+i ∈Sℓ,
+(3)
+where norm(·) divides a vector by its Euclidean norm (floored at 10−12). Euclidean K-means
+with E clusters partitions {zℓ,i} into index sets Ωℓ,1, . . . , Ωℓ,E, and the context direction cℓ,e is the
+mean of the members of Ωℓ,e scaled to unit length. Buckets are indexed by the original diffusion-
+process timestep, not by the respaced sampler-call index.
+The bucket means are non-trainable
+buffers: they are updated as running averages during both recovery stages and held fixed at eval-
+uation (Appendix A.3); Section 4.5 reports the sensitivity to B.
+4
+
+
+Preprint
+3.3
+CLUSTER-INDEXED EXPERT AND ROUTER INITIALIZATION
+Shared units.
+The shared expert should hold computation that is used at every noise level, so
+its units are selected from pooled, uncentered activation statistics.
+Unit j receives the score
+qℓ,j =
+1
+Nact
+P
+i aℓ,i,j
+P
+k aℓ,i,k, the average product of its activation with the total activation
+of the same token over all Nact recorded activation vectors; equivalently, qℓ,j is the j-th col-
+umn sum of the trajectory-wide second-moment matrix of the activations (Figure 2a).
+The S
+largest scores define Ish
+ℓ.
+Routed units.
+Routed experts process the original state h, so their units are scored where they will
+operate: in raw input space, at a prototype of each context. Let ¯hℓ,e be the mean of the uncentered
+inputs {hℓ,i : i ∈Ωℓ,e}. The prototype response of unit j to context e is its activation at that mean,
+Aℓ,e,j = ϕ
+ w⊤
+ℓ,j¯hℓ,e + bℓ,j
+
+,
+(4)
+which ranks units by how strongly they fire on a typical input of the context. After excluding
+shared units, expert–unit pairs are visited in descending order of Aℓ,e,j, and a unit is added to
+expert e unless the expert is full or the unit has reached its replication limit; a second pass places
+each still-unassigned unit in its highest-scoring expert with remaining capacity, and a unit stays
+unassigned if no expert has room. The resulting Iℓ,e may share a unit up to the replication limit
+and never overlap with Ish
+ℓ; the capacity bounds and traversal order are given in Appendix A.1.
+For every selected index we copy the input row, input bias, and output column together, and all
+non-FFN parameters come from the same dense checkpoint.
+Same-index router initialization.
+Router row e is initialized from the same context that built
+expert e, and the router scores the centered but unnormalized residual of a token:
+wrt
+ℓ,e
+
+init = cℓ,e,
+gℓ,e(h, t) = (wrt
+ℓ,e)⊤ h −µℓ,κ(t)
+
+.
+(5)
+A softmax over the E logits gives routing probabilities, the Top-K experts form Tℓ,K(h, t), and
+the selected probabilities are renormalized to give αℓ,e. Only the router receives the centered resid-
+ual; every expert processes h. The router is bias-free and trainable, so the shared index fixes ini-
+tial access only. Because the rows have unit norm, the residual magnitude scales all logits of a
+token equally: it sets the softmax sharpness but not the Top-K order. Initial routing can still dif-
+fer from the K-means assignment, which uses Euclidean distance to unnormalized centroids, and
+training may move the router beyond the initial partition. Partitioning pretrained units into experts
+and initializing a router from input centroids are established ingredients (Zhang et al., 2022; Zhu
+et al., 2024; Chu et al., 2026); REACT differs in centering the contexts by timestep bucket, in
+allocating intact units by prototype response under capacity and replication limits, and in select-
+ing the shared expert from pooled activation statistics.
+3.4
+TWO-STAGE SPARSE RECOVERY
+Sparse selection omits some dense units, replicates others, and combines only K routed experts
+under router weights, so the converted layer does not reproduce Fℓexactly. We first match each
+sparse FFN to its frozen dense counterpart and then adapt the full sparse denoiser. Both stages add
+the token-choice load-balancing loss Lbal (Fedus et al., 2022) (Appendix A.4):
+LI =
+L
+X
+ℓ=1
+MSE
+
+eFℓ(hℓ, t), Fℓ(hℓ)
+
++ λI
+balLbal,
+LII = Ldiff + λII
+balLbal,
+(6)
+where hℓis the AdaLN-modulated input to FFN ℓ, Ldiff is the source DiT diffusion objective, and
+the λbal coefficients weight the auxiliary loss in each stage.
+Stage I: parallel layer-wise teacher matching.
+The original frozen FFN is attached to every con-
+verted block, all non-MoE parameters are frozen, and the router, shared expert, and routed experts
+are trained with LI. Dense outputs stay on the residual stream, so every sparse FFN receives the
+teacher’s hidden states and all layers are matched in parallel.
+5
+
+
+Preprint
+Stage II: end-to-end adaptation.
+The teachers are removed, sparse outputs are placed on the
+residual stream, and every normally trainable parameter is optimized with LII. Calibration, al-
+location, centering-state, optimizer, EMA, and loss settings for both stages are reported in Ap-
+pendices A.1–A.4.
+4
+EXPERIMENTS
+Our evaluation addresses four questions: (1) what quality–activation and measured-latency oper-
+ating points does sparse conversion attain; (2) how does trajectory-conditioned initialization affect
+recovery at matched Stage-II checkpoints; (3) what routing coherence and expert utilization emerge
+after recovery; and (4) how sensitive is recovery to centering granularity and Stage-I duration?
+4.1
+EVALUATION PROTOCOL AND COMPARISON DESIGN
+Task and metrics.
+We evaluate class-conditional ImageNet-1K generation at 256 × 256 resolu-
+tion (Deng et al., 2009). At each recovery checkpoint, we generate 50,000 samples and report FID
+and spatial FID (sFID), where lower is better, along with Inception Score (IS), precision, and recall,
+where higher is better (Heusel et al., 2017; Kynk¨a¨anniemi et al., 2019). All primary recovery com-
+parisons use the same five Stage-II checkpoints from 100K to 500K end-to-end adaptation steps.
+Stage-I reconstruction precedes this axis. Except in the explicitly labeled Stage-I duration study, the
+controlled comparisons match both Stage-I duration and Stage-II checkpoint across conditions.
+Initialization conditions.
+XL and M denote conversions initialized from dense DiT-XL and DiT-
+M checkpoints, respectively; these source-scale labels differ from the expert-width suffixes used
+below. Within each source-scale study, REACT initializes the shared and routed experts together
+with their matched centroid router. Experts + random router retains the M-source expert construc-
+tion and original-timestep centering but randomly initializes the router. Centroid router + random
+experts keeps the centroid router and centering while replacing trajectory-based expert construction.
+Bundled random combines a Xavier-initialized router, no timestep centering, random shared-unit
+selection, and random routed-unit allocation. The M-source study includes all four conditions; the
+XL-source study compares REACT with bundled random under the same checkpoint protocol.
+4.2
+QUALITY, ACTIVATION, AND MEASURED LATENCY
+Table 1 separates parameter accounting from generation quality for three Top-2 REACT variants
+converted from DiT-XL/2. Relative to the dense backbone, REACT-M32 has 4.125× as many total
+FFN parameters while activating only 0.375× as many FFN parameters per token. At the model
+level, this corresponds to 1.61B total parameters and 489M active parameters, versus 675M total
+and active parameters for DiT-XL/2. REACT-M48 increases total FFN capacity to 6.125× with-
+out increasing token-wise activation, whereas REACT-L32 uses 5.5× total and 0.5× active FFN
+parameters, corresponding to 2.02B total and 526M active model parameters. The three variants
+attain FIDs of 2.21, 2.22, and 2.18, respectively, compared with 2.27 for DiT-XL/2. Because each
+nonshared unit is copied at most twice, at least 56.25% of the routed slots in REACT-M32 are
+zero-output padding at initialization (Appendix A.2), which the two-stage recovery must fill.
+In the shared profiling instance, both sparse variants reduce latency at every measured scope (Ta-
+ble 2). REACT-M32 provides 2.32× FFN and 1.45× full-forward speedups; end-to-end sampling
+falls from 26.81 to 18.19 seconds, a 1.47× speedup. REACT-L32 provides corresponding gains
+of 1.74×, 1.33×, and 1.34×. The transition from the isolated FFN gain to sampling reflects the
+non-FFN computation and routing overhead retained by the complete pipeline.
+6
+
+
+Preprint
+Table 1: Parameter and generation-quality operating points for DiT-XL/2 and its REACT conver-
+sions. In (a), FFN Size gives the dense hidden width or, for a sparse variant, the width shared by
+its shared and routed experts; FFN multipliers compare total and token-wise active FFN parameters
+with dense DiT-XL/2. Total Param includes router parameters, whereas Active Param is the token-
+wise active non-router count. In (b), the DiT-XL/2 quality row uses classifier-free guidance at 1.5
+and follows Peebles & Xie (2023); sparse rows are 50K-sample runs. Best values in (b) are bold.
+(a) Parameter capacity and token-wise activation
+FFN Params vs. Dense
+Model Params
+Model
+E
+K FFN Size Total Param Active Param Total Param Active Param
+DiT-XL/2
+–
+–
+4608
+1.000×
+1.000×
+675M
+675M
+REACT-M32 32
+2
+576
+4.125×
+0.375×
+1606M
+489M
+REACT-M48 48
+2
+576
+6.125×
+0.375×
+2202M
+489M
+REACT-L32
+32
+2
+768
+5.500×
+0.500×
+2015M
+526M
+(b) ImageNet-256 generation quality
+Model
+FID↓
+sFID↓
+IS↑
+Prec.↑
+Rec.↑
+DiT-XL/2
+2.27
+4.60
+278.24
+0.83
+0.57
+REACT-M32
+2.21
+4.75
+276.53
+0.82
+0.59
+REACT-M48
+2.22
+4.70
+279.15
+0.82
+0.60
+REACT-L32
+2.18
+4.73
+286.85
+0.82
+0.59
+Table 2: Latency in one shared profiling setup (speedup over Dense in parentheses; bold marks the
+best value).
+Model
+FFN (ms)↓
+Forward (ms)↓
+Sampling (s)↓
+Dense
+2.117 (1.00×)
+58.79 (1.00×)
+26.81 (1.00×)
+REACT-M32
+0.912 (2.32×)
+40.41 (1.45×)
+18.19 (1.47×)
+REACT-L32
+1.217 (1.74×)
+44.16 (1.33×)
+20.04 (1.34×)
+4.3
+CONTROLLED RECOVERY AND INITIALIZATION CONTRASTS
+REACT reports lower FID point estimates than bundled random at every observed checkpoint in
+both source-scale studies (Figure 3). At 500K, the M-source condition reaches 8.60 rather than
+10.26 FID, while the XL-source condition reaches 2.54 rather than 2.78. The M-source panel also
+tracks the two crossed controls over the same Stage-II interval, exposing how expert construction
+and router initialization shape the recovery trajectory.
+Table 3: FID-50K at every Stage-II checkpoint of the controlled initialization studies. Experts:
+mapped experts with a random router; Router: centroid router with random experts; Random: bun-
+dled random.
+XL source
+M source
+Stage-II step
+REACT
+Random
+REACT
+Experts
+Router
+Random
+100K
+3.09
+3.82
+11.85
+12.26
+14.18
+14.87
+200K
+2.81
+3.25
+10.31
+10.61
+12.09
+12.60
+300K
+2.67
+2.95
+9.61
+9.87
+11.03
+11.51
+400K
+2.58
+2.82
+9.07
+9.32
+10.23
+10.83
+500K
+2.54
+2.78
+8.60
+8.90
+9.80
+10.26
+Table 4 reports the complete 500K metrics. REACT has the lowest FID and sFID and the high-
+est IS and precision at both source scales.
+At the displayed precision, recall is 0.56 for cen-
+troid router + random experts in the M study and 0.55 for the other M conditions; REACT
+reaches 0.58 in the XL study.
+7
+
+
+Preprint
+100K
+200K
+300K
+400K
+500K
+Stage-II steps
+2.5
+3.0
+3.5
+FID-50K ↓
+(a) XL-source recovery
+100K
+200K
+300K
+400K
+500K
+Stage-II steps
+8
+10
+12
+14
+(b) M-source recovery
+REACT
+Experts + random router
+Centroid router + random experts
+Bundled random
+Figure 3: FID-50K during Stage-II adaptation; the M-source panel adds the two crossed controls.
+Each condition is one run, lines guide the eye, and the panels use independent scales.
+Table 4: Complete 50K-sample metrics at the 500K checkpoint.
+Source
+Condition
+FID↓
+sFID↓
+IS↑
+Prec.↑
+Rec.↑
+M
+REACT
+8.60
+6.01
+132.43
+0.74
+0.55
+M
+Experts + random router
+8.90
+6.02
+130.31
+0.73
+0.55
+M
+Centroid router + random experts
+9.80
+6.31
+124.83
+0.72
+0.56
+M
+Bundled random
+10.26
+6.43
+122.57
+0.72
+0.55
+XL
+REACT
+2.54
+4.82
+247.14
+0.82
+0.58
+XL
+Bundled random
+2.78
+4.98
+235.53
+0.81
+0.57
+Control contrasts.
+REACT and experts + random router share expert contents and timestep
+centering, so this pair isolates router initialization. The centroid router yields lower FID point
+estimates at all five checkpoints, with gaps of 0.25–0.41; at 500K, the endpoints are 8.60 ver-
+sus 8.90 FID and 132.43 versus 130.31 IS.
+The remaining controls compare pathway bundles rather than single factors. Experts + random
+router is 1.36–2.61 FID lower than bundled random, while the centroid-router control is 0.46–0.68
+lower than bundled random and 1.16–2.34 higher than REACT. The observed ordering is there-
+fore REACT, experts + random router, centroid router + random experts, and bundled random
+at every checkpoint.
+Table 3 lists every plotted value.
+4.4
+ROUTING COHERENCE AND EXPERT UTILIZATION
+We next test whether recovered routing is organized without concentrating on a small expert subset.
+For a stored REACT-M32 (XL/2-source) Group 2 analysis, Sij is the mean dot product between
+normalized router-input representations assigned to experts i and j, excluding identical self-pairs.
+Among the eight analyzed experts, every diagonal entry is largest in its row; the diagonal mean
+is 0.571 versus 0.460 off diagonal. All 32 experts receive traffic, with shares from 1.477% to
+4.333% and a coefficient of variation of 0.161 (Figure 4). Together, these measurements show
+coherent assignments alongside broad expert participation.
+8
+
+
+Preprint
+0 1 2 3 4 5 6 7
+Expert index
+0
+1
+2
+3
+4
+5
+6
+7
+Expert index
+(a) Routing coherence
+0.42
+0.51
+0.60
+Sij
+0
+4
+8
+12
+16
+20
+24
+28
+Expert ID
+0
+1
+2
+3
+4
+5
+Usage (%)
+(b) All-expert utilization
+uniform 3.125%
+Figure 4: Routing diagnostics for recovered REACT-M32 Group 2: (a) Sij for the eight most
+frequently activated experts selected from all 32 experts and reindexed as 0–7 for visualization (scale
+0.42–0.61); (b) all-expert traffic relative to the uniform 3.125% share.
+4.5
+SENSITIVITY TO CENTERING AND STAGE-I DURATION
+Table 5 tracks both factors over matched Stage-II checkpoints in the M-source setting. Centering
+with 50 rather than 250 buckets changes FID by at most 0.07 at any checkpoint, so recovery is
+insensitive to centering granularity in the tested range. Stage-I duration matters more: at 400K,
+Stage-I runs of 100K, 200K, and 300K steps reach 9.43, 9.07, and 8.88 FID, exposing a recovery–
+compute tradeoff. Complementary 400K metrics appear in Appendix A.5.
+Table 5: M-source sensitivity (FID-50K↓) at matched Stage-II checkpoints. The reference uses 250
+centering buckets and 200K Stage-I steps; each other row changes one factor.
+FID-50K↓at Stage-II checkpoint
+Factor
+Setting
+100K
+200K
+300K
+400K
+Reference
+250 buckets; Stage I = 200K
+11.85
+10.31
+9.61
+9.07
+Centering
+50 buckets
+11.88
+10.32
+9.54
+9.05
+Stage-I duration
+100K
+12.70
+10.88
+10.06
+9.43
+300K
+11.56
+10.11
+9.41
+8.88
+5
+CONCLUSION
+REACT uses original-timestep-centered trajectories to assemble complete source units into experts
+and initialize matched router rows. At both source scales, REACT reports lower FID than bun-
+dled random initialization at every Stage-II checkpoint. A matched M-source control additionally
+favors same-index router initialization. In a separate DiT-XL/2 run, REACT-M32 reaches 2.21
+FID while using 489M active parameters per token, versus 2.27 FID and 675M active parame-
+ters for DiT-XL/2, and accelerates sampling by 1.47× in the shared profiling instance. The rout-
+ing diagnostics show use of all 32 experts and stronger within- than cross-expert coherence in the
+analyzed subset, while the tested centering granularities remain within 0.07 FID throughout re-
+covery. Together, these results support trajectory-conditioned sparse initialization over the tested
+bundled-random dense-to-sparse conversion baseline.
+AI USE STATEMENT
+We used Claude (Anthropic), accessed through Claude Code, as a writing and presentation assis-
+tant. Its assistance covered three areas: (i) the design of the method overview (Figure 2) and the
+motivation figure (Figure 1), including the panel layout, visual encoding, and vector rendering from
+author-specified content; (ii) the typesetting of the manuscript, including figure and table place-
+ment, moving supporting tables between the appendix and the main text, and balancing section
+lengths; and (iii) language polishing of the full text, including sentence-level editing of the intro-
+duction, related work, method, and captions, and tightening the presentation of the equations. All
+methods, experiments, measurements, and claims were designed, executed, and verified by the au-
+9
+
+
+Preprint
+thors; the assistant generated no results, data, or references. The authors reviewed every AI-assisted
+edit and take full responsibility for the content of this paper.
+REPRODUCIBILITY STATEMENT
+The main text reports the evaluation convention and quantitative comparisons. Appendix A gives
+conversion, accounting, implementation, and sensitivity details; Appendix D provides additional
+samples; Appendix B discusses scope and future directions; and Appendix C extends the compar-
+ison across sparse diffusion and dense-to-MoE upcycling.
+REFERENCES
+Shuning Chang, Pichao Wang, Jiasheng Tang, Fan Wang, and Yi Yang. Sparsedit: Token sparsifica-
+tion for efficient diffusion transformer. Advances in Neural Information Processing Systems, 38:
+91456–91483, 2026.
+Kun Cheng, Xiao He, Lei Yu, Zhijun Tu, Mingrui Zhu, Nannan Wang, Xinbo Gao, and Jie Hu.
+Diff-moe: Diffusion transformer with time-aware and space-adaptive experts. In Forty-second
+International Conference on Machine Learning, 2025.
+Sanghyeok Chu, Pyunghwan Ahn, Gwangmo Song, Seung Hwan Kim, Honglak Lee, and Bohyung
+Han. Enhancing mixture-of-experts specialization via cluster-aware upcycling. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern Recognition, pp. 11283–11292, 2026.
+Damai Dai, Chengqi Deng, Chenggang Zhao, RX Xu, Huazuo Gao, Deli Chen, Jiashi Li, Wangding
+Zeng, Xingkai Yu, Yu Wu, et al. Deepseekmoe: Towards ultimate expert specialization in mixture-
+of-experts language models. In Proceedings of the 62nd annual meeting of the association for
+computational linguistics (volume 1: Long papers), pp. 1280–1297, 2024.
+Jia Deng, Wei Dong, Richard Socher, Li-Jia Li, Kai Li, and Li Fei-Fei. Imagenet: A large-scale hi-
+erarchical image database. In 2009 IEEE conference on computer vision and pattern recognition,
+pp. 248–255. Ieee, 2009.
+Gongfan Fang, Xinyin Ma, and Xinchao Wang. Remix-dit: Mixing diffusion transformers for multi-
+expert denoising. Advances in Neural Information Processing Systems, 37:107494–107512, 2024.
+William Fedus, Barret Zoph, and Noam Shazeer. Switch transformers: Scaling to trillion parameter
+models with simple and efficient sparsity. Journal of Machine Learning Research, 23(120):1–39,
+2022.
+Zhengcong Fei, Mingyuan Fan, Changqian Yu, Debang Li, and Junshi Huang. Scaling diffusion
+transformers to 16 billion parameters. arXiv preprint arXiv:2407.11633, 2024.
+Martin Heusel, Hubert Ramsauer, Thomas Unterthiner, Bernhard Nessler, and Sepp Hochreiter.
+Gans trained by a two time-scale update rule converge to a local nash equilibrium. Advances in
+neural information processing systems, 30, 2017.
+Wangyi Jiang, Yaojie Lu, Hongyu Lin, Xianpei Han, and Le Sun. Improved sparse upcycling for
+instruction tuning. In Proceedings of the 31st International Conference on Computational Lin-
+guistics, pp. 9485–9498, 2025.
+Aran Komatsuzaki, Joan Puigcerver, James Lee-Thorp, Carlos Riquelme Ruiz, Basil Mustafa,
+Joshua Ainslie, Yi Tay, Mostafa Dehghani, and Neil Houlsby.
+Sparse upcycling: Training
+mixture-of-experts from dense checkpoints. arXiv preprint arXiv:2212.05055, 2022.
+Tuomas Kynk¨a¨anniemi, Tero Karras, Samuli Laine, Jaakko Lehtinen, and Timo Aila. Improved
+precision and recall metric for assessing generative models.
+Advances in neural information
+processing systems, 32, 2019.
+Yunsung Lee, JinYoung Kim, Hyojun Go, Myeongho Jeong, Shinhyeok Oh, and Seungtaek Choi.
+Multi-architecture multi-expert diffusion models.
+In Proceedings of the AAAI Conference on
+Artificial Intelligence, volume 38, pp. 13427–13436, 2024.
+10
+
+
+Preprint
+Dmitry Lepikhin, HyoukJoong Lee, Yuanzhong Xu, Dehao Chen, Orhan Firat, Yanping Huang,
+Maxim Krikun, Noam Shazeer, and Zhifeng Chen. Gshard: Scaling giant models with conditional
+computation and automatic sharding. arXiv preprint arXiv:2006.16668, 2020.
+Taishi Nakamura, Takuya Akiba, Kazuki Fujii, Yusuke Oda, Rio Yokota, and Jun Suzuki. Drop-
+upcycling: Training sparse mixture of experts with partial re-initialization. In International Con-
+ference on Learning Representations, volume 2025, pp. 84370–84397, 2025.
+Byeongjun Park, Hyojun Go, Jin-Young Kim, Sangmin Woo, Seokil Ham, and Changick Kim.
+Switch diffusion transformer: Synergizing denoising tasks with sparse mixture-of-experts. In
+European Conference on Computer Vision, pp. 461–477. Springer, 2024.
+William Peebles and Saining Xie. Scalable diffusion models with transformers. In 2023 IEEE/CVF
+International Conference on Computer Vision (ICCV), pp. 4172–4182. IEEE, 2023.
+Zehua Pei, Hui-Ling Zhen, Lancheng Zou, Xianzhi Yu, Wulong Liu, Sinno Jialin Pan, Mingxuan
+Yuan, and Bei Yu. Analytical ffn-to-moe restructuring via activation pattern analysis. In Pro-
+ceedings of the 64th Annual Meeting of the Association for Computational Linguistics (Volume 1:
+Long Papers), pp. 4777–4789, 2026.
+Vikash Sehwag, Xianghao Kong, Jingtao Li, Michael Spranger, and Lingjuan Lyu. Stretching each
+dollar: Diffusion training from scratch on a micro-budget. In 2025 IEEE/CVF Conference on
+Computer Vision and Pattern Recognition (CVPR), pp. 28596–28608. IEEE, 2025.
+Noam Shazeer, Azalia Mirhoseini, Krzysztof Maziarz, Andy Davis, Quoc Le, Geoffrey Hinton,
+and Jeff Dean. Outrageously large neural networks: The sparsely-gated mixture-of-experts layer.
+arXiv preprint arXiv:1701.06538, 2017.
+Haotian Sun, Tao Lei, Bowen Zhang, Yanghao Li, Haoshuo Huang, Ruoming Pang, Bo Dai, and Nan
+Du. Ec-dit: Scaling diffusion transformers with adaptive expert-choice routing. In International
+Conference on Learning Representations, volume 2025, pp. 72383–72401, 2025.
+Yujie Wei, Shiwei Zhang, Hangjie Yuan, Yujin Han, Zhekai Chen, Jiayu Wang, Difan Zou, Xihui
+Liu, Yu Liu, Hongming Shan, et al. Routing matters in moe: Scaling diffusion transformers with
+explicit routing guidance.
+In International Conference on Learning Representations, volume
+2026, pp. 23381–23405, 2026.
+Yike Yuan, Ziyu Wang, Zihao Huang, Defa Zhu, Xun Zhou, Jingyi Yu, and Qiyang Min. Expert
+race: A flexible routing strategy for scaling diffusion transformer with mixture of experts. arXiv
+preprint arXiv:2503.16057, 2025.
+Zhengyan Zhang, Yankai Lin, Zhiyuan Liu, Peng Li, Maosong Sun, and Jie Zhou. Moefication:
+Transformer feed-forward layers are mixtures of experts. In Findings of the Association for Com-
+putational Linguistics: ACL 2022, pp. 877–890, 2022.
+Wangbo Zhao, Yizeng Han, Jiasheng Tang, Kai Wang, Yibing Song, Gao Huang, Fan Wang, and
+Yang You. Dynamic diffusion transformer. In International Conference on Learning Representa-
+tions, volume 2025, pp. 65520–65552, 2025.
+Chenyu Zheng, Xinyu Zhang, Rongzhen Wang, Wei Huang, Zhi Tian, Weilin Huang, Jun Zhu, and
+Chongxuan Li. Scaling diffusion transformers efficiently via µ p. Advances in Neural Information
+Processing Systems, 38:19372–19413, 2026.
+Youwei Zheng, Yuxi Ren, Xin Xia, Xuefeng Xiao, and Xiaohua Xie. Dense2moe: Restructuring dif-
+fusion transformer to moe for efficient text-to-image generation. In 2025 IEEE/CVF International
+Conference on Computer Vision (ICCV), pp. 18661–18670. IEEE, 2025.
+Tong Zhu, Xiaoye Qu, Daize Dong, Jiacheng Ruan, Jingqi Tong, Conghui He, and Yu Cheng.
+Llama-moe: Building mixture-of-experts from llama with continual pre-training. In Proceedings
+of the 2024 conference on empirical methods in natural language processing, pp. 15913–15923,
+2024.
+11
+
+
+Preprint
+A
+CONVERSION AND REPRODUCIBILITY DETAILS
+A.1
+OFFLINE CONVERSION PROCEDURE
+For each dense DiT block, the implemented conversion performs the following operations:
+1. Run frozen class-conditional denoising trajectories.
+Accumulate post-GELU co-
+activations, per-sequence FFN-input means, and sampled token inputs together with the
+original diffusion timesteps used for centering and routing.
+2. Map each original timestep to κ(t) = ⌊tB/Tdiff⌋. Reject the calibration if any bucket is un-
+observed. Store sample timesteps, bucket identifiers, mean counts, and mapping metadata
+in version-2 artifacts so downstream stages use the same centering index.
+3. Subtract the matching bucket mean from every sampled token, normalize the result, and run
+ordinary Euclidean layer-wise K-means. Retain the cluster assignments and raw centers;
+normalize each center only when it is copied into the router.
+4. Sum each column of the co-activation matrix and select the top S dense neurons to populate
+the always-active shared expert with intact source units.
+5. Evaluate the remaining dense neurons on the raw mean input of every token cluster. With
+u = (H −S)/E, the first allocation pass targets mmin = ⌈kminu⌉neurons per expert, caps
+each expert at mmax = ⌊kmaxu⌋, and limits each neuron to rmax copies. It scans all expert–
+neuron pairs in descending response order and stops when every expert reaches mmin or
+the list is exhausted. A second pass visits never-assigned nonshared neurons in source
+index order and places each in its highest-response expert with room under the hard cap
+min{⌊(kmax + 1)u⌋, R}. A neuron remains unassigned if no expert has room. Exact ties
+follow the tensor library’s returned order. All reported configurations satisfy mmax ≤R.
+6. Slice the dense FFN input rows, input biases, and output columns using the selected indices.
+Copy the dense output bias only to the shared expert; zero routed output biases and the
+output columns of padded units so padding contributes nothing at initialization.
+7. Copy the normalized cluster centers to same-index router rows. This aligns cluster, ex-
+pert, and router-row identities; runtime assignments then follow the bias-free router’s dot-
+product decision rule before the router is updated during sparse recovery.
+The operations above form an offline, non-optimizing initialization. Training then has two stages:
+Stage I reconstructs the MoE FFNs against frozen dense teachers, and Stage II removes the teach-
+ers and adapts the converted denoiser end to end.
+A.2
+PARAMETER AND ACTIVATION ACCOUNTING
+Ignoring biases for exposition, a dense FFN contains 2dH parameters, all of which are active for
+each token. The converted FFN contains 2d(S + ER) expert parameters plus a dE router, while
+a token activates 2d(S + KR) expert parameters. Whole-model totals additionally include biases,
+attention and conditioning modules, embeddings, and the output head. Total parameters, active
+parameters per token, and measured FLOPs are distinct quantities; expert parallelism may shard
+parameters without changing their global count.
+Total Param in Table 1 includes the router, whereas Active Param follows the token-wise accounting
+convention and omits the router. Including active router weights would add approximately 1.0M
+parameters to REACT-L32 and REACT-M32 and 1.5M to REACT-M48.
+All three configurations use d = 1152, H = 4608, L = 28, and K = 2. For REACT-M32, E = 32
+and S = R = 576, yielding 4.125× total and 0.375× active FFN parameters relative to dense DiT-
+XL/2; its whole-model counts are 1.61B total and 489M active parameters per token. REACT-L32
+uses E = 32 and S = R = 768, yielding 5.5× total and 0.5× active FFN parameters, with 2.02B
+total and 526M active model parameters. REACT-M48 keeps S = R = 576 but increases E to
+48, yielding 6.125× total and 0.375× active FFN parameters, with approximately 2.20B total and
+489M active model parameters. These counts characterize structural sparsity; end-to-end efficiency
+additionally depends on kernels, dispatch, communication, batching, and hardware.
+12
+
+
+Preprint
+When a routed set contains fewer than R inherited neurons, the remaining slots use zero-output
+trainable padding.
+Because each nonshared neuron is copied at most rmax times, the padded
+fraction satisfies
+ρpad ≥max
+
+0, 1 −rmax(H −S)
+ER
+
+.
+(7)
+For the REACT-M32 values H = 4608, S = R = 576, E = 32, and rmax = 2, at least 56.25%
+of routed slots are padded and therefore count as newly added trainable capacity.
+A.3
+TIMESTEP-CENTERING COMPATIBILITY CONTRACT
+The centering state for each layer contains the mean matrix, observation counts, format version,
+number of original diffusion steps, and number of buckets. Sample files additionally contain one
+original timestep and bucket identifier per sampled token. Profiling, K-means, PyTorch inference,
+expert-parallel inference, model checkpoints, and EMA checkpoints validate the same metadata.
+Checkpoints that enable centering in only the model or only the EMA weights are rejected.
+Version-1 artifacts indexed means by reverse sampling call order. For a 250-step reverse process,
+this can associate the first stored row with a high original timestep while runtime indexing expects
+a low timestep. Because online training updates can mix correctly and incorrectly addressed rows,
+a post-hoc row reversal is not generally valid. Only calibration, clustering, mapping, and trained
+checkpoints produced under the version-2 contract are admissible; version-1 results are excluded.
+A.4
+REFERENCE IMPLEMENTATION CONFIGURATION
+The calibration procedure uses one reverse trajectory per ImageNet class, 250 sampling calls mapped
+to a 1000-step original diffusion process, 250 centering buckets, classifier-free guidance scale 1.5,
+and profiling seed 0. Both the conditional and unconditional branches enter the activation statis-
+tics. All spatial tokens contribute to the co-activation matrix, while one token per sequence and
+denoising call is retained for clustering. Layer-wise K-means uses scikit-learn’s ordinary Euclidean
+implementation with E clusters and seed 0; initialization count, stopping tolerance, iteration limit,
+and solver use the installed library defaults. Routed-neuron allocation uses kmin = 0.6, kmax = 2.0,
+and rmax = 2; padded first-layer parameters use standard deviation 10−2. The reference opti-
+mizer is AdamW with constant learning rate 10−4, zero weight decay, and the PyTorch default
+(β1, β2, ϵ) = (0.9, 0.999, 10−8); there is no learning-rate warmup or scheduler. The reference
+trainer defaults to global batch size 256 and seed 0. It uses the sd-vae-ft-ema encoder, cen-
+ter cropping, random horizontal flipping, uniform sampling over the 1000 training timesteps, FP32
+tensors with CUDA TF32 matrix operations enabled, and no explicit autocast. Load-balancing co-
+efficients are 10−2 in Stage I and 10−4 in Stage II, and EMA decay is 0.9999. Token-choice routing
+has no capacity factor or token dropping in the reference PyTorch implementation. The auxiliary
+loss used in both stages is computed from local-worker statistics; data-parallel training averages
+the resulting gradients. With G workers, it can be written as
+Lbal = 1
+G
+G
+X
+g=1
+L
+X
+ℓ=1
+E
+E
+X
+e=1
+f (g)
+ℓ,e ¯p(g)
+ℓ,e,
+(8)
+where f (g)
+ℓ,e is the local-minibatch fraction of tokens whose top-K set contains expert e, and ¯p(g)
+ℓ,e
+is its mean pre-selection routing probability over all local tokens.
+For DiT-XL/2, storing 28 full 4608 × 4608 co-activation matrices in FP32 requires approximately
+595 million entries (2.38 GB) before temporary buffers. Preparation cost therefore includes collec-
+tion, distributed aggregation, host transfer, clustering, and neuron allocation and is distinct from
+the time spent in the two optimization stages that follow.
+A.5
+DETAILED SENSITIVITY RESULTS
+Table 6 reports FID and complementary generation metrics at the common 400K M-source check-
+point. The full FID trajectories of the sensitivity runs appear in Table 5.
+13
+
+
+Preprint
+Table 6: Generation metrics at the common 400K M-source checkpoint.
+Configuration
+FID↓
+sFID↓
+IS↑
+Prec.↑
+Rec.↑
+REACT (250 buckets; Stage I = 200K)
+9.07
+6.05
+128.93
+0.73
+0.55
+Experts + random router
+9.32
+6.11
+127.62
+0.73
+0.55
+Centroid router + random experts
+10.23
+6.40
+121.41
+0.72
+0.55
+Bundled random
+10.83
+6.55
+118.47
+0.71
+0.55
+TC-50 (50 centering buckets)
+9.05
+6.06
+129.39
+0.73
+0.55
+Stage I = 100K
+9.43
+6.12
+125.74
+0.73
+0.55
+Stage I = 300K
+8.88
+6.05
+129.91
+0.74
+0.54
+B
+SCOPE AND FUTURE DIRECTIONS
+We evaluate class-conditional ImageNet DiTs; extending the conversion to multimodal text condi-
+tioning, video diffusion, and non-diffusion transformers is future work. The method lowers token-
+wise active FFN parameters while increasing total parameter capacity, so deployment gains depend
+on batching, kernels, dispatch, communication, and hardware.
+Offline conversion adds calibration and clustering costs, including an H × H co-activation ma-
+trix. The current design couples shared-neuron selection, routed-neuron allocation, replication,
+padding, and timestep centering. Factorized controls and cross-sampler evaluation will determine
+which components transfer across settings and model families.
+C
+ADDITIONAL RELATED WORK
+Broader diffusion-expert designs.
+Beyond the main-text examples, MEME and Remix-DiT form
+timestep specialists, whereas EC-DiT, Diff-MoE, and Race-DiT study expert-choice, time–space-
+adaptive, and competitive routing (Lee et al., 2024; Fang et al., 2024; Sun et al., 2025; Cheng
+et al., 2025; Yuan et al., 2025). MicroDiT combines MoE layers with deferred token masking for
+low-budget training from scratch (Sehwag et al., 2025). Collectively, these designs introduce expert
+routing or token sparsification into diffusion training and inference; unlike REACT, they do not ini-
+tialize expert contents by recovering intact FFN units from a dense checkpoint during initialization.
+Efficient DiT computation and scaling.
+Complementary approaches adapt computation without
+converting a dense FFN into experts. DyDiT changes width and token computation across timesteps
+and spatial regions, SparseDiT sparsifies tokens with layer- and denoising-stage-dependent den-
+sity, and µP transfers optimization hyperparameters across DiT scales (Zhao et al., 2025; Chang
+et al., 2026; Zheng et al., 2026). These methods target dynamic execution or scale-stable training,
+whereas REACT targets dense-checkpoint reuse through trajectory-conditioned expert construc-
+tion and aligns router rows with the same trajectory partition.
+14
+
+
+Preprint
+D
+ADDITIONAL QUALITATIVE SAMPLES
+Figure 5: Additional qualitative samples from REACT, arranged by broad semantic content (an-
+imals, natural subjects, outdoor scenes, vehicles, and manufactured objects); the figure illustrates
+diversity and is not a quantitative comparison.
+15
