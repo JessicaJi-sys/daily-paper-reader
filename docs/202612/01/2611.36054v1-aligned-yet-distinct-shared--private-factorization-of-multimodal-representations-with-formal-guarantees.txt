@@ -1,0 +1,5402 @@
+Aligned, yet distinct: Shared–Private Factorization of Multimodal
+Representations with Formal Guarantees
+Huyen Vo1,2*
+Mar´ıa Mart´ınez-Garc´ıa1*
+Jonas Fischer3
+Isabel Valera1,2
+1Department of Computer Science, Saarland University, Germany
+2Max Planck Institute for Software Systems, Saarland Informatics Campus, Germany
+3Max Planck Institute for Informatics, Saarland Informatics Campus, Germany
+Abstract
+Factorizing multimodal representations into shared and
+private (i.e., modality-specific) information requires cap-
+turing all and only cross-modal invariant information
+in the shared component, while preserving the remain-
+der in private components.
+We introduce FAnchor, an
+end-to-end framework that achieves this factorization us-
+ing lightweight adapters on pretrained embeddings and
+two complementary objectives. First, AnchorNCE aligns
+shared representations to a common anchor defined by
+their arithmetic mean, scaling linearly with the number
+of modalities. Importantly, it formally guarantees block-
+identifiability of the shared information, and allows for
+a fine-grained control of private-to-shared leakage with a
+single hyperparameter.
+Second, the private representa-
+tions are optimized using a Matryoshka-like reconstruc-
+tion loss with two terms: one that prioritizes reconstruc-
+tion from the shared anchor alone, and another that re-
+fines the reconstruction by capturing modality-specific in-
+formation in the private representations. Across controlled
+and real-world benchmarks, FAnchor achieves competi-
+tive or superior information preservation–leakage trade-
+offs over state-of-the-art methods, while improving robust-
+ness by nearly halving the retrieval rate of adversarial sam-
+ples on RoCOCO. Our code for this work is available at
+github.com/vothuckhanhhuyen/fanchor.
+1. Introduction
+Self-supervised contrastive learning (CL) underpins multi-
+modal models such as CLIP [31] and ALIGN [19], which
+align representations from large-scale image–text pairs. By
+capturing information shared across modalities, these meth-
+ods implicitly assume multi-view redundancy: that shared
+information suffices for downstream tasks [39, 43, 45]. Re-
+*Equal contribution.
+latedly, the Platonic representation hypothesis [16] suggests
+that independently learned representations converge toward
+a common structure [27, 36].
+Yet, modalities also con-
+tain modality-specific information relevant for prediction
+and generation, but not captured by shared representations
+[24, 42, 44]. This motivates factorizing multimodal repre-
+sentations into shared and private components to distinguish
+their contributions to downstream tasks [33] and improve
+robustness to modality-specific perturbations [47, 52].
+Effective factorization requires shared representations to
+capture all and only information common across modalities,
+leaving modality-specific information to private representa-
+tions. Violating either causes shared-to-private or private-
+to-shared leakage, respectively. Yet, identifying informa-
+tion shared across all modalities is challenging. Pairwise
+contrastive objectives [41] scale quadratically with the num-
+ber of modalities, while fixed-anchor approaches [14, 34,
+62] may overlook information shared among non-anchor
+modalities [18]. Geometric approaches based on embed-
+ding volumes or areas [8, 9] likewise either incur quadratic
+costs or support only a fixed number of modalities.
+Existing self-supervised factorization methods use infor-
+mation-theoretic objectives [24, 33, 52] and rely on task-
+preserving data augmentations. While the Minimum Nec-
+essary Information (MNI) criterion seeks to capture exactly
+the shared information [13], entanglement with private in-
+formation imposes a trade-off between information preser-
+vation and leakage reduction [33, 52]. Moreover, they are
+restricted to two modalities [24, 52] or pairwise compar-
+isons [33], failing to capture globally shared information.
+Contributions. We introduce FAnchor (Factorized An-
+chorNCE), an end-to-end framework that factorizes pre-
+trained multimodal embeddings into shared and private rep-
+resentations using lightweight adapters and two comple-
+mentary objectives. Our contributions are threefold:
+(1) Shared representations. We propose AnchorNCE, a
+contrastive objective that aligns all modalities with a
+common anchor defined by their arithmetic mean. It
+1
+arXiv:2611.36054v1  [cs.LG]  26 Nov 2026
+
+
+scales linearly with the number of modalities and con-
+trols private-to-shared information leakage through a
+single hyperparameter (Section 3.1).
+(2) Private representations. We introduce a Matryoshka-
+inspired reconstruction objective that first prioritizes re-
+construction from the shared anchor and then refines
+it using modality-specific information from the private
+representations (Section 3.2).
+(3) Theoretical guarantees. We derive an asymptotic de-
+composition of AnchorNCE into alignment and unifor-
+mity terms and establish block-identifiability of shared
+information for any number of modalities (Section 4).
+We empirically validate these contributions (Section 5). On
+Clevr-4 and VGGSounder, FAnchor achieves competitive
+or superior trade-offs between information preservation and
+leakage reduction compared to state-of-the-art (SOTA) fac-
+torization methods. On RoCOCO image-to-text retrieval,
+its shared representations learned with AnchorNCE retrieve
+adversarial samples 2.5–3.4 times less frequently than CLIP
+with fine-tuned projection heads, demonstrating improved
+robustness. Beyond two modalities, AnchorNCE remains
+competitive with SOTA multimodal contrastive objectives
+while scaling linearly with the number of modalities.
+2. Background and Related work
+2.1. Contrastive learning and identifiability
+CL methods learn representations that capture information
+shared, or invariant, across positive pairs. Thus, the choice
+of positive and negative pairs determines what information
+is encoded in the representations. Let Xi = (xi
+1, . . . , xi
+M)
+denote a sample of M modalities. For m̸ = n, positive pairs
+(xi
+m, xi
+n) are drawn from the joint distribution p(xm, xn),
+representing the same object or scene, while negative pairs
+(xi
+m, xj
+n) represent different objects or scenes [11].
+A popular objective for CL is the InfoNCE loss [28],
+which, for two modalities, is defined as
+LInfoNCE(g1, g2)
+=
+E
+{Xi}B
+i=1∼pdata
+
+−1
+B
+B
+X
+i=1
+log
+esim(g1(xi
+1),g2(xi
+2))/τ
+PB
+j=1 esim(g1(xi
+1),g2(xj
+2))/τ
+
+,
+where g1 and g2 are modality-specific encoders, τ > 0 is
+a temperature parameter, B is the batch size, and sim(·, ·)
+is a similarity metric (e.g., cosine similarity) [28, 55].
+A common variant in multimodal settings is the sym-
+metrized InfoNCE loss, which averages the objective in
+both directions: LSymInfoNCE(g1, g2) = 1
+2LInfoNCE(g1, g2)+
+1
+2LInfoNCE(g2, g1) [11, 31, 59].
+Wang and Isola [55] showed that the InfoNCE loss de-
+composes into two terms: (i) an alignment term (the numer-
+ator), which pulls positive pairs together, and (ii) a unifor-
+mity term (the denominator), which prevents representation
+collapse. von K¨ugelgen et al. [50] further showed that, as
+the number of negative samples grows, the uniformity term
+can be interpreted as a nonparametric estimator of the neg-
+ative entropy of the learned representations. Consequently,
+von K¨ugelgen et al. [50], Daunhawer et al. [11], and Yao
+et al. [58] interpret InfoNCE as aligning positive pairs while
+approximately maximizing representation entropy. Accord-
+ing to this interpretation, for two modalities, symmetric In-
+foNCE asymptotically behaves like the objective:
+LSymAlignEnt =
+E
+Xi∼pdata
+
+∥g1(xi
+1) −g2(xi
+2)∥2
+2
+
+−1
+2 [H(g1(x1)) + H(g2(x2))] .
+(1)
+Block-identifiability of shared factors. Building on this
+interpretation, [11, 50, 58] studied the identifiability of
+shared factors, also known as content, under this asymp-
+totic loss in unimodal [50] and multimodal [11, 58] CL.
+They showed that, under suitable generative assumptions,
+shared factors are block-identifiable: the content informa-
+tion can be isolated, without identifying individual latent
+factors. Daunhawer et al. [11] extended the unimodal re-
+sults of von K¨ugelgen et al. [50] to two modalities (M = 2),
+while Yao et al. [58] generalized them to M > 2 by consid-
+ering arbitrary subsets of observed modalities. However,
+both multimodal approaches rely on pairwise objectives,
+whose number of terms grows quadratically with M.
+2.2. Contrastive learning beyond two modalities
+A natural extension of CL beyond two modalities is to con-
+trast all pairs, which relates every modality directly but
+scales quadratically with M [41]. Other methods instead
+align all modalities with a fixed anchor, such as images [14],
+language [62], or audio [34], achieving linear scaling in
+M but potentially missing information shared among non-
+anchor modalities.
+More recent works replace pairwise
+similarity in InfoNCE with a single score over all modal-
+ities [8, 9, 35].
+Among these, GRAM [9] and TRIAN-
+GLE [8] use the volume and area spanned by modality em-
+beddings, respectively, but still contrast these scores against
+chosen anchor modalities. CentroBind [18] instead avoids
+this choice by using the mean of all modality embeddings
+as an anchor. It applies a symmetric InfoNCE loss between
+each modality and this anchor, promoting high entropy in
+each encoder’s outputs, as in Eq. (1).
+2.3. Multimodal representation factorization
+Self-supervised factorization methods learn shared and pri-
+vate representations by optimizing mutual information, es-
+timated with contrastive bounds such as InfoNCE [24, 33,
+52]. They rely on data augmentations, which provide the
+learning signal for private representations and must there-
+fore preserve task-relevant or modality-specific informa-
+tion.
+FactorCL [24] combines lower and upper bounds
+2
+
+
+`\text{Encoder}_1`
+❄
+❄
+`\text{Adapter}_1^s(\cdot, \theta_1^s)`
+ 
+Anchor `\mathbf{a}`
+`\mathcal{L}_{\text{shared}}(\theta^s)` 
+`\mathcal{L}_{\text{private}}(\theta^w, \phi)`
+ 
+`\mathbf{e}_1` 
+`\mathbf{e}_2` 
+`\mathbf{\hat{s}}_1` 
+`\mathbf{\hat{s}}_2` 
+`\mathbf{\hat{w}}_1` 
+`\mathbf{\hat{w}}_2` 
+`\mathbf{e}_1` 
+`\mathbf{e}_2` 
+`\mathbf{\hat{e}}_2^w` 
+(1) Learning shared representation
+(2) Learning private representation
+🔥
+🔥
+❄Frozen 🔥Trained
+Forward
+Stop gradient
+Hierarchical + Stop gradient (optional)
+Loss
+`\mathbf{x}_1` 
+`\mathbf{x}_2` 
+`\text{Encoder}_2`
+🔥
++
++
+`\mathbf{\hat{e}}_1^w`  `\mathbf{\hat{e}}_1^a` 
+`\mathbf{\hat{e}}_2^a` 
+`\text{Adapter}_1^w(\cdot, \theta_1^w)`
+ 
+`\text{Adapter}_2^w(\cdot, \theta_2^w)`
+ 
+Loss input
+`\text{Decoder}_1^w(\cdot, \phi_1^w)`
+ 
+🔥
+`\text{Decoder}_2^w(\cdot, \phi_2^w)`
+ 
+🔥
+🔥
+`\text{Decoder}_1^a(\cdot, \phi_1^a)`
+ 
+🔥
+`\text{Decoder}_2^a(\cdot, \phi_2^a)`
+ 
+Shared weights (except output layer)
++
+Sum
+🔥
+`\text{Adapter}_2^s(\cdot, \theta_2^s)`
+ 
+"This is an
+image of cyan
+objects with a
+chessboard
+texture."
+Figure 1. FAnchor overview. Frozen pretrained encoders map the inputs xm, m ∈{1, 2} (image and text), to embeddings em. (1) Shared
+representations. A shared adapter maps em to a shared representation ˆsm, learned via our contrastive loss Lshared = LAnchorNCE in Eq. (4).
+(2) Private representations. A private adapter maps em to a private representation ˆwm, learned via our Matryoshka-like reconstruction
+loss Lprivate = Lrec in Eq. (9). Ideally, both shared representations should capture cyan color and chessboard texture, the image’s private
+representation sphere shape, and the text’s should remain empty. The architecture generalizes to M ≥2 modalities.
+to separate task-relevant from task-irrelevant information.
+DisentangledSSL [52] establishes optimality criteria for en-
+tangled shared and private information, a setting common
+in real-world data. In this case, the MNI criterion [13] is
+unattainable, i.e., shared information cannot be preserved
+without capturing modality-specific information, leading to
+a trade-off between information preservation and leakage
+reduction [52]. RePercENT [33] extends this framework
+beyond two modalities by learning shared and private repre-
+sentations for pairs of modalities, capturing pairwise rather
+than globally shared information. DisentangledSSL learns
+both representations sequentially, whereas its JointOpt vari-
+ant, like FactorCL and RePercENT, learns them jointly.
+3. FAnchor: Shared–private factorization
+In this section, we introduce FAnchor, an end-to-end
+scalable framework that factorizes pretrained multimodal
+embeddings into shared and private representations using
+lightweight adapters and two complementary learning ob-
+jectives. We describe the architecture and factorization pro-
+cess, followed by the objectives for learning shared and
+modality-specific representations, respectively.
+As illustrated in Figure 1, FAnchor factorizes em-
+beddings extracted by pretrained foundation models.
+For each modality m ∈{1, . . . , M}, a frozen encoder
+Encoderm
+maps
+the
+input
+xm
+to
+an
+embedding
+em = Encoderm(xm). Following Rizou et al. [33], we
+assume that these encoders are sufficiently expressive for
+their embeddings to preserve most of the relevant modal-
+ity information. Therefore, we treat each embedding em as
+a composite representation and use lightweight, modality-
+specific adapters to split it into shared and private (modality-
+specific) representations, em 7→(ˆsm, ˆwm). We jointly train
+these adapters by minimizing the following objective:
+L(θs, θw, ϕ) = Lshared(θs)
+|
+{z
+}
+Section 3.1
++ Lprivate(θw, ϕ)
+|
+{z
+}
+Section 3.2
+,
+(2)
+whose components are detailed in the following sections.
+3.1. Learning shared representations
+A good factorization requires learning shared representa-
+tions that isolate the information that is invariant across
+modalities. To this end, for each modality m, a shared-
+representation adapter Adapters
+m projects the pretrained
+embedding em into a common embedding space:
+ˆsm = Adapters
+m(em; θs
+m).
+(3)
+With the pretrained encoders frozen, we optimize only the
+shared adapter parameters θs = (θs
+m)M
+m=1 by minimizing
+Lshared in Eq. (2). CL objectives are a natural choice for
+Lshared, as they provably identify information shared across
+positive pairs [11, 50, 58]. However, common multimodal
+objectives, such as symmetric InfoNCE [11, 31], rely on
+pairwise alignment losses, whose computational cost grows
+quadratically with M. To overcome this limitation, we pro-
+pose an alternative objective: AnchorNCE.
+Inspired by multimodal variational autoencoders (VAEs)
+[29, 37], which integrate information from multiple modal-
+ities into a shared representation, we aggregate the out-
+puts ˆsm of all modality-specific adapters via a Mixture
+3
+
+
+of Experts (MoE). This aggregated representation serves
+as a common anchor for CL, aligning each modality’s
+shared representation with an embedding that integrates in-
+formation from all modalities. This enables simultaneous
+alignment without relying on a fixed single-modality an-
+chor [14, 34, 62] or separate pairwise losses [41]. Formally,
+AnchorNCE is defined as
+LAnchorNCE =
+E
+{Xi}B
+i=1∼pdata
+
+−
+1
+MB
+B
+X
+i=1
+M
+X
+m=1
+log
+e(ˆsi
+m)⊤ai/τ
+PB
+j=1 e(ai)⊤aj/τ
+λ
+
+,
+(4)
+where B is the batch size, τ > 0 is the InfoNCE tempera-
+ture [28], and λ > 0 controls the trade-off between align-
+ment and uniformity [55]. We adopt this formulation since
+it is widely used in the CL literature [55]. We normalize
+our representations, making the dot product equivalent to
+cosine similarity, as it has been shown to promote better
+representations [7, 53]. Specifically, the anchor is defined
+as ai = ˜ai/∥˜ai∥2, where ˜ai =
+1
+M
+PM
+m=1 ˆsi
+m. We also as-
+sume that each adapter outputs unit-norm representations.
+Remark. Jeong et al. [18] also employ anchor-based align-
+ment, but use symmetric InfoNCE to contrast each modal-
+ity’s shared representations with the anchor, implicitly en-
+couraging high entropy in the modality-specific represen-
+tation spaces (see Eq. (1)) [11, 50, 55, 58]. In contrast,
+AnchorNCE aligns each modality with the anchor while
+explicitly promoting high entropy in the anchor space, as
+proved in Section 4. This encourages shared representations
+to align with a common, non-collapsed anchor that captures
+information shared across modalities. An empirical com-
+parison of the two objectives is provided in Appendix C.
+3.2. Learning private representations
+Similarly to previous section, for each modality m, we use
+a private adapter Adapterw
+m to map the pretrained embed-
+ding em into a modality-specific private representation
+ˆwm = Adapterw
+m(em; θw
+m).
+(5)
+We learn the private representations by reconstructing em
+from both the shared anchor a and ˆwm [1]. However, re-
+construction alone does not prevent it from encoding shared
+information. To address this, we draw on the coarse-to-
+fine principle of Matryoshka representation learning [22]
+and introduce a Matryoshka-like reconstruction objective:
+a coarse reconstruction is first obtained from the shared an-
+chor and then refined with the modality-specific information
+from the private representation. Specifically, we use two
+separate decoders, Decodera
+m and Decoderw
+m, whose
+outputs contribute additively to the reconstruction of em:
+ˆea
+m = Decodera
+m(sg(a); ϕa
+m),
+(6)
+ˆew
+m = Decoderw
+m( ˆwm; ϕw
+m),
+(7)
+ˆem = ˆea
+m + ˆew
+m,
+(8)
+where sg(·) denotes the stop-gradient operator, which
+prevents the decoder gradients from reaching the shared
+adapter parameters θs. The reconstruction loss combines
+the coarse and refined levels:
+Lrec(θw, ϕ) = 1
+M
+M
+X
+m=1
+E
+h
+∥ˆea
+m −etgt
+m ∥2
+2 + ∥ˆem −etgt
+m ∥2
+2
+i
+,
+(9)
+where etgt
+m = em/∥em∥2 is the normalized pretrained em-
+bedding, θw = (θw
+m)M
+m=1 the private adapter parameters
+and ϕ = (ϕa
+m, ϕw
+m)M
+m=1 the decoder parameters.
+Unlike
+prior methods that require carefully designed augmenta-
+tions to preserve task-relevant or modality-specific informa-
+tion [24, 33, 52], our objective requires no augmentations.
+To improve parameter efficiency, the anchor decoders
+share all parameters except their final output layers, which
+remain modality-specific, and the same holds for the private
+decoders. All adapters and decoders are lightweight MLPs.
+Hierarchical conditioning.
+Existing methods reduce
+redundancy between shared and private representations
+through explicit orthogonality regularization [33, 52]. In-
+stead, we consider an architectural approach that encour-
+ages this separation by conditioning the private adapter
+in Eq. (5) on the shared anchor a
+ˆwm = Adapterw
+m
+ [em; sg(a)]; θw
+m
+
+,
+(10)
+where sg(·), as in Eq. (6), denotes the stop gradient op-
+erator.
+This conditioning encourages ˆwm to capture the
+residual modality-specific information in em that the anchor
+does not already explain. Similar conditioning mechanisms
+have been explored in hierarchical latent-variable mod-
+els [38, 46]. Closer to our setting, this conditioning has been
+used to capture dependencies between shared and private
+latents given the observation [52] and shown to improve
+shared–private disentanglement in multimodal VAEs [49].
+We refer to this conditioned variant as FAnchor + Cond.
+4. AnchorNCE: formal guarantees
+We analyze the theoretical properties of our proposed objec-
+tive for multimodal CL, AnchorNCE. We first formalize the
+assumptions, then derive the objective’s asymptotic form
+and establish identifiability guarantees extending those of
+InfoNCE to an arbitrary number of modalities.
+4.1. Assumptions on the data generating process
+Following previous identifiability analysis [11, 50, 58], we
+formalize the multimodal data generation process as a la-
+tent variable model. Specifically, we assume a continuous
+4
+
+
+latent variable z taking values in Z ⊆Rd, with probability
+density pz, which contains all the information required to
+generate observations across modalities. We further assume
+that z can be decomposed into: (i) an invariant component
+s, which captures information shared across all modalities,
+and (ii) M modality-specific (private) components wm.
+Each modality-specific observation xm, taking values
+in Xm ⊆RDm, is then generated by applying a modality-
+specific mixing function fm : Zm →Xm to its correspond-
+ing latent representation zm = (sm, wm), which takes val-
+ues in Zm ⊆Rdz:
+z ∼pz,
+xm = fm(zm).
+(11)
+We assume that the shared latent components are identi-
+cal across modalities, i.e. sm = sn almost everywhere for
+all m̸ = n, where m, n ∈{1, . . . , M}. Furthermore, each
+mixing function fm is assumed to be a smooth invertible
+mapping with a smooth inverse (i.e. a diffeomorphism) be-
+tween the latent representation and observation spaces. In
+general, each modality has a distinct mixing function, re-
+flecting the different ways in which the shared and private
+latent components generate the observations.
+4.2. Identifiability of shared factors
+Following
+[11,
+50,
+58],
+we
+first
+formalize
+block-
+identifiability in the multimodal setting with M modali-
+ties, each associated with a mixing function fm and en-
+coder gm. Rather than recovering individual factors of vari-
+ation, we aim to isolate the invariant information shared
+across modalities from the modality-specific information.
+As in Daunhawer et al. [11] and Yao et al. [58], we al-
+low for distinct modality-specific latent variables and data-
+generating mechanisms. We therefore aim to establish the
+block-identifiability of shared information across modali-
+ties under AnchorNCE, which scales linearly with M.
+Definition 1 (Block-identifiability) We say that the true
+shared information s = f −1
+1 (x1)1:ds = . . . = f −1
+M (xM)1:ds
+is block-identified by a function gm : Xm →Zm, with
+m ∈{1, . . . , M}, if there exists an invertible function
+hm : Rds →Rds, s.t.
+for the inferred shared informa-
+tion ˆsm = gm(xm)1:ds it holds that ˆsm = hm(s). In other
+words, the inferred shared information from each modality
+ˆsm contains all and only the information about s.
+Identifiability guarantees for InfoNCE rely on its asymp-
+totic behavior as the number of negative samples ap-
+proaches infinity [11, 50, 58]. Following Wang and Isola
+[55], we show that AnchorNCE asymptotically decom-
+poses into alignment and uniformity terms. The following
+proposition extends their result, establishing that optimiz-
+ing AnchorNCE requires both, with uniformity enforced di-
+rectly on the aggregated anchors. The proof follows Theo-
+rem 1 in [55] and is provided in Appendix A.1.
+Proposition 1 (Asymptotics of LAnchorNCE) For fixed τ >
+0 and λ > 0, as the number of negative samples K →∞,
+our proposed contrastive loss converges to
+lim
+K→∞(LAnchorNCE −λ log K) =
+−
+1
+Mτ
+E
+Xi∼pdata
+" M
+X
+m=1
+gm(xi
+m)⊤ai
+#
++ λ
+E
+Xi∼pdata
+
+log
+E
+Xj∼pdata
+h
+e(ai)⊤aj/τi
+,
+(12)
+where ai = ˜ai/∥˜ai∥2 with ˜ai =
+1
+M
+PM
+m=1 gm(xi
+m), as-
+suming that all modality-specific encoders output unit-norm
+representations. Here, Xi denotes the positive sample and
+Xj a negative sample drawn independently of Xi, assuming
+that the event Xj = Xi has probability zero. Moreover:
+1. The first term is minimized iff all the modality-specific
+encoders are perfectly aligned.
+2. If modality-specific encoders exist such that the anchors
+are perfectly uniform, they form the exact minimizers of
+the second term.
+3. For the convergence in Eq. (12), the absolute deviation
+from the limit decays on O(K−1/2).
+Then, in the limit of infinite negative samples, our pro-
+posed loss behaves as
+LAnchorAlignEnt
+=
+E
+Xi∼pdata
+"
+1
+M
+M
+X
+m=1
+∥gm(xi
+m) −˜ai∥2
+2
+#
+−λH(˜a),
+(13)
+interpreting the uniformity term as a nonparametric entropy
+estimator [50]. Following prior work [11, 50, 58], Eq. (13)
+operates in the unnormalized embedding space, which
+in Eq. (4) is equivalent to replacing the dot product with
+cosine similarity.
+While our experiments use the finite-
+sample objective LAnchorNCE, our block-identifiability re-
+sults in Proposition 2 are derived for the asymptotic loss
+LAnchorAlignEnt. The proof, provided in Appendix A.2, fol-
+lows the proof outlines of Theorem 4.4 in von K¨ugelgen
+et al. [50] and Theorem 1 in Daunhawer et al. [11].
+Proposition 2 (Identifying shared information) Assume
+the data generating process described in Section 4.1, where
+the different modalities are generated from Eq. (11), with
+pzm|zn as defined in Assumption 2 (Appendix A.2). Further,
+let pz be a smooth and continuous density on Z with
+pz(z) > 0 almost everywhere.
+Let gm : Xm →(0, 1)ds,
+m ∈{1, . . . , M},
+be smooth functions that minimize
+LAnchorAlignEnt as defined in Eq. (13).
+Then g1, . . . , gM
+block-identify the true shared variables in the sense of
+Definition 1.
+5
+
+
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↓
+^s image color 
+4
+8
+16
+32
+64
+↑
+^s image shape 
+4
+8
+16
+32
+64
+↑
+^s image texture 
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↓
+^w image color 
+4
+8
+16
+32
+64
+↓
+^w image shape 
+4
+8
+16
+32
+64
+↓
+^w image texture 
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↓
+^s text color 
+4
+8
+16
+32
+64
+↑
+^s text shape 
+4
+8
+16
+32
+64
+↑
+^s text texture 
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↑
+^w text color 
+4
+8
+16
+32
+64
+↓
+^w text shape 
+4
+8
+16
+32
+64
+↓
+^w text texture 
+Latent dimension
+Accuracy (%)
+FAnchor
+FAnchor + Cond.
+FactorCL
+DisentangledSSL
+JointOpt
+RePercENT
+Chance
+Figure 2. Factorization on Clevr-4 (Image without color, Text). Linear-probe accuracy (%) for predicting color, shape, and texture from
+the shared (left) and private (right) representations across latent dimensions. ↑/↓: higher/lower is better; dashed lines: chance (10%).
+5. Experiments
+In this section, we empirically evaluate FAnchor and
+AnchorNCE. Specifically, we assess (i) the effectiveness
+of FAnchor in factorizing shared and private information
+(Section 5.1), (ii) the robustness of shared representations
+to adversarial samples in the retrieval gallery (Section 5.2),
+and (iii) the ability of AnchorNCE to learn shared represen-
+tations across more than two modalities (Section 5.3).
+Baselines. We compare our methods against two groups
+of SOTA baselines. For factorization and robustness, we
+consider FactorCL [24], DisentangledSSL and its JointOpt
+variant [52], and RePercENT [33]. For multimodal align-
+ment, we consider GRAM [9] and TRIANGLE [8]. Unless
+stated otherwise, we report results for the best hyperparam-
+eter configuration of each method, averaged over 5 seeds.
+5.1. Evaluation of shared–private factorization
+Following prior work [33, 52], we evaluate the shared–
+private factorization with linear probes, trained separately
+on the shared and private representations to predict shared
+and modality-specific targets, i.e., attributes or labels. Ide-
+ally, each target should be predictable only from its corre-
+sponding representation. Thus, we aim to preserve relevant
+information while minimizing leakage. In real-world set-
+tings, where shared and modality-specific information are
+often entangled, these goals involve an inherent trade-off.
+5.1.1. Controlled setting: Clevr-4
+Clevr-4 [48] is a synthetic image dataset in which all ob-
+jects in an image share the same shape, color, and texture,
+each sampled independently from 10 classes (we omit the
+object count). We then pair each image with a template-
+"This is an image
+of cyan spheres
+with a chessboard
+texture."
+🍀(Image, Text) setting
+`\mathcal{A}^s` = {cyan color, sphere shape, chessboard texture}
+`\mathcal{A}_\text{text}^w=\emptyset` 
+`\mathcal{A}^s`  = {chessboard texture, sphere shape}
+`\mathcal{A}_\text{image}^w = \emptyset`
+`\mathcal{A}_\text{text}^w` = {cyan color} 
+🍀(Image without color, Text) setting
+"This is an image
+of cyan spheres
+with a chessboard
+texture."
+`\mathcal{A}_\text{image}^w=\emptyset` 
+Figure 3. Two Clevr-4 settings with shared attributes A s and pri-
+vate attributes A w
+m for each modality m. Removing an attribute
+from one modality makes it private to the other.
+based caption describing these attributes. To control which
+information is shared across modalities, we consider four
+settings, obtained by optionally removing color from im-
+ages (via grayscale conversion) and/or shape from captions.
+Figure 3 illustrates two of these settings.
+Setup. We use frozen pretrained CLIP-RN50 image and
+text encoders [31]. To assess the effect of representation
+capacity, we set the shared and private dimensions equal
+across methods and vary them over {4, 8, 16, 32, 64}. For
+each model, we train separate linear probes on the shared
+ˆsm and private representations ˆwm, m ∈{image, text}, to
+predict color, shape, and texture. We report classification
+accuracy (%). For our methods, we set λ = 1 in AnchorNCE
+and provide an ablation over λ in Appendix C.
+Results. Figure 2 shows results for a setting where shape
+and texture are shared across modalities, while color is pri-
+vate to text. Shared representations learned by FAnchor
+capture both shape and texture with nearly 100% accuracy
+for a number of dimensions > 8, matching the strongest
+6
+
+
+30
+33
+36
+39
+42
+shared task 
+12
+15
+18
+21
+audio task 
+↓
+↑
+audio-private rep.
+16
+17
+33
+36
+39
+42
+45
+shared task 
+6
+9
+12
+15
+18
+audio task 
+↓
+↓
+video-private rep.
+47
+48
+shared task 
+19
+20
+audio task 
+↑
+↓
+shared rep.
+30
+33
+36
+39
+42
+shared task 
+6
+9
+12
+15
+video task 
+↓
+↓
+33
+36
+39
+42
+45
+shared task 
+18
+21
+24
+27
+30
+video task 
+↓
+↑
+47
+48
+shared task 
+23
+24
+video task 
+↑
+↓
+FAnchor
+FAnchor + Cond.
+DisentangledSSL
+JointOpt
+RePercENT
+¸: 1 ! 128
+Figure 4. Factorization on VGGSounder. Linear-probe F1@1
+(%) on shared and private tasks from audio-private (left), video-
+private (middle), and shared (right) representations. Each point is
+one hyperparameter configuration; color gradients indicate λ from
+1 to 128 for ours. ↑/↓: higher/lower is better; ↙: optimal regions.
+baselines, while FactorCL fails to capture texture. Our pri-
+vate text representations also capture color with 100% accu-
+racy at all tested dimensions, whereas baselines need more
+capacity.
+Meanwhile, our private representations exhibit
+less shared-to-private leakage in nearly all cases. At dimen-
+sion 64, for example, all baselines predict shared texture
+from ˆwtext with over 90% accuracy, compared with at most
+46% for ours. FAnchor + Cond. further reduces this leak-
+age without altering the shared representations, supporting
+the use of conditional private adapters. Generally, leakage
+into both representations tends to increase with dimension-
+ality, suggesting that excess capacity allows representations
+to capture information beyond their intended latent factors.
+5.1.2. Real-world setting: VGGSounder
+VGGSounder [64] is a multi-label audio-visual classifica-
+tion benchmark that re-annotates the VGGSound [4] test set
+with 309 classes. Human annotators labeled each class as
+audible, visible, or both, defining three tasks: two private
+tasks on audio-only and video-only labels, and a shared task
+on audio-video labels. Unlike Clevr-4, shared and modal-
+ity-specific information may be entangled. For example, a
+clip has the audio-only label “wind noise” and the video-
+only label “wind rustling leaves”, yet the moving leaves
+provide a visual cue to the audible wind, making informa-
+tion labeled as audio-only partly recoverable from video.
+Setup. We use frozen pretrained PE-AV-Base audio and
+video encoders [51]. All methods are trained on VGGSound
+and evaluated on VGGSounder.
+We train linear probes
+on the private representations ˆwm, m ∈{audio, video},
+and on the shared representation, i.e., the concatenation
+[ˆsaudio,ˆsvideo] for the baselines and the anchor a for ours.
+Each probe predicts all 309 classes and is evaluated on
+the three tasks using F1@1 (%) [64].
+To illustrate the
+preservation–leakage trade-off, we report multiple hyper-
+parameter configurations, varying λ ∈{1, 4, 8, 16, 32, 64,
+128} for our methods (baseline settings in Appendix B).
+Results. Figure 4 plots shared- and private-task F1@1 for
+each linear probe. For the private representations (left, mid-
+dle), all models lie along a diagonal: higher private-task per-
+formance comes with more shared-to-private leakage, sug-
+gesting these tasks also rely on shared factors. Our methods
+show lower leakage, thus isolating private and shared com-
+ponents better than the baselines. The hyperparameter λ,
+which balances alignment and uniformity, moves our mod-
+els along this diagonal, directly controlling this trade-off.
+At comparable leakage, FAnchor achieves slightly higher
+audio-task F1@1 on the audio-private representation than
+DisentangledSSL and JointOpt, while RePercENT reaches
+the highest private-task F1@1 at the cost of greater leakage.
+For the shared representations (right), FAnchor + Cond.
+and FAnchor yield identical results, as conditioning does
+not affect the shared adapters. Both remain competitive on
+the shared task while leaking less audio-task information
+than DisentangledSSL and JointOpt, whereas RePercENT
+lags behind. Here, λ mainly controls shared-task perfor-
+mance, while private-task leakage varies only slightly.
+5.2. Robustness of shared representations (M = 2)
+A shared space may encourage abstract representations that
+rely less on modality-specific details, such as individual
+words or image regions, and are thus more robust to their
+perturbation. Prior work reports such robustness to sen-
+sor noise in multimodal action segmentation with a shared–
+private architecture [47]. We thus evaluate the robustness of
+FAnchor’s shared representations on cross-modal retrieval
+with adversarial samples added to the retrieval gallery.
+RoCOCO. RoCOCO [30] is a robustness benchmark built
+on the MS-COCO 5K test set [25] that adds adversarial cap-
+tions and images to the retrieval galleries. Adversarial cap-
+tions replace a single word of the original caption with a
+random (Rand-voca), a same-concept, a different-concept
+(Diff-concept), or a danger-related word (Danger). Adver-
+sarial images are described in Appendix B.
+Setup. We use frozen pretrained CLIP-ViT-B/32 im-
+age and text encoders [31].
+All methods are trained on
+the MS-COCO training set and evaluated on its 5K test set
+and RoCOCO. Besides the factorization baselines, we com-
+pare against CLIP, evaluated zero-shot and with fine-tuned
+projection heads. We report Recall@1 (R@1, %), its rel-
+ative drop (%) from MS-COCO to RoCOCO, and the Re-
+call Score of Manipulated Samples (RSMS) [30], i.e., the
+percentage of queries for which an adversarial sample is re-
+trieved at rank 1. For ours, we set λ = 4 in AnchorNCE.
+7
+
+
+Table 1. Robustness of shared representations. Image-to-text retrieval on clean MS-COCO 5K and RoCOCO with adversarial captions
+added to the retrieval gallery. ↑/↓: higher/lower is better. Best in bold, second-best underlined.
+COCO 5K
+Rand-voca
+Same-concept
+Diff-concept
+Danger
+Image to Text
+R@1↑
+R@1↑
+drop↓RSMS↓R@1↑
+drop↓RSMS↓R@1↑
+drop↓RSMS↓R@1↑
+drop↓RSMS↓
+FAnchor (ours)
+50.71
+46.32
+8.66
+9.47
+45.90
+9.48
+11.08
+47.60
+6.13
+7.14
+47.52
+6.28
+6.77
+CLIP (zero-shot) [31]
+50.12
+39.14
+21.91
+28.52
+39.04
+22.11
+29.28
+40.28
+19.63
+26.48
+41.30
+17.60
+22.98
+CLIP (proj. FT) [31]
+58.57
+44.29
+24.38
+30.10
+45.84
+21.73
+27.27
+47.28
+19.28
+24.30
+47.46
+18.97
+22.90
+FactorCL [24]
+22.23
+16.78
+24.51
+29.15
+15.55
+30.03
+35.97
+17.16
+22.78
+27.97
+17.27
+22.30
+24.70
+DisentangledSSL [52]
+48.04
+41.44
+13.72
+15.62
+41.62
+13.35
+15.90
+43.82
+8.77
+10.76
+42.94
+10.62
+12.59
+JointOpt [52]
+50.46
+43.38
+14.03
+15.96
+43.57
+13.65
+16.37
+45.86
+9.10
+11.12
+44.49
+11.83
+12.81
+RePercENT [33]
+34.06
+25.43
+25.33
+29.96
+25.49
+25.16
+30.10
+26.86
+21.13
+25.60
+26.18
+23.13
+26.98
+Results. Table 1 reports image-to-text retrieval results. On
+clean MS-COCO, FAnchor ranks second in R@1 (50.7%),
+behind only CLIP with fine-tuned projection heads (58.6%),
+and outperforms all factorization baselines. On RoCOCO,
+it achieves the highest R@1 and the lowest relative drop
+and RSMS in every setting: its drop stays below 10% and
+its RSMS below 12%, whereas both CLIP variants lose at
+least 17.6% of their R@1 and reach an RSMS of at least
+22.9%. DisentangledSSL and JointOpt also improve robust-
+ness over both CLIP variants, but their RSMS remains 3.6
+to 6.5 points above our method. Similar trends also hold for
+text-to-image retrieval (see Appendix C).
+Our gains highlight the effectiveness of AnchorNCE over
+both CLIP variants, which are trained with the symmet-
+ric InfoNCE loss, whose theoretical guarantees are analo-
+gous for two modalities [11]. Despite its higher R@1 on
+clean MS-COCO, fine-tuned CLIP reaches an RSMS 2.5 to
+3.4 times higher than ours on RoCOCO. A similar gap ap-
+pears when we train our adapters with the same loss (see
+Appendix C). This agrees with Park et al. [30], who show
+that many language-aligned vision models (VLMs) degrade
+substantially at any pre-training scale, as they tend to rely
+on specific words or image regions rather than the overall
+semantic context. Altogether, FAnchor’s shared represen-
+tations are the most robust among all methods.
+5.3. Scaling to M > 2 modalities
+Finally, we evaluate AnchorNCE independently of the fac-
+torization and compare it beyond two modalities with the
+geometric contrastive objectives GRAM [9] and TRIAN-
+GLE [8], which score all modalities jointly.
+VAST-150K. This subset of VAST-27M [5], released by Ci-
+cchetti et al. [9], contains 150K open-domain video clips
+(frames and audio) paired with automatically generated cap-
+tions, yielding three modalities: video, audio, and text.
+Setup. We use pretrained VAST encoders [5]: BERT-B
+(text) [12], BEATs (audio) [6], and EVA-CLIP ViT-G
+(video) [40], without fusion layers. All methods fine-tune
+the full model on VAST-150K using their respective con-
+trastive objectives and are evaluated zero-shot on MSR-
+Table 2. Alignment beyond two modalities. Zero-shot text-to-
+video (T2V) and video-to-text (V2T) retrieval (R@1, %) on MSR-
+VTT, ActivityNet, and VATEX, with videos given as frames and
+audio. ↑: higher is better. Best in bold, second-best underlined.
+MSR-VTT
+ActivityNet
+VATEX
+Method T2V↑
+V2T↑
+T2V↑
+V2T↑
+T2V↑
+V2T↑
+AnchorNCE (ours)
+52.86
+51.34
+56.48
+50.92
+79.64
+74.74
+VAST [5]
+49.20
+46.90
+51.80
+47.80
+75.70
+73.00
+GRAM [9]
+52.58
+50.14
+59.28
+52.72
+79.28
+74.42
+TRIANGLE [8]
+49.86
+50.86
+56.06
+53.44
+77.56
+74.78
+VTT [57], ActivityNet [2], and VATEX [56]. We measure
+text-to-video (T2V) and video-to-text (V2T) retrieval using
+Recall@1 (R@1,%).
+As a reference, we report the pre-
+trained VAST model with fusion layers, which we do not
+fine-tune since prior work reports no improvement [8]. For
+ours, we set λ = 16 and compute text-to-anchor similarity,
+where the anchor aggregates video and audio embeddings.
+Results.
+Table 2 shows that models fine-tuned with
+AnchorNCE outperform pretrained VAST on all datasets in
+both T2V and V2T retrieval, suggesting that AnchorNCE
+further aligns the modality embeddings towards a shared
+multimodal space. We compare AnchorNCE against GRAM
+and TRIANGLE using two-sided Student’s t-tests across
+5 seeds (p < 0.05; standard deviations in Appendix C).
+AnchorNCE significantly outperforms TRIANGLE in T2V
+on all datasets, and GRAM in V2T on MSR-VTT, while
+other differences on MSR-VTT and VATEX are not sig-
+nificant. On ActivityNet, GRAM significantly outperforms
+AnchorNCE in both tasks, and TRIANGLE does so in V2T.
+Overall, AnchorNCE achieves retrieval performance
+competitive with SOTA multimodal contrastive objectives
+while scaling linearly with the number of modalities: it
+requires O(Md) operations per sample, compared with
+O(M 2d) for GRAM, which computes all pairwise inner
+products. In contrast, TRIANGLE is limited to three modal-
+ities. These properties make AnchorNCE an effective and
+scalable objective for joint multimodal alignment.
+8
+
+
+6. Conclusion
+We proposed FAnchor, a scalable framework that factor-
+izes pretrained multimodal embeddings into shared and
+private representations using lightweight adapters trained
+with novel contrastive and Matryoshka-like reconstruction
+losses. We formally guarantee that the former block-iden-
+tifies the shared information for any number of modalities.
+We evaluated FAnchor on synthetic and real-world datasets
+for factorization quality, robustness, and multimodal align-
+ment. A limitation is that typical real-world downstream
+tasks largely depend on shared factors, making it hard to
+isolate the contribution of the private representations. Gen-
+erative tasks are a natural way to further analyze their
+role [29, 32, 60], as generation should depend on private in-
+formation and our reconstruction loss already includes a de-
+coder. Extending FAnchor to token-level features for dense
+prediction, such as segmentation [3, 54, 61], also provides
+an interesting avenue for future work.
+Acknowledgements
+This work has been supported by the project “Society-
+Aware Machine Learning: The paradigm shift demanded
+by society to trust machine learning”, funded by the Eu-
+ropean Union and led by Isabel Valera (ERC-2021-STG,
+SAML, 101040177). Huyen Vo acknowledges her mem-
+bership in the CS@Max Planck doctoral program. Isabel
+Valera and Mar´ıa Mart´ınez-Garc´ıa also acknowledge the
+stimulating research environment of the GRK 2853/1 “Neu-
+roexplicit Models of Language, Vision, and Action”, funded
+by the Deutsche Forschungsgemeinschaft (DFG, German
+Research Foundation) under project number 471607914.
+Views and opinions expressed are, however, those of the
+author(s) only and do not necessarily reflect those of the
+aforementioned funding agencies. Neither of the aforemen-
+tioned parties can be held responsible for them.
+References
+[1] Konstantinos Bousmalis, George Trigeorgis, Nathan Silber-
+man, Dilip Krishnan, and Dumitru Erhan. Domain separa-
+tion networks. NeurIPS, 29, 2016. 4
+[2] Fabian Caba Heilbron, Victor Escorcia, Bernard Ghanem,
+and Juan Carlos Niebles. Activitynet: A large-scale video
+benchmark for human activity understanding.
+In CVPR,
+pages 961–970, 2015. 8, 9
+[3] Wei-Lun Chang, Hui-Po Wang, Wen-Hsiao Peng, and Wei-
+Chen Chiu. All about structure: Adapting structural infor-
+mation across domains for boosting semantic segmentation.
+In CVPR, 2019. 9
+[4] Honglie Chen, Weidi Xie, Andrea Vedaldi, and Andrew Zis-
+serman. Vggsound: A large-scale audio-visual dataset. In
+ICASSP, pages 721–725. IEEE, 2020. 7, 8
+[5] Sihan Chen,
+Handong Li,
+Qunbo Wang,
+Zijia Zhao,
+Mingzhen Sun, Xinxin Zhu, and Jing Liu.
+Vast:
+A
+vision-audio-subtitle-text omni-modality foundation model
+and dataset. NeurIPS, 36:72842–72866, 2023. 8, 9, 10, 13
+[6] Sanyuan Chen, Yu Wu, Chengyi Wang, Shujie Liu, Daniel
+Tompkins, Zhuo Chen, Wanxiang Che, Xiangzhan Yu, and
+Furu Wei. BEATs: Audio pre-training with acoustic tokeniz-
+ers. In ICML, pages 5178–5193. PMLR, 2023. 8
+[7] Ting Chen, Simon Kornblith, Mohammad Norouzi, and Ge-
+offrey Hinton. A Simple Framework for Contrastive Learn-
+ing of Visual Representations. In ICML, pages 1597–1607.
+PMLR, 2020. 4
+[8] Giordano Cicchetti, Eleonora Grassucci, and Danilo Com-
+miniello. A triangle enables multimodal alignment beyond
+cosine similarity. NeurIPS, 38:112004–112022, 2025. 1, 2,
+6, 8, 9, 10, 11, 13
+[9] Giordano Cicchetti, Eleonora Grassucci, Luigi Sigillo, and
+Danilo Comminiello.
+Gramian multimodal representation
+learning and alignment. In ICLR, pages 42128–42149, 2025.
+1, 2, 6, 8, 9, 10, 11, 13
+[10] George Darmois. Analyse des liaisons de probabilit´e. In
+Proc. Int. Stat. Conferences 1947, page 231, 1951. 6
+[11] Imant Daunhawer,
+Alice Bizeul,
+Emanuele Palumbo,
+Alexander Marx, and Julia E Vogt. Identifiability Results
+for Multimodal Contrastive Learning. ICLR, 2023. 2, 3, 4,
+5, 8, 6, 7
+[12] Jacob Devlin, Ming-Wei Chang, Kenton Lee, and Kristina
+Toutanova. Bert: Pre-training of deep bidirectional trans-
+formers for language understanding. In NAACL-HLT, pages
+4171–4186, 2019. 8
+[13] Ian Fischer. The conditional entropy bottleneck. Entropy, 22
+(9):999, 2020. 1, 3
+[14] Rohit Girdhar, Alaaeldin El-Nouby, Zhuang Liu, Mannat
+Singh, Kalyan Vasudev Alwala, Armand Joulin, and Ishan
+Misra. Imagebind one embedding space to bind them all. In
+CVPR, pages 15180–15190. IEEE, 2023. 1, 2, 4
+[15] Kaiming He, Xiangyu Zhang, Shaoqing Ren, and Jian Sun.
+Deep residual learning for image recognition.
+In CVPR,
+pages 770–778. IEEE Computer Society, 2016. 10
+[16] Minyoung Huh, Brian Cheung, Tongzhou Wang, and Phillip
+Isola. Position: The platonic representation hypothesis. In
+ICML, 2024. 1
+[17] Aapo Hyvarinen and Hiroshi Morioka. Unsupervised Fea-
+ture Extraction by Time-Contrastive Learning and Monlinear
+ICA. NeurIPS, 29, 2016. 6
+[18] Minoh Jeong, Zae Myung Kim, Min Namgung, Dongyeop
+Kang, Yao-Yi Chiang, and Alfred Hero. Anchors aweigh!
+sail for optimal unified multi-modal representations. arXiv
+preprint arXiv:2410.02086, 2024. 1, 2, 4, 13, 14
+[19] Chao Jia, Yinfei Yang, Ye Xia, Yi-Ting Chen, Zarana Parekh,
+Hieu Pham, Quoc Le, Yun-Hsuan Sung, Zhen Li, and Tom
+Duerig. Scaling up visual and vision-language representation
+learning with noisy text supervision. In ICML, pages 4904–
+4916. PMLR, 2021. 1
+[20] Andrej Karpathy and Li Fei-Fei. Deep visual-semantic align-
+ments for generating image descriptions. In CVPR, pages
+3128–3137, 2015. 8
+[21] Diederik P. Kingma and Jimmy Ba. Adam: A method for
+stochastic optimization. In ICLR, 2015. 10
+9
+
+
+[22] Aditya Kusupati, Gantavya Bhatt, Aniket Rege, Matthew
+Wallingford, Aditya Sinha, Vivek Ramanujan, William
+Howard-Snyder, Kaifeng Chen, Sham Kakade, Prateek Jain,
+et al.
+Matryoshka representation learning.
+NeurIPS, 35:
+30233–30249, 2022. 4
+[23] S´ebastien Lachapelle, Divyat Mahajan, Ioannis Mitliagkas,
+and Simon Lacoste-Julien.
+Additive decoders for latent
+variables identification and cartesian-product extrapolation.
+NeurIPS, 36:25112–25150, 2023. 15
+[24] Paul Pu Liang, Zihao Deng, Martin Q Ma, James Y Zou,
+Louis-Philippe Morency, and Ruslan Salakhutdinov. Factor-
+ized contrastive learning: Going beyond multi-view redun-
+dancy. NeurIPS, 36:32971–32998, 2023. 1, 2, 4, 6, 8, 9, 10,
+11, 12, 13
+[25] Tsung-Yi Lin, Michael Maire, Serge Belongie, James Hays,
+Pietro Perona, Deva Ramanan, Piotr Doll´ar, and C Lawrence
+Zitnick. Microsoft coco: Common objects in context. In
+ECCV, pages 740–755. Springer, 2014. 7, 8
+[26] Xiaohao Liu, Xiaobo Xia, Jiaheng Wei, Shuo Yang, Xiu Su,
+See-Kiong Ng, and Tat-Seng Chua. Calibrated multimodal
+representation learning with missing modalities. In ICML,
+pages 79140–79160. PMLR, 2026. 9
+[27] Mayug Maniparambil, Raiymbek Akshulakov, Yasser Ab-
+delaziz Dahou Djilali, Mohamed El Amine Seddik, Sanath
+Narayan, Karttikeya Mangalam, and Noel E O’Connor. Do
+vision and language encoders represent the world similarly?
+In CVPR, pages 14334–14343, 2024. 1
+[28] Aaron van den Oord, Yazhe Li, and Oriol Vinyals. Represen-
+tation Learning with Contrastive Predictive Coding. arXiv
+preprint arXiv:1807.03748, 2018. 2, 4, 13, 14
+[29] Emanuele Palumbo, Imant Daunhawer, and Julia E Vogt.
+MMVAE+:
+Enhancing the Generative Quality of Multi-
+modal VAEs without Compromises. In ICLR, 2023. 3, 9
+[30] Seulki Park, Daeho Um, Hajung Yoon, Sanghyuk Chun, and
+Sangdoo Yun. Rococo: Robustness benchmark of ms-coco
+to stress-test image-text matching models. In ECCV, pages
+71–91. Springer, 2024. 7, 8, 9, 10
+[31] Alec Radford, Jong Wook Kim, Chris Hallacy, Aditya
+Ramesh, Gabriel Goh, Sandhini Agarwal, Girish Sastry,
+Amanda Askell, Pamela Mishkin, Jack Clark, et al. Learning
+Transferable Visual Models from Natural Language Supervi-
+sion. In ICML, pages 8748–8763. PMLR, 2021. 1, 2, 3, 6, 7,
+8, 9, 10, 13
+[32] Aditya Ramesh, Prafulla Dhariwal, Alex Nichol, Casey Chu,
+and Mark Chen. Hierarchical text-conditional image gen-
+eration with clip latents. arXiv preprint arXiv:2204.06125,
+2022. 9
+[33] Vasiliki Rizou, Pascal Frossard, and Dorina Thanou. Reper-
+cent: Scaling disentangled representation learning beyond
+two modalities. NeurIPS, 2026. 1, 2, 3, 4, 6, 8, 9, 10, 11, 13
+[34] Ludan Ruan, Anwen Hu, Yuqing Song, Liang Zhang, Sipeng
+Zheng, and Qin Jin.
+Accommodating audio modality in
+clip for multimodal processing. In AAAI, pages 9641–9649,
+2023. 1, 2, 4
+[35] Adriel Saporta, Aahlad Puli, Mark Goldstein, and Rajesh
+Ranganath. Contrasting with symile: Simple model-agnostic
+representation learning for unlimited modalities. NeurIPS,
+37:56919–56957, 2024. 2
+[36] Dominik Schnaus, Thomas Dag`es, Daniel Cremers, Xi
+Wang, and Phillip Isola. Shared geometry as a rosetta stone:
+Cross-modal alignment without paired data. arXiv preprint
+arXiv:2610.09411, 2026. 1
+[37] Yuge Shi, Brooks Paige, Philip Torr, et al.
+Variational
+Mixture-of-Experts Autoencoders for Multi-Modal Deep
+Generative Models. NeurIPS, 32, 2019. 3
+[38] Casper Kaae Sønderby,
+Tapani Raiko,
+Lars Maaløe,
+Søren Kaae Sønderby, and Ole Winther. Ladder variational
+autoencoders. NeurIPS, 29, 2016. 4
+[39] Karthik Sridharan and Sham M. Kakade. An information
+theoretic framework for multi-view learning. In Annual Con-
+ference Computational Learning Theory, 2008. 1
+[40] Quan Sun, Yuxin Fang, Ledell Wu, Xinlong Wang, and Yue
+Cao. Eva-clip: Improved training techniques for clip at scale.
+arXiv preprint arXiv:2303.15389, 2023. 8
+[41] Yonglong Tian, Dilip Krishnan, and Phillip Isola.
+Con-
+trastive multiview coding.
+In ECCV, pages 776–794.
+Springer, 2020. 1, 2, 4
+[42] Megan Tjandrasuwita, Chanakya Ekbote, Liu Ziyin, and
+Paul Pu Liang. Understanding the emergence of multimodal
+representation alignment. In ICML, 2025. 1
+[43] Christopher Tosh, Akshay Krishnamurthy, and Daniel Hsu.
+Contrastive learning, multi-view redundancy, and linear
+models. In Algorithmic Learning Theory, pages 1179–1206.
+PMLR, 2021. 1
+[44] Yao-Hung Hubert Tsai, Paul Pu Liang, Amir Zadeh, Louis-
+Philippe Morency, and Ruslan Salakhutdinov. Learning fac-
+torized multimodal representations. In ICLR, 2019. 1
+[45] Yao-Hung Hubert Tsai, Yue Wu, Ruslan Salakhutdinov, and
+Louis-Philippe Morency.
+Self-supervised learning from a
+multi-view perspective. In ICLR, 2021. 1
+[46] Arash Vahdat and Jan Kautz.
+Nvae: A deep hierarchical
+variational autoencoder. NeurIPS, 33:19667–19679, 2020.
+4
+[47] Beatrice van Amsterdam, Abdolrahim Kadkhodamoham-
+madi, Imanol Luengo, and Danail Stoyanov. Aspnet: Action
+segmentation with shared-private representation of multiple
+data sources. In CVPR, pages 2384–2393. IEEE, 2023. 1, 7
+[48] Sagar Vaze, Andrea Vedaldi, and Andrew Zisserman. No
+representation rules them all in category discovery. NeurIPS,
+36:19962–19989, 2023. 6, 8, 9, 10
+[49] Huyen Vo, Mar´ıa Mart´ınez-Garc´ıa, and Isabel Valera.
+H¨older++:
+Improving the quality-coherence trade-off in
+multimodal VAEs. In ICML, 2026. 4
+[50] Julius
+von
+K¨ugelgen,
+Yash
+Sharma,
+Luigi
+Gresele,
+Wieland Brendel, Bernhard Sch¨olkopf, Michel Besserve,
+and Francesco Locatello.
+Self-Supervised Learning with
+Data Augmentations Provably Isolates Content from Style.
+NeurIPS, 34:16451–16467, 2021. 2, 3, 4, 5, 6, 7
+[51] Apoorv Vyas, Heng-Jui Chang, Cheng-Fu Yang, Po-Yao
+Huang, Luya Gao, Julius Richter, Sanyuan Chen, Matthew
+Le, Piotr Doll´ar, Christoph Feichtenhofer, et al.
+Pushing
+the frontier of audiovisual perception with large-scale mul-
+timodal correspondence learning. In CVPR, pages 30172–
+30182, 2026. 7, 9
+10
+
+
+[52] Chenyu Wang, Sharut Gupta, Xinyi Zhang, Sana Tonek-
+aboni, Stefanie Jegelka, Tommi Jaakkola, and Caroline Uh-
+ler. An information criterion for controlled disentanglement
+of multimodal data. In ICLR, 2025. 1, 2, 3, 4, 6, 8, 10, 11,
+13
+[53] Feng Wang, Xiang Xiang, Jian Cheng, and Alan Loddon
+Yuille. Normface: L2 Hypersphere Embedding for Face Ver-
+ification. In Proceedings of the 25th ACM International Con-
+ference on Multimedia, pages 1041–1049, 2017. 4
+[54] Hu Wang, Yuanhong Chen, Congbo Ma, Jodie Avery, Louise
+Hull, and Gustavo Carneiro.
+Multi-modal learning with
+missing modality via shared-specific feature modelling. In
+CVPR, pages 15878–15887. IEEE, 2023. 9
+[55] Tongzhou Wang and Phillip Isola.
+Understanding Con-
+trastive Representation Learning through Alignment and
+Uniformity on the Hypersphere. In ICML, pages 9929–9939.
+PMLR, 2020. 2, 4, 5
+[56] Xin Wang, Jiawei Wu, Junkun Chen, Lei Li, Yuan-Fang
+Wang, and William Yang Wang. Vatex: A large-scale, high-
+quality multilingual dataset for video-and-language research.
+In ICCV, pages 4580–4590. IEEE, 2019. 8, 9, 11
+[57] Jun Xu, Tao Mei, Ting Yao, and Yong Rui. Msr-vtt: A large
+video description dataset for bridging video and language. In
+CVPR, pages 5288–5296, 2016. 8, 9
+[58] Dingling Yao, Danru Xu, S´ebastien Lachapelle, Sara Maglia-
+cane, Perouz Taslakian, Georg Martius, Julius von K¨ugelgen,
+and Francesco Locatello. Multi-view Causal Representation
+Learning with Partial Observability. In International Con-
+ference on Learning Representations, pages 34817–34848,
+2024. 2, 3, 4, 5, 6
+[59] Yuhao Zhang, Hang Jiang, Yasuhide Miura, Christopher D
+Manning, and Curtis P Langlotz.
+Contrastive Learning
+of Medical Visual Representations from Paired Images and
+Text. In Machine Learning for Healthcare Conference, pages
+2–25. PMLR, 2022. 2
+[60] Yijie Zhang, Yiyang Shen, and Weiran Wang. Disentangle-
+ment of variations with multimodal generative modeling. In
+ICLR, 2026. 9
+[61] Chong Zhou, Chen Change Loy, and Bo Dai. Extract free
+dense labels from clip. In ECCV, pages 696–712. Springer,
+2022. 9
+[62] Bin Zhu, Bin Lin, Munan Ning, Yang Yan, Jiaxi Cui, WANG
+HongFa, Yatian Pang, Wenhao Jiang, Junwu Zhang, Zong-
+wei Li, et al.
+Languagebind: Extending video-language
+pretraining to n-modality by language-based semantic align-
+ment. In ICLR, pages 9588–9608, 2024. 1, 2, 4
+[63] Roland S Zimmermann, Yash Sharma, Steffen Schneider,
+Matthias Bethge, and Wieland Brendel. Contrastive Learn-
+ing Inverts the Data Generating Process.
+In ICML, pages
+12979–12990. PMLR, 2021. 7
+[64] Daniil
+Zverev,
+Thadd¨aus
+Wiedemer,
+Ameya
+Prabhu,
+Matthias Bethge, Wieland Brendel, and A Koepke.
+Vg-
+gsounder: Audio-visual evaluations for foundation models.
+In ICCV, pages 1027–1037, 2025. 7, 8, 9, 10
+11
+
+
+Aligned, yet distinct: Shared–Private Factorization of Multimodal
+Representations with Formal Guarantees
+Supplementary Material
+Contents
+A. Proofs
+1
+A.1. Proof of Proposition 1 . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+1
+A.2. Proof of Proposition 2 . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+5
+B. Experimental details
+8
+B.1. Datasets . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+8
+B.2. Evaluation
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+9
+B.3. Implementation . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+9
+B.4. Computational cost . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+11
+C. Additional results
+12
+C.1. Clevr-4 . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+12
+C.2. VGGSounder . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+12
+C.3. RoCOCO . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+12
+C.4. VAST-150K . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+13
+C.5. Ablations . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+13
+C.5.1. Contrastive objective . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+13
+C.5.2. λ in AnchorNCE . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+14
+C.5.3. Reconstruction objective . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+14
+C.5.4. Stop-gradient on the anchor . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+15
+C.5.5. Joint versus sequential training
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+15
+A. Proofs
+A.1. Proof of Proposition 1
+Assumption 1 (Well-defined (normalized) anchors) Let ˜ai =
+1
+M
+PM
+m=1 gm(xi
+m) denote the unnormalized anchor, so that
+ai = ˜ai/∥˜ai∥2. We assume that ∥˜ai∥2 > 0 holds under pdata, i.e.,
+PXi∼pdata
+ ∥˜ai∥2 = 0
+
+= 0.
+Proposition 1 (Asymptotics of LAnchorNCE) For fixed τ > 0 and λ > 0, as the number of negative samples K →∞, our
+proposed (normalized) contrastive loss converges to
+lim
+K→∞(LAnchorNCE(g1, . . . , gM) −λ log K)
+= lim
+K→∞
+
+
+
+
+E
+Xi∼pdata
+{Xj}K
+j=1
+i.i.d.
+∼pdata
+
+−1
+M
+M
+X
+m=1
+log
+egm(xi
+m)⊤ai/τ
+
+e(ai)⊤ai/τ + PK
+j=1 e(ai)⊤aj/τ
+λ
+
+−λ log K
+
+
+
+
+= −1
+Mτ
+E
+Xi∼pdata
+" M
+X
+m=1
+gm(xi
+m)⊤ai
+#
++ λ
+E
+Xi∼pdata
+"
+log
+E
+Xj∼pdata
+h
+e(ai)⊤aj/τi#
+,
+(12)
+where ai = ˜ai/∥˜ai∥2 with ˜ai =
+1
+M
+PM
+m=1 gm(xi
+m), assuming that all modality-specific encoders output unit-norm repre-
+sentations. Here, Xi denotes the positive sample and Xj a negative sample drawn independently of Xi, assuming that the
+event Xj = Xi has probability zero. Moreover:
+1
+
+
+1. The first term is minimized iff all the modality-specific encoders are perfectly aligned.
+2. If modality-specific encoders exist such that the anchors are perfectly uniform, they form the exact minimizers of the
+second term.
+3. For the convergence in Eq. (12), the absolute deviation from the limit decays on O(K−1/2).
+Proof of Proposition 1. We first show the convergence of our proposed loss, and then the relations between the two
+limiting terms and the alignment and uniformity properties. We follow the proof outline of Theorem 1 in Wang and Isola [55].
+Proof of convergence in Eq. (12).
+Note that for any positive sample Xi = (xi
+1, . . . , xi
+M) with xi
+m ∈RDm and negative samples {Xj}K
+j=1
+i.i.d.
+∼pdata, we have
+lim
+K→∞λ log
+
+1
+K e(ai)⊤ai/τ + 1
+K
+K
+X
+j=1
+e(ai)⊤aj/τ
+
+= λ log
+E
+Xj∼pdata
+h
+e(ai)⊤aj/τi
+almost surely,
+(14)
+by the Strong Law of Large Numbers (SLLN) and the Continuous Mapping Theorem [55]. Then, we can derive
+lim
+K→∞(LAnchorNCE(g1, . . . , gM) −λ log K)
+=
+E
+Xi∼pdata
+"
+−1
+M
+M
+X
+m=1
+gm(xi
+m)⊤ai/τ
+#
++ lim
+K→∞
+E
+Xi∼pdata
+{Xj}K
+j=1
+i.i.d.
+∼pdata
+
+λ log
+
+1
+K e(ai)⊤ai/τ + 1
+K
+K
+X
+j=1
+e(ai)⊤aj/τ
+
+
+
+
+=
+E
+Xi∼pdata
+"
+−1
+M
+M
+X
+m=1
+gm(xi
+m)⊤ai/τ
+#
++
+E
+Xi∼pdata
+{Xj}K
+j=1
+i.i.d.
+∼pdata
+
+lim
+K→∞λ log
+
+1
+K e(ai)⊤ai/τ + 1
+K
+K
+X
+j=1
+e(ai)⊤aj/τ
+
+
+
+
+= −1
+Mτ
+E
+Xi∼pdata
+" M
+X
+m=1
+gm(xi
+m)⊤ai
+#
++ λ
+E
+Xi∼pdata
+"
+log
+E
+Xj∼pdata
+h
+e(ai)⊤aj/τi#
+,
+where the exchange of limit and expectation follows from the Dominated Convergence Theorem (DCT) [55]: the integrand
+converges almost surely by Eq. (14) and it is dominated by a constant, as eu⊤v/τ ∈[e−1/τ, e1/τ] whenever ∥u∥2 = ∥v∥2 = 1
+and τ > 0.
+For the convergence speed, we have
+ lim
+K→∞(LAnchorNCE(g1, . . . , gM) −λ log K) −(LAnchorNCE(g1, . . . , gM) −λ log K)
+
+=
+
+E
+Xi∼pdata
+"
+λ log
+E
+Xj∼pdata
+h
+e(ai)⊤aj/τi#
+−
+
+
+
+
+E
+Xi∼pdata
+{Xk}K
+k=1
+i.i.d.
+∼pdata
+"
+λ log
+ 
+e(ai)⊤ai/τ +
+K
+X
+k=1
+e(ai)⊤ak/τ
+!#
+−λ log K
+
+
+
+
+
+=
+
+E
+Xi∼pdata
+{Xk}K
+k=1
+i.i.d.
+∼pdata
+"
+λ log
+E
+Xj∼pdata
+h
+e(ai)⊤aj/τi
+−λ log
+ 
+1
+K e(ai)⊤ai/τ + 1
+K
+K
+X
+k=1
+e(ai)⊤ak/τ
+!#
+
+≤
+E
+Xi∼pdata
+{Xk}K
+k=1
+i.i.d.
+∼pdata
+"λ log
+E
+Xj∼pdata
+h
+e(ai)⊤aj/τi
+−λ log
+ 
+1
+K e(ai)⊤ai/τ + 1
+K
+K
+X
+k=1
+e(ai)⊤ak/τ
+!
+#
+≤λe1/τ
+E
+Xi∼pdata
+{Xk}K
+k=1
+i.i.d.
+∼pdata
+"
+E
+Xj∼pdata
+h
+e(ai)⊤aj/τi
+−
+ 
+1
+K e(ai)⊤ai/τ + 1
+K
+K
+X
+k=1
+e(ai)⊤ak/τ
+!
+#
+2
+
+
+≤λe1/τ
+E
+Xi∼pdata
+{Xk}K
+k=1
+i.i.d.
+∼pdata
+"
+E
+Xj∼pdata
+h
+e(ai)⊤aj/τi
+−1
+K
+K
+X
+k=1
+e(ai)⊤ak/τ
+
+#
++ λ
+K e2/τ,
+(15)
+where both Xj and Xk denote negative samples, and distinct superscripts are used to indicate that they originate from
+different sampling processes. The first inequality follows from Jensen’s inequality. The second follows from the Mean
+Value Theorem: for a function f that is continuous on [a, b] and differentiable on (a, b), there exists c ∈(a, b) such that
+f(a) −f(b) = f ′(c)(a −b). Hence, if |f ′| ≤U on that interval, then |f(a) −f(b)| = |f′(c)| |a −b| ≤U |a −b|. We
+apply this to f = log on the interval [e−1/τ, (1 + 1
+K )e1/τ], which contains the arguments of both logarithms. In this case,
+f ′(x) = 1/x ≤e1/τ, so U = e1/τ. The third inequality follows from the triangle inequality, together with
+E
+X∼pdata
+{Xk}K
+k=1
+i.i.d.
+∼pdata
+
+1
+K e(ai)⊤ai/τ
+
+
+= 1
+K e1/τ,
+which holds because ∥ai∥2 = 1.
+For a fixed positive sample Xi, we can define the population mean µ := EXj∼pdata
+h
+e(ai)⊤aj/τi
+, which is constant once
+Xi is fixed. Then,
+E
+Xj∼pdata
+h
+e(ai)⊤aj/τi
+−1
+K
+K
+X
+k=1
+e(ai)⊤ak/τ = µ −1
+K
+K
+X
+k=1
+e(ai)⊤ak/τ,
+which is the difference between the population mean and a sample mean of K independent draws. If we define Yk =
+e(ai)⊤ak/τ −µ, then E[Yk] = 0 and
+µ −1
+K
+K
+X
+k=1
+e(ai)⊤ak/τ
+ =
+−
+ 
+1
+K
+K
+X
+k=1
+(e(ai)⊤ak/τ −µ)
+! =
+
+1
+K
+K
+X
+k=1
+Yk
+ .
+Therefore, for fixed Xi, the random variables Yk are i.i.d., have zero mean, and satisfy |Yk| ≤c and σ2
+Y = E[Y 2
+k ] ≤c2,
+where c = e1/τ −e−1/τ. These bounds follow from the fact that both e(ai)⊤ak/τ and µ lie in [e−1/τ, e1/τ].
+If we now rewrite the expectation in Eq. (15) as
+E
+"
+1
+K
+K
+X
+k=1
+Yk
+
+#
+= σY
+√
+K
+E
+"
+1
+σY
+√
+K
+K
+X
+k=1
+Yk
+
+#
+,
+(16)
+we get an expectation of a random variable WK =
+1
+σY
+√
+K
+PK
+k=1 Yk with zero mean and unit variance. By the tail integral
+formula for nonnegative random variables, E[|WK|] =
+R ∞
+0
+P(|WK| > x) dx. Since
+|WK| =
+
+1
+σY
+√
+K
+K
+X
+k=1
+Yk
+ ≤
+1
+σY
+√
+K
+K
+X
+k=1
+|Yk| ≤
+Kc
+σY
+√
+K
+= c
+√
+K
+σY
+,
+the integrand vanishes for x > c
+√
+K/σY , and therefore
+σY
+√
+K
+E
+"
+1
+σY
+√
+K
+K
+X
+k=1
+Yk
+
+#
+= σY
+√
+K
+Z
+c
+√
+K
+σY
+0
+P
+ 
+1
+σY
+√
+K
+K
+X
+k=1
+Yk
+ > x
+!
+dx,
+(17)
+3
+
+
+Now, following the Berry-Esseen Theorem as in Wang and Isola [55], we have
+σY
+√
+K
+Z
+c
+√
+K
+σY
+0
+P
+ 
+1
+σY
+√
+K
+K
+X
+k=1
+Yk
+ > x
+!
+dx
+≤σY
+√
+K
+Z
+c
+√
+K
+σY
+0
+
+P (|N(0, 1)| > x) + Cc
+√
+K
+
+dx
+= σY
+√
+K
+
+cCc
+σY
++
+Z
+c
+√
+K
+σY
+0
+P (|N(0, 1)| > x) dx
+
+
+≤σY
+√
+K
+cCc
+σY
++
+Z ∞
+0
+P (|N(0, 1)| > x) dx
+
+= σY
+√
+K
+cCc
+σY
++ E[|N(0, 1)|]
+
+.
+(18)
+Since the variance of Yk is bounded as σ2
+Y = E[Y 2
+k ] ≤c2, we have
+σY
+√
+K
+cCc
+σY
++ E[|N(0, 1)|]
+
+≤cCc
+√
+K
++
+c
+√
+K
+E[|N(0, 1)|] = O(K−1/2),
+(19)
+where the constant Cc only depends on c. Therefore, the convergence speed of Eq. (12) can be expressed as
+ lim
+K→∞(LAnchorNCE(g1, . . . , gM) −λ log K) −(LAnchorNCE(g1, . . . , gM) −λ log K)
+ ≤λ
+K e2/τ + O(K−1/2)
+(20)
+Proof of result 1: the first term is minimized if and only if all modality-specific encoders are perfectly aligned.
+Recall that ai = ˜ai/∥˜ai∥2, with ˜ai =
+1
+M
+PM
+m=1 gm(xi
+m), and that all modality-specific encoders output unit-norm
+representations. For any two unit-norm vectors u, v, we have u⊤v ∈[−1, 1], with u⊤v = 1 if and only if u = v, since
+∥u −v∥2
+2 = 2 −2u⊤v.
+Since τ > 0, the first term of Eq. (12) is therefore minimized if and only if
+gm(xi
+m)⊤ai = 1
+∀m ∈{1, . . . , M},
+that is, if and only if gm(xi
+m) = ai for every modality m. In this case, ˜ai is the average of M identical unit-norm vectors, so
+it is itself unit-norm and the normalization leaves it unchanged. Hence
+ai = ˜ai = 1
+M
+M
+X
+m=1
+gm(xi
+m) = g1(xi
+1) = . . . = gM(xi
+M).
+Proof of result 2: if modality-specific encoders exist such that the anchors are perfectly uniform, they are the exact
+minimizers of the second term.
+We adapt the proof strategy of Wang and Isola [55]. Let Sd denote the unit hypersphere in Rd+1 and M(Sd) the set of
+Borel probability measures on Sd.
+Definition 2 ∀µ ∈M(Sd), u ∈Sd, we define the continuous and Borel measurable function
+Uµ(u) ≜
+Z
+Sd eu⊤v/τdµ(v)
+(21)
+with its range bounded in [e−1/τ, e1/τ], since u⊤v ∈[−1, 1] for all u, v ∈Sd.
+4
+
+
+Let T : X1 × . . . × XM →Rd+1 and Q : Rd+1 →Sd be
+T(x1, . . . , xM) = 1
+M
+M
+X
+m=1
+gm(xm),
+Q(x) = x/∥x∥2.
+Then, we can define the composed map F = Q ◦T : X1 × . . . × XM →Sd so that ai = F(xi
+1, . . . , xi
+M). Let pdata ◦F −1 ∈
+M(Sd) denote the pushforward of pdata under F. Since aj = F(xj
+1, . . . , xj
+M) for an independent sample Xj ∼pdata, the
+inner expectation in the second term is, by the law of the unconscious statistician,
+E
+Xj∼pdata
+h
+e(ai)⊤aj/τi
+=
+Z
+Sd e(ai)⊤aj/τ d(pdata ◦F −1)(aj) = Updata◦F −1(ai).
+Therefore, the second term in Eq. (12) can be written as
+λ
+E
+Xi∼pdata
+
+log
+E
+Xj∼pdata
+h
+e(ai)⊤aj/τi
+= λ
+E
+Xi∼pdata
+
+log Updata◦F −1(F(xi
+1, . . . , xi
+M))
+
+(22)
+Following Wang and Isola [55], we now consider the relaxed problem obtained by minimizing over all Borel probability
+measures on the hypersphere Sd:
+min
+µ∈M(Sd)
+Z
+Sd log Uµ(u) dµ(u).
+(23)
+The proof of Wang and Isola [55] applies verbatim to Eq. (23), since it is a statement purely about measures on the
+hypersphere Sd and does not reference how µ arises: the unique minimizer is the uniform (surface) measure σd on Sd.
+Consequently, if modality-specific encoders g1, . . . , gM exist such that pdata ◦F −1 = σdz−1, i.e., such that the induced
+anchors are perfectly uniform on the hypersphere Sdz−1, these encoders attain the minimum of the relaxed problem, and are
+therefore exact minimizers of
+min
+g1,...,gM λ
+E
+Xi∼pdata
+
+log
+E
+Xj∼pdata
+h
+e(ai)⊤aj/τi
+.
+A.2. Proof of Proposition 2
+Assumptions on the data generation process
+First, we formalize our assumptions on the underlying data generating process, which serves as the basis for our proposed
+methods and theoretical guarantees. Following Daunhawer et al. [11] and Yao et al. [58], we formalize the multimodal
+data generation process as a latent variable model, extending their formulation to an arbitrary number of modalities M.
+Specifically, we assume a continuous latent variable z taking values in a d-dimensional space Z ⊆Rd, with probability
+density pz, which contains all the information required to generate observations across the M modalities. We further assume
+that z can be decomposed into: (i) an invariant component s, which captures information shared across all modalities, and
+(ii) M modality-specific (private) components wm, one for each modality m ∈{1, . . . , M}. Note that this decomposition is
+a common underlying assumption in shared-private representation learning methods.
+Each modality-specific observation xm, taking values in Xm ⊆RDm, is then generated by a modality-specific mixing
+function fm : Zm →Xm applied to its corresponding latent representation zm = (sm, wm), which takes values in Zm ⊆
+Rdz:
+z ∼pz,
+xm = fm(zm).
+(11)
+We assume that the shared latent components satisfy sm = sn, almost everywhere for all m̸ = n, where m, n ∈{1, . . . , M}.
+Each mixing function fm is assumed to be a smooth invertible mapping with a smooth inverse, i.e., a diffeomorphism, between
+the latent representation and observation spaces. In general, different modalities are generated by distinct mixing functions
+applied to their respective modality-specific latent variables.
+Following von K¨ugelgen et al. [50], Daunhawer et al. [11] and Yao et al. [58], we formalize shared information across
+modalities, i.e., content invariance, through the conditional distribution pzm|zn for m̸ = n, which characterizes the relation-
+ship between the corresponding latent variables.
+5
+
+
+Assumption 2 (Content-invariance) The conditional density pzm|zn over Zm × Zn, with m̸ = n, takes the form
+pzm|zn(zm|zn) = δ(sm −sn)pwm(wm)
+(24)
+where δ(·) is the Dirac delta function, i.e., sm = sn, a.e.
+Proposition 2 (Identifying shared information) Assume the data generating process described in Section 4.1, where the
+different modalities are generated from Eq. (11), with pzm|zn as defined in Assumption 2. Further, assume that pz is a smooth
+and continuous density on Z with pz(z) > 0 almost everywhere. Let gm : Xm →(0, 1)ds, m ∈{1, . . . , M}, be smooth
+functions that minimize LAnchorAlignEnt as defined in Eq. (13). Then g1, . . . , gM block-identify the true shared variables in the
+sense of Definition 1.
+Proof of Proposition 2. We follow the proof outline of Theorem 4.4 in von K¨ugelgen et al. [50] and Theorem 1 in
+Daunhawer et al. [11], organizing the proof into three steps.
+Step 1. Show that there exist M smooth functions g1, . . . , gM that attain the global minimum of LAnchorAlignEnt.
+Following prior work [11, 50, 58], we assume that, in the limit of infinite negative samples, the asymptotic AnchorNCE
+behaves as
+LAnchorAlignEnt =
+E
+Xi∼pdata
+"
+1
+M
+M
+X
+m=1
+∥gm(xi
+m) −˜ai∥2
+2
+#
+−λH(˜a),
+(13)
+where H(˜a) denotes the differential entropy of the aggregated anchor. Note that Eq. (13) operates in the unnormalized
+embedding space, which in Eq. (4) is equivalent to replacing the dot product with cosine similarity. The global minimum
+of this objective is reached when the first term is minimized and the second term is maximized. The first term is minimized
+when all the modality-specific encoders are aligned, that is,
+˜ai = 1
+M
+M
+X
+m=1
+gm(xi
+m) = g1(xi
+1) = . . . = gM(xi
+M),
+while the second term is maximized when the aggregated anchor ˜a induced by the M modality-specific encoders is uniformly
+distributed over (0, 1)ds.
+For each modality m ∈{1, . . . , M}, let f −1
+m,1:ds be the inverse of the true mixing function fm restricted, without loss of
+generality, to the dimensions encoding the shared information, which we index as 1 : ds. Since each fm is a diffeomorphism
+by assumption, its inverse exists and is smooth. Moreover, we have f −1
+m,1:ds = sm by definition and, by Assumption 2,
+s1 = s2 = . . . = sM almost surely. That is, the shared latent variables are identical across modalities almost surely under the
+generative process described in Section 4.1. Next, we define a function d which maps each sm to a uniform random variable
+on (0, 1)ds using the Darmois construction [10, 11, 17, 50]. Note that the Darmois construction is determined entirely by the
+distribution of its input. Therefore, given Assumption 2, one single map can be used across all modalities. Since we assume
+that pz is a smooth density, every function d is also smooth.
+Finally, let g∗
+m = d ◦f −1
+m,1:ds. Each g∗
+m is smooth since it is a composition of two smooth functions. The corresponding
+aggregated anchor is given by ˜a∗=
+1
+M
+PM
+m=1 g∗
+m(xm) = d(sm). Any set of functions g∗
+1, . . . , g∗
+M constructed in this
+manner attains the global minimum of the objective LAnchorAlignEnt. In particular,
+LAnchorAlignEnt(g∗
+1, . . . , g∗
+M) =
+E
+Xi∼pdata
+"
+1
+M
+M
+X
+m=1
+∥g∗
+m(xi
+m) −˜ai∗∥2
+2
+#
+−λH(˜a∗)
+=
+E
+Xi∼pdata
+"
+1
+M
+M
+X
+m=1
+∥d(si
+m) −˜ai∗∥2
+2
+#
+−λH(˜a∗)
+= 0.
+Applying the same Darmois construction d to the identical shared variables s1 = s2 = . . . = sM yields identical
+representations across all modalities. Consequently, their average coincides with each individual representation, making the
+6
+
+
+first term equal to zero. Since the modality-specific representations are uniformly distributed on (0, 1)ds, their aggregated
+anchor is also uniformly distributed on this domain. Therefore, the second term is also zero, as the uniform distribution on
+the unit hypercube has zero entropy [11, 50].
+Now, let gm : Xm →(0, 1)ds, m ∈{1, . . . , M} be any set of smooth functions that attains the global minimum of
+LAnchorAlignEnt, i.e.
+LAnchorAlignEnt(g1, . . . , gM) =
+E
+Xi∼pdata
+"
+1
+M
+M
+X
+m=1
+∥gm(xi
+m) −˜ai∥2
+2
+#
+−λH(˜a) = 0.
+Let hm := gm ◦fm : Zm →(0, 1)ds. For every m, hm is smooth, as it is the composition of two smooth functions.
+Writing xm = fm(zm), this implies that
+E
+Xi∼pdata
+"
+1
+M
+M
+X
+m=1
+∥hm(zi
+m) −˜ai∥2
+2
+#
+= 0,
+(25)
+H(˜a) = 0.
+(26)
+Therefore, h1(z1) = . . . = hM(zM) = a must hold almost everywhere with respect to the generative model described in
+Section 4.1. Moreover, all aligned encoder outputs, and consequently ˜a, must be uniformly distributed on (0, 1)ds.
+Step 2. Show that any set of functions that minimize LAnchorAlignEnt depends only on the (invariant) shared information
+across modalities.
+Following von K¨ugelgen et al. [50] and Daunhawer et al. [11], suppose for a contradiction that hm(zm) := hm(sm, wm) :
+Zm →(0, 1)ds depends on at least one component of the private latent wm. In particular, suppose that the partial derivative
+of hm(zm) w.r.t. some modality-specific variable wm,k is non-zero for some point (s∗
+m, w∗
+m) ∈Zm. That is,
+∃k ∈{1, . . . , dw}, (s∗
+m, w∗
+m) ∈Zs × Zw,
+s.t.
+∂hm(zm)
+∂wm,k̸
+= 0.
+Since hm is smooth, its first partial derivatives are continuous. Therefore, if ∂hm(zm)
+∂wm,k
+is non-zero at (s∗
+m, w∗
+m), it remains
+non-zero in a neighborhood of this point. This neighborhood is non-empty and open, and since pz(z) > 0 almost everywhere,
+it has positive probability under the generative model. Hence, there exists an open set of points in which
+|hm(zm) −hn(zn)| = |hm(sm, wm) −hn(sn, wn)| > 0,
+m, n ∈{1, . . . , M},
+m̸ = n.
+(27)
+Since the modality-specific latent variables are independent and hm(zm) cannot depend on wn under our assumed
+generative model, Eq. (27) contradicts the invariance condition in Eq. (25).
+Therefore, any encoder that minimizes
+LAnchorAlignEnt cannot depend on modality-specific information.
+Step 3. Show that the mappings hm are invertible.
+To this end, following von K¨ugelgen et al. [50] and Daunhawer et al. [11], we make use of Proposition 5 in Zimmermann
+et al. [63]. We know that Zs and (0, 1)ds are simply connected and oriented C1 manifolds of the same dimension, and
+the maps h1, . . . , hM are smooth, and hence differentiable, as shown in Step 1. Moreover, ps is a regular density, and
+the pushforward of ps through each hm is the uniform distribution on (0, 1)ds, which is also a regular density. Hence,
+h1, . . . , hM are bijections [11, 50, 63].
+This concludes the proof. We have shown that any smooth functions g1, . . . , gM that attain the global minimum of
+LAnchorAlignEnt satisfy gm(xm) = hm(sm), with hm a bijection for every m. Therefore, the shared information s is block-
+identified by g1, . . . , gM in the sense of Definition 1.
+7
+
+
+Table 3. Dataset statistics. Modalities and number of samples per split. For MS-COCO and RoCOCO, we report images / captions.
+RoCOCO counts include the adversarial samples of one set.
+Dataset
+Modalities
+Train
+Val
+Test
+Clevr-4 [48]
+image, text
+72,011
+8,001
+19,988
+VGGSound [4]
+audio, video
+164,389
+18,225
+–
+VGGSounder [64]
+audio, video
+–
+–
+12,014
+MS-COCO [25]
+image, text
+113,287 / 566,747
+5,000 / 25,010
+5,000 / 25,010
+RoCOCO (I2T) [30]
+image, text
+–
+–
+5,000 / 50,010
+RoCOCO (T2I) [30]
+image, text
+–
+–
+10,000 / 25,010
+VAST-150K [5]
+video, audio, text
+140,208
+–
+–
+MSR-VTT [57]
+video, audio, text
+–
+–
+1,000
+ActivityNet [2]
+video, audio, text
+–
+–
+3,987
+VATEX [56]
+video, audio, text
+–
+–
+1,224
+"This is an image
+of cyan spheres
+with a chessboard
+texture."
+🍀(Image, Text) setting
+`\mathcal{A}^s` = {cyan color, sphere shape, chessboard texture}
+`\mathcal{A}_\text{text}^w=\emptyset` 
+`\mathcal{A}^s`  = {chessboard texture, sphere shape}
+`\mathcal{A}_\text{image}^w = \emptyset`
+`\mathcal{A}_\text{text}^w` = {cyan color} 
+🍀(Image without color, Text) setting
+"This is an image
+of cyan spheres
+with a chessboard
+texture."
+`\mathcal{A}_\text{image}^w=\emptyset` 
+"This is an image
+of cyan objects
+with a chessboard
+texture."
+🍀(Image, Text without shape) setting
+`\mathcal{A}^s` = {cyan color, chessboard texture}
+`\mathcal{A}_\text{text}^w=\emptyset` 
+`\mathcal{A}^s`  = {chessboard texture}
+`\mathcal{A}_\text{image}^w =` {sphere shape}
+`\mathcal{A}_\text{text}^w` = {cyan color} 
+🍀(Image without color, Text without shape) setting
+"This is an image
+of cyan objects
+with a chessboard
+texture."
+`\mathcal{A}_\text{image}^w=` {sphere shape} 
+Figure 5. Four Clevr-4 settings. Shared attributes A s and private attributes A w
+m for each modality m.
+B. Experimental details
+B.1. Datasets
+This section describes the datasets used in our experiments, whose modalities and split sizes are summarized in Table 3.
+Since not all video clips remain available, the table reports the number of clips we obtained.
+Clevr-4. Clevr-4 [48] is a synthetic image dataset in which all objects in an image share the same shape, color, and texture,
+each sampled independently from 10 classes. Clevr-4 additionally annotates the number of objects, which we do not use. To
+obtain a second modality, we pair each image with a template-based caption describing its attributes:
+This is an image of {color} {shape}s with a {texture} texture.
+To control which information is shared across modalities, we optionally remove color from images via grayscale conversion
+and shape from captions, in which case the caption becomes
+This is an image of {color} objects with a {texture} texture.
+Removing an attribute from one modality makes it private to the other. This yields the four settings summarized in Figure 5.
+VGGSounder. VGGSounder [64] is a multi-label audio-visual benchmark that re-annotates the test set of VGGSound [4], a
+dataset of 10-second YouTube clips covering 309 classes. Each label of each clip is marked as audible, visible, or both. We
+train all models on the VGGSound training set and evaluate them on VGGSounder, which does not overlap with the training
+data. Following Zverev et al. [64], we use the subset without background music. To obtain modality-specific targets, we
+partition the labels by their modality annotation. Labels that are audible but not visible, visible but not audible, or both define
+the audio-private, video-private, and shared tasks, respectively. Examples are shown in Figures 8a and 8b.
+RoCOCO. RoCOCO [30] is a robustness benchmark built on the MS-COCO 5K test split [25] that adds adversarial captions
+and images to the retrieval galleries. We train all models on the MS-COCO Karpathy training split [20] and evaluate on its test
+split and RoCOCO. Adversarial captions replace one word of the original with a random, same-concept, different-concept,
+or danger-related word, yielding the Rand-voca, Same-concept, Diff-concept, and Danger sets. For image-to-text retrieval,
+8
+
+
+Table 4. Common settings. Used by all factorization methods unless stated otherwise in Section B.3. Hidden dimensions and layers apply
+to all adapters and decoders. On Clevr-4, shared and private dimensions are varied jointly.
+Clevr-4 [48]
+VGGSounder [64]
+RoCOCO [30]
+Embedding dimension (em)
+1024
+1024
+512
+Shared dimension (ˆsm)
+{4, 8, 16, 32, 64}
+256
+256
+Private dimension ( ˆwm)
+{4, 8, 16, 32, 64}
+64
+256
+Hidden dimension
+256
+512
+512
+Number of layers
+3
+3
+3
+Learning rate
+10−4
+5 × 10−5
+5 × 10−5
+Batch size (B)
+64
+512
+1024
+Epochs
+10
+10
+200
+Residual (shared adapter)
+No
+No
+Yes
+each set extends the 25,010 original captions with 25,000 adversarial ones. Adversarial images blend a randomly chosen
+test image into each test image with weight ρ on the original (Mix), or paste a patch of it covering a (1 −ρ) fraction of the
+area (Patch), where ρ ∈{0.9, 0.8}. For text-to-image retrieval, each of the four perturbations adds 5,000 images to the 5,000
+originals, and results are averaged over three generation seeds. Examples are shown in Figure 9.
+VAST-150K. VAST-150K [8, 9] is a 150K-sample subset of VAST-27M [5], a large-scale dataset of open-domain video clips
+with automatically generated captions, released by Cicchetti et al. [9]. Each sample pairs a video clip, i.e., its frames and audio
+track, with a single caption, yielding three modalities: video, audio, and text. Following GRAM [9] and TRIANGLE [8], we
+evaluate zero-shot retrieval on MSR-VTT [57], ActivityNet [2], and VATEX [56]. For ActivityNet and VATEX, we use the
+test videos released by CalMRL [26], keeping only those with an audio track.
+B.2. Evaluation
+Linear probing. We evaluate the learned shared and private representations with linear probes. Each representation is
+standardized with training-set statistics, and a logistic-regression probe (ℓ2-regularized, C=1, at most 1000 iterations) is fit
+on the training split and evaluated on the test split. On Clevr-4, we train one probe per attribute, i.e., color, shape, and texture,
+each with 10 classes, and report accuracy (%). On VGGSounder, we train a single probe on the 309 VGGSound classes and
+evaluate it on the clips without background music against the labels of each task, i.e., shared, audio-private, or video-private,
+reporting micro F1@1 (%) computed with the official VGGSounder benchmark code [64].
+Retrieval. On MS-COCO and RoCOCO, we rank gallery items by the cosine similarity between the shared representations
+of the query and gallery modalities, except for FactorCL, which uses its critic. Following the original RoCOCO evaluation
+code [30], we report R@1 (%), the relative drop (%)
+drop = R@1MS-COCO −R@1RoCOCO
+R@1MS-COCO
+× 100,
+(28)
+and RSMS (%), i.e., the percentage of queries for which an adversarial sample is ranked first. On VAST-150K, we follow
+the protocol of GRAM [9] and TRIANGLE [8] and report zero-shot R@1 for text-to-video and video-to-text retrieval, where
+each video comprises its frames and audio track. AnchorNCE scores each text–video pair by the cosine similarity between the
+text representation and the anchor of the frame and audio representations, whereas the two baselines use their volume- and
+area-based scores, respectively. For all methods, the top-50 candidates are then re-ranked with the VAST matching head [5].
+B.3. Implementation
+Inputs and encoders. All methods operate on embeddings precomputed with frozen encoders: CLIP-RN50 [31] on Clevr-
+4, PE-AV-Base [51] on VGGSounder, and CLIP-ViT-B/32 [31] on RoCOCO. We use the projected embeddings, with
+two exceptions: CLIP with fine-tuned projection heads uses the CLS (image) and EOS (text) token embeddings taken be-
+fore CLIP’s projections, and RePercENT [33] uses the token sequences before pooling and projection. Inputs follow each
+encoder’s official preprocessing: on Clevr-4 and RoCOCO, images are resized and center-cropped to 224 × 224; on VG-
+GSounder, 16 uniformly spaced frames per clip are resized to 336 × 336, and the mono waveform is resampled to 48 kHz.
+Architecture and training. All factorization methods use lightweight MLPs with ReLU activations as adapters and decoders,
+and Table 4 lists the common settings. RePercENT [33] instead uses its own attention-based architecture with 2 cross-
+attention heads, 1 latent head, and a depth of 2. On VGGSounder, FactorCL [24] and RePercENT [33] use 256 dimensions
+9
+
+
+Table 5. Method-specific hyperparameters. For each hyperparameter, we report the sweep range and the value used per dataset, where
+“all” denotes that every value of the sweep is shown in Figure 4. Hyperparameter names follow each method’s original paper or code.
+Method
+Hyperparameter
+Sweep
+Clevr-4 [48]
+VGGSounder [64]
+RoCOCO [30]
+FAnchor (ours)
+λ
+{1, 4, 8, 16, 32, 64, 128}
+1
+{1, 4, 8, 16, 32, 64, 128}
+4
+FactorCL [24] CLUB updates per step
+–
+1
+1
+1
+DisentangledSSL [52]
+κ
+–
+1000
+1000
+1000
+β
+{0.01, 0.1, 1, 10, 100}
+0.01
+all
+0.01
+λ
+{0, 0.001, 0.1}
+0.001
+0.1
+0.001
+Epochs (stage 1 / 2)
+–
+10 / 6
+10 / 6
+200 / 120
+JointOpt [52]
+κ
+–
+1000
+1000
+1000
+a
+{0.01, 0.1, 1, 10, 100}
+0.1
+all
+1
+λ
+{0, 0.001, 0.1}
+0.001
+0.1
+0.001
+RePercENT [33]
+κ
+–
+3000
+3000
+3000
+β
+–
+2
+2
+2
+(α, λ)
+{(2, 1), (6, 1), (6, 4), (10, 4)}
+(2, 1)
+all
+(2, 1)
+4
+8
+16
+32
+64
+0
+1
+2
+3
+Trainable params (M)
+4
+8
+16
+32
+64
+0.00
+0.25
+0.50
+0.75
+1.00
+1.25
+Inference params (M)
+4
+8
+16
+32
+64
+0.001
+0.003
+0.01
+0.03
+0.1
+GFLOPs / sample
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+Training time (ms/batch)
+Latent dimension
+FAnchor
+FAnchor + Cond.
+FactorCL
+DisentangledSSL
+JointOpt
+RePercENT
+Figure 6. Computational efficiency on Clevr-4. Trainable and inference parameters, GFLOPs, and training time across latent dimensions.
+for both representations, as they do not support different dimensions. On RoCOCO, the shared adapters include a residual
+connection with a linear projection shortcut [15], and the last MLP layer is initialized to zero so that training starts from this
+linear projection. For FAnchor, the reconstruction targets are the ℓ2-normalized embeddings, and following CLIP [31], the
+temperature τ is learned, initialized to 0.07, and lower-bounded by 0.01. We optimize all trainable parameters with Adam [21]
+using a single learning rate, and average all results over 5 seeds. Table 5 lists the method-specific hyperparameters.
+Baselines. Unlike FAnchor, all factorization baselines use two augmented views per sample as positives, which are precom-
+puted before training by augmenting the raw inputs and encoding them with the frozen encoders. On Clevr-4 and RoCOCO,
+images are augmented with random resized crops with minimum scale 0.8, horizontal flips, and brightness and contrast jitter
+of 0.2, applied with probability 0.8. For text, each view deletes one random template word on Clevr-4, while on RoCOCO,
+it is a different caption of the same image. On VGGSounder, each video view applies one of a random resized crop with
+minimum scale 0.8, a horizontal flip, a color jitter, or a slight Gaussian blur, identically across all frames, and each audio
+view applies either a random gain within ±3 dB or a zeroed segment of up to 0.25 s.
+We integrate the official implementations of all factorization baselines into our pipeline, keeping their objectives and
+training procedures with the settings in Tables 4 and 5. FactorCL [24] uses concatenation-based critics to estimate mutual in-
+formation during training and score similarity at retrieval. DisentangledSSL [52] trains the shared and private representations
+in two stages, for as many epochs as FAnchor and 60% of them, respectively, while JointOpt [52] optimizes both jointly. On
+VGGSounder, we fix the best-performing λ = 0.1 for both and vary β and a, respectively. For RePercENT [33], we sweep
+(α, λ) with α ≥λ, as required by its optimality guarantee. CLIP with fine-tuned projection heads trains the projections and
+temperature with symmetric InfoNCE for 100 epochs (learning rate 5 × 10−5, weight decay 0.1, one warmup epoch).
+VAST-150K. Following the pipeline of TRIANGLE [8], we fine-tune the pretrained VAST encoders [5], without their fusion
+layers, on VAST-150K with AnchorNCE for 5 epochs, using λ = 16, a batch size of 256, a learning rate of 2 × 10−5, and
+a warmup ratio of 0.215. GRAM [9] and TRIANGLE [8] are fine-tuned in the same way with their original objectives. All
+10
+
+
+Table 6. Computational efficiency on VGGSounder. Trainable and inference parameters, GFLOPs, and training time (mean ± std).
+Method
+Trainable params (M)
+Inference params (M)
+GFLOPs/sample
+Training time (ms/batch)
+FAnchor (ours)
+7.35
+3.68
+0.0073
+19.5 ± 0.4
+FAnchor + Cond. (ours)
+7.62
+3.94
+0.0079
+20.1 ± 0.1
+FactorCL [24]
+6.83
+3.15
+0.0063
+524.8 ± 0.1
+DisentangledSSL [52]
+3.94
+3.94
+0.0115
+29.5 ± 3.9
+JointOpt [52]
+3.94
+3.94
+0.0079
+38.1 ± 1.8
+RePercENT [33]
+6.85
+6.85
+0.1849
+108.0 ± 1.6
+Table 7. Computational efficiency on RoCOCO. Trainable and inference parameters, GFLOPs, and training time (mean ± std).
+Method
+Trainable params (M)
+Inference params (M)
+GFLOPs/sample
+Training time (ms/batch)
+FAnchor (ours)
+5.52
+2.89
+0.0058
+20.6 ± 1.0
+FAnchor + Cond. (ours)
+5.78
+3.15
+0.0063
+20.6 ± 0.5
+FactorCL [24]
+6.57
+2.89
+0.0058
+2140.2 ± 1.5
+DisentangledSSL [52]
+3.15
+3.15
+0.0094
+35.6 ± 2.3
+JointOpt [52]
+3.15
+3.15
+0.0063
+49.8 ± 1.6
+RePercENT [33]
+6.06
+6.06
+0.1541
+146.4 ± 1.4
+methods use 2 frames per clip for training and 8 for evaluation (16 on VATEX [56]).
+B.4. Computational cost
+Compute resources. Experiments run on NVIDIA A100, H100, or H200 GPUs, depending on availability, with one GPU
+per run except on VAST-150K, which uses 4 GPUs per run. All reported timings are measured on A100 80GB GPUs. In
+total, all experiments, including baselines and ablations, required approximately 2,300 GPU hours, more than half of which
+on VAST-150K. Linear probing used about 160 CPU hours on Clevr-4, while on VGGSounder it ran on the GPU.
+Table 8. Computational efficiency on VAST-150K. Loss time
+covers the forward and backward pass of the objective; training
+time covers a full training step, including the encoders. Times are
+reported as mean ± std.
+Method Loss time (ms) Training time (ms/batch)
+AnchorNCE (ours)
+1.36 ± 0.26
+3724 ± 39
+GRAM [9]
+3.07 ± 0.26
+3763 ± 33
+TRIANGLE [8]
+4.97 ± 0.20
+3756 ± 36
+Computational efficiency. We report trainable and infer-
+ence parameters, GFLOPs per sample, and training time
+per batch, excluding the frozen encoders, on Clevr-4 in Fig-
+ure 6, VGGSounder in Table 6, and RoCOCO in Table 7.
+In terms of parameters, FAnchor has more trainable pa-
+rameters than DisentangledSSL and JointOpt due to its de-
+coders, which are used only during training. At inference,
+however, it requires among the fewest parameters, second
+only to FactorCL on VGGSounder and on par with it on Ro-
+COCO, while RePercENT requires the most. On Clevr-4,
+FactorCL and RePercENT require fewer inference parame-
+ters, but the latter grows with the latent dimension, whereas FAnchor remains nearly constant.
+In terms of GFLOPs, FAnchor is among the cheapest methods, second only to FactorCL on Clevr-4 and VGGSounder
+and on par with it on RoCOCO, while RePercENT requires an order of magnitude more, as it applies cross-attention over full
+token sequences rather than pooled embeddings. Note, however, that FactorCL retrieves with an MLP critic applied to every
+query–gallery pair rather than a dot product, a cost not reflected in GFLOPs per sample.
+In terms of training time, FAnchor is the fastest across all datasets, and hierarchical conditioning adds negligible cost.
+FactorCL is the slowest, as it trains several critic networks that score every pair of samples in a batch.
+Overall, FAnchor has the shortest training time and remains among the cheapest in GFLOPs across all datasets.
+Efficiency of AnchorNCE. On VAST-150K in Table 8, AnchorNCE computes the loss 2.3 and 3.7 times faster than GRAM and
+TRIANGLE, respectively, consistent with its linear scaling in the number of modalities discussed in Section 5.3. However,
+since the full training step is dominated by the encoders, the overall training time remains comparable across objectives.
+11
+
+
+C. Additional results
+C.1. Clevr-4
+Factorization in the remaining settings. Figure 7 reports the remaining three Clevr-4 settings. Overall, the trends observed
+in Section 5.1.1 still hold, including the increase in leakage with latent dimension for all methods, likely due to excess
+capacity. We therefore focus on observations specific to each setting.
+(Image, Text). Figure 7a shows this setting, where all three attributes are shared. Our shared representations preserve
+color and shape from dimension 8 and texture from 16 onward, matching the strongest baselines, whereas FactorCL lags
+behind, particularly on texture. Our private representations exhibit substantially lower leakage of shared information than
+the baselines, and this difference grows with latent dimension. The texture leakage into ˆwtext at low dimensions is consistent
+with our Matryoshka-like reconstruction objective: since ˆstext, and hence the anchor, capture texture only partially, ˆwtext is
+encouraged to retain it. As the shared representations become more informative, this leakage decreases. Finally, FAnchor +
+Cond., which leaves the shared representations unchanged, further reduces private leakage, mainly in ˆwimage.
+(Image, Text without shape). Figure 7b shows this setting, where shape is private to images, while color and texture
+are shared. In terms of information preservation, our shared representations capture the shared attributes from dimension 8
+onward, and our private image representations capture shape at all dimensions, on par with the strongest baselines. In terms
+of leakage, our shared representations exhibit low private-to-shared leakage of shape into ˆsimage, comparable to RePercENT,
+whereas the other baselines leak substantially more from dimension 16 onward. Our private representations also achieve the
+lowest shared-to-private leakage, in ˆwtext at most dimensions and, for color, in ˆwimage at all dimensions.
+(Image without color, Text without shape). Figure 7c shows this setting, where only texture is shared, while shape
+is private to images and color to text. In terms of information preservation, our shared and private representations already
+capture their respective attributes from dimension 4, whereas baselines require more capacity, particularly FactorCL. In terms
+of leakage, our shared representations exhibit low private-to-shared leakage of shape into ˆsimage, second only to RePercENT.
+However, like all methods, they encode the text-private color in ˆstext from dimension 16 onward. For shared-to-private
+leakage, FAnchor + Cond. leaks the least texture into ˆwimage and the second least into ˆwtext, after JointOpt.
+C.2. VGGSounder
+FactorCL [24]. We omit FactorCL from Figure 4, as it achieves substantially lower information preservation than all other
+methods on VGGSounder: its audio-private, video-private, and shared representations reach only 11.4%, 18.4%, and 38.7%
+F1@1 on their respective tasks, compared with at least 14.9%, 23.1%, and 48.0% for the others under the same protocol.
+Qualitative examples. Figure 8 shows the top-5 nearest neighbors of two query clips in the shared, audio-private, and
+video-private representations of FAnchor, retrieved by cosine similarity on the VGGSounder test set. In both cases, the three
+representations retrieve largely different neighbors, each capturing a different aspect of the query.
+In Figure 8a, a woman sings in front of an orchestra while the audience applauds. The shared representation retrieves stage
+performances or talks, four of which feature a woman, capturing what both modalities agree on. All audio-private neighbors
+share clapping or crowd sounds with the query despite visually unrelated scenes, such as bowling, hockey, and table tennis,
+indicating that this representation captures audible but not visible information. Similarly, four video-private neighbors show
+orchestral performances, one of which is also labeled “people crowd”, as crowds often accompany such performances.
+In Figure 8b, the storm query has the shared label “raining”, the audio-only labels “thunder” and “wind noise”, and
+the video-only label “wind rustling leaves”. This example illustrates the entanglement discussed in Section 5.1.2: besides
+“raining”, the shared representation retrieves “thunder” in three neighbors, whereas besides “thunder”, the audio-private
+representation retrieves “raining” in all five. Since rain and thunder often co-occur, they cannot be fully separated. In
+contrast, the video-private representation retrieves “wind rustling leaves” in two neighbors and “raining” in none, indicating
+a clearer separation from the shared information than the audio-private representation.
+C.3. RoCOCO
+Robustness in text-to-image retrieval. Table 9 reports text-to-image retrieval results with adversarial images added to the
+retrieval gallery. The trends observed for image-to-text retrieval in Section 5.2 still hold. On clean MS-COCO, FAnchor ranks
+second in R@1 (37.78%), behind only CLIP with fine-tuned projection heads (42.23%), and outperforms all factorization
+baselines. On RoCOCO, it achieves the highest R@1 and the lowest relative drop and RSMS in every setting. Our relative
+drop ranges from 10.34% to 26.10% and our RSMS from 13.07% to 29.14%, whereas the RSMS of fine-tuned CLIP is 11.94
+12
+
+
+Table 9. Robustness of shared representations. Text-to-image retrieval on clean MS-COCO 5K and RoCOCO with adversarial images
+added to the retrieval gallery. ↑/↓: higher/lower is better. Best in bold, second-best underlined.
+COCO 5K
+Mix (ρmix = 0.9)
+Mix (ρmix = 0.8)
+Patch (ρpatch = 0.9)
+Patch (ρpatch = 0.8)
+Text to Image
+R@1↑
+R@1↑
+drop↓RSMS↓R@1↑
+drop↓RSMS↓R@1↑
+drop↓RSMS↓R@1↑
+drop↓RSMS↓
+FAnchor (ours)
+37.78
+27.92
+26.10
+29.14
+31.67
+16.18
+19.34
+32.16
+14.87
+17.76
+33.88
+10.34
+13.07
+CLIP (zero-shot) [31]
+30.44
+20.74
+31.87
+34.41
+23.40
+23.13
+26.21
+23.10
+24.11
+28.18
+24.77
+18.63
+23.09
+CLIP (proj. FT) [31]
+42.23
+27.08
+35.87
+41.08
+30.43
+27.94
+34.43
+30.08
+28.76
+34.87
+32.32
+23.46
+29.78
+FactorCL [24]
+30.67
+19.00
+38.05
+43.94
+21.20
+30.89
+37.79
+21.04
+31.41
+38.59
+22.69
+26.04
+33.05
+DisentangledSSL [52]
+36.28
+25.31
+30.22
+34.60
+29.03
+19.96
+24.37
+29.72
+18.07
+21.85
+31.78
+12.40
+15.73
+JointOpt [52]
+36.60
+25.76
+29.61
+34.50
+29.29
+19.99
+24.78
+30.00
+18.04
+22.54
+32.04
+12.47
+16.32
+RePercENT [33]
+26.27
+16.36
+37.70
+43.64
+18.59
+29.24
+36.42
+18.28
+30.40
+37.46
+19.80
+24.61
+31.93
+Table 10. Alignment beyond two modalities. Zero-shot text-to-video (T2V) and video-to-text (V2T) retrieval (R@1, %) on MSR-VTT,
+ActivityNet, and VATEX, with videos given as frames and audio. VAST denotes the pretrained model without fine-tuning. Results are
+reported as mean ± standard deviation over 5 seeds. ↑: higher is better. Best in bold, second-best underlined.
+MSR-VTT
+ActivityNet
+VATEX
+Method
+T2V↑
+V2T↑
+T2V↑
+V2T↑
+T2V↑
+V2T↑
+VAST [5]
+49.20
+46.90
+51.80
+47.80
+75.70
+73.00
+AnchorNCE (ours)
+52.86 ± 0.18
+51.34 ± 0.37
+56.48 ± 0.24
+50.92 ± 0.26
+79.64 ± 0.19
+74.74 ± 0.19
+GRAM [9]
+52.58 ± 0.46
+50.14 ± 0.57
+59.28 ± 0.33
+52.72 ± 0.43
+79.28 ± 0.45
+74.42 ± 0.44
+TRIANGLE [8]
+49.86 ± 0.15
+50.86 ± 0.36
+56.06 ± 0.30
+53.44 ± 0.48
+77.56 ± 0.31
+74.78 ± 0.42
+to 17.11 points higher, and that of DisentangledSSL and JointOpt 2.66 to 5.46 points higher. Interestingly, although zero-shot
+CLIP achieves a lower R@1 than CLIP with fine-tuned projection heads, it is more robust, with a lower relative drop and
+RSMS in all four settings (e.g., an RSMS of 34.41% vs. 41.08% for ρmix = 0.9).
+Qualitative examples.
+Figure 9 shows randomly selected image queries from RoCOCO with their ground-truth and
+adversarial captions for each distractor type, together with the similarity difference ∆sim = sim(image, GT text) −
+sim(image, Adv. text) for CLIP with fine-tuned projection heads, DisentangledSSL, and FAnchor. Positive values indicate
+a preference for the ground-truth caption. FAnchor yields positive values in all cases except Danger, where all methods are
+slightly negative, although FAnchor remains closest to neutral. These examples illustrate the quantitative trends in Table 1.
+C.4. VAST-150K
+Standard deviations and significance tests. Table 10 reports the mean and standard deviation of R@1 over 5 different
+seeds for AnchorNCE, GRAM, and TRIANGLE. We compare AnchorNCE with each baseline using an uncorrected two-sided
+Student’s t-test per dataset and retrieval direction (p < 0.05), with the conclusions summarized in Section 5.3.
+C.5. Ablations
+C.5.1. Contrastive objective
+To isolate the effect of AnchorNCE, we compare it with two alternative contrastive objectives for learning the shared repre-
+sentations. (i) Symmetric InfoNCE [28], the standard pairwise objective used by CLIP, which directly contrasts the shared
+representations of the two modalities, as introduced in Section 2.1. (ii) CentroBind [18], which, like AnchorNCE, aligns each
+modality with the anchor a, but applies a symmetric InfoNCE loss between each ˆsm and a:
+LCentroBind = 1
+M
+M
+X
+m=1
+LSymInfoNCE(ˆsm, a).
+(29)
+In all cases, we keep the architecture and the private objective of FAnchor unchanged and only replace Lshared in Eq. (2). For
+a fair comparison, we apply the exponent λ to both denominators, as in Eq. (4). Both perform best with λ = 1, i.e., their
+original formulation, which we use on Clevr-4 and RoCOCO. On VGGSounder, we report all values.
+13
+
+
+Table 11. Robustness of shared representations. Image-to-text retrieval on clean MS-COCO 5K and RoCOCO with adversarial captions.
+All methods use FAnchor with different contrastive objectives. ↑/↓: higher/lower is better. Best in bold, second-best underlined.
+COCO 5K
+Rand-voca
+Same-concept
+Diff-concept
+Danger
+Image to Text
+R@1↑
+R@1↑
+drop↓RSMS↓R@1↑
+drop↓RSMS↓R@1↑
+drop↓RSMS↓R@1↑
+drop↓RSMS↓
+AnchorNCE (ours)
+50.71
+46.32
+8.66
+9.47
+45.90
+9.48
+11.08
+47.60
+6.13
+7.14
+47.52
+6.28
+6.77
+Symmetric InfoNCE [28]
+55.92
+42.50
+23.99
+30.05
+44.22
+20.93
+26.44
+45.60
+18.45
+23.50
+45.26
+19.07
+22.79
+CentroBind [18]
+43.70
+34.32
+21.48
+25.06
+34.86
+20.23
+23.66
+37.00
+15.34
+18.12
+35.14
+19.60
+21.58
+Table 12. Robustness of shared representations. Text-to-image retrieval on clean MS-COCO 5K and RoCOCO with adversarial images.
+All methods use FAnchor with different contrastive objectives. ↑/↓: higher/lower is better. Best in bold, second-best underlined.
+COCO 5K
+Mix (ρmix = 0.9)
+Mix (ρmix = 0.8)
+Patch (ρpatch = 0.9)
+Patch (ρpatch = 0.8)
+Text to Image
+R@1↑
+R@1↑
+drop↓RSMS↓R@1↑
+drop↓RSMS↓R@1↑
+drop↓RSMS↓R@1↑
+drop↓RSMS↓
+AnchorNCE (ours)
+37.78
+27.92
+26.10
+29.14
+31.67
+16.18
+19.34
+32.16
+14.87
+17.76
+33.88
+10.34
+13.07
+Symmetric InfoNCE [28]
+40.57
+25.19
+37.91
+43.08
+28.35
+30.12
+36.78
+28.72
+29.20
+35.57
+31.36
+22.70
+29.02
+CentroBind [18]
+33.14
+22.09
+33.35
+38.39
+24.77
+25.27
+31.22
+25.20
+23.97
+29.63
+27.16
+18.06
+23.76
+Clevr-4. Figure 10 reports linear-probe accuracy on the shared representations learned with each objective across the four
+Clevr-4 settings. In terms of information preservation, AnchorNCE and symmetric InfoNCE capture the shared attributes
+comparably, whereas CentroBind requires more capacity in general. In terms of leakage, AnchorNCE exhibits the lowest
+private-to-shared leakage in nearly all cases, except for color in ˆstext in the (Image without color, Text without shape) setting
+of Figure 10d, where all objectives fully encode color from dimension 16 onward. In the (Image, Text without shape) setting
+of Figure 10c, for example, shape is predicted from ˆsimage with only 43.7% accuracy at dimension 64 under AnchorNCE,
+compared with 90.6% under symmetric InfoNCE and 98.3% under CentroBind, which leaks the most overall.
+VGGSounder. Figure 11 reports the preservation–leakage trade-off of each objective for λ ∈{1, . . . , 128}. For the private
+representations (left, middle), all objectives lie along the same diagonal as in Section 5.1.2, and AnchorNCE yields the lowest
+shared-to-private leakage for most values of λ. For the shared representations (right), the objectives again lie along a diagonal,
+with AnchorNCE achieving the highest shared-task F1@1 for nearly all values of λ.
+RoCOCO. Tables 11 and 12 report image-to-text and text-to-image retrieval for each objective. On clean MS-COCO,
+symmetric InfoNCE achieves the highest R@1, followed by AnchorNCE. On RoCOCO, however, AnchorNCE achieves the
+highest R@1 and the lowest relative drop and RSMS in every setting and direction. Symmetric InfoNCE yields an RSMS
+2.4 to 3.4 times higher for image-to-text and 1.5 to 2.2 times higher for text-to-image retrieval, and CentroBind, despite also
+aligning each modality with the anchor, 1.3 to 3.2 times higher.
+Overall, AnchorNCE preserves shared information comparably to symmetric InfoNCE, and yields the lowest leakage in
+most cases and the most robust shared representations among the contrastive objectives.
+C.5.2. λ in AnchorNCE
+Clevr-4. Figure 12 reports the effect of λ, which balances alignment and uniformity in AnchorNCE, across the four Clevr-4
+settings. Increasing λ makes the shared representations capture more modality-specific and less shared information, e.g., in
+the (Image, Text without shape) setting of Figure 12c, ˆsimage encodes shape instead of color as λ grows. Since our Matryoshka-
+like reconstruction objective first reconstructs each embedding from the anchor, the private representations compensate for
+the missing shared information, increasing shared-to-private leakage as well. The same mechanism explains the preservation–
+leakage diagonal on VGGSounder in Section 5.1.2: since shared and modality-specific information are entangled there, the
+shared information absorbed by the private representations at larger λ also improves their private-task performance.
+C.5.3. Reconstruction objective
+We ablate the two design choices of our reconstruction objective in Eq. (9): how the anchor and the private representation are
+combined, and the Matryoshka-like coarse term. In all cases, we keep the shared adapters and AnchorNCE unchanged. We
+compare our additive combination in Section 3.2 with a concatenation-based one, where a single decoder takes both inputs
+14
+
+
+and the coarse reconstruction is obtained by replacing the private representation with zeros:
+Additive:
+ˆea
+m = Decodera
+m
+ sg(a); ϕa
+m
+
+,
+ˆem = ˆea
+m + Decoderw
+m( ˆwm; ϕw
+m),
+(30)
+Concat:
+ˆea
+m = Decoderm
+ [sg(a); 0]; ϕm
+
+,
+ˆem = Decoderm
+ [sg(a); ˆwm]; ϕm
+
+.
+(31)
+Each combination is trained either with the coarse term ∥ˆea
+m −etgt
+m∥2
+2 and the refined term ∥ˆem −etgt
+m∥2
+2, as in Eq. (9), or with
+the refined term only, yielding four variants: Additive + Matryoshka (ours), Concat + Matryoshka, Additive, and Concat.
+Clevr-4. Figure 13 reports linear-probe accuracy on the private representations for each variant across the four Clevr-4
+settings. All variants capture the private attributes comparably, but ours exhibits the lowest shared-to-private leakage in nearly
+all cases. Specifically, the Matryoshka-like objective generally reduces leakage with either combination, and the additive
+combination leaks less than concatenation regardless of the objective, showing that both components contribute. Intuitively,
+the coarse term forces the anchor decoder to explain as much of the embedding as possible, leaving only the residual modality-
+specific information to the private representation, and the additive combination helps decouple their contributions, in line with
+prior work showing that additive decoders can identify blocks of latents under certain conditions [23].
+C.5.4. Stop-gradient on the anchor
+Clevr-4. In Eq. (6), we apply a stop-gradient to the anchor so that the shared adapters are trained only with AnchorNCE.
+We ablate this choice by letting the reconstruction objective in Eq. (9) also update the shared adapters. Figure 14 reports
+linear-probe accuracy on the shared representations in the (Image without color, Text without shape) setting. Both variants
+preserve texture equally well, but removing the stop-gradient substantially increases private-to-shared leakage, e.g., shape is
+predicted from ˆsimage with 80.8% accuracy at dimension 16, compared with only 32.4% with it. Hence, the stop-gradient
+prevents the reconstruction objective from introducing private information into the shared representations.
+C.5.5. Joint versus sequential training
+With the stop-gradient in Eq. (6), the shared adapters receive gradients only from AnchorNCE, even when all components are
+trained jointly via Eq. (2). As an alternative, sequential training first trains the shared adapters, then freezes them and trains
+the private adapters and decoders, each stage for the same number of epochs.
+Clevr-4. In the (Image without color, Text without shape) setting, Figure 15 shows nearly identical shared and private
+representations for both schemes. This is expected for the shared adapters, which receive the same gradients in both.
+VGGSounder. As shown in Figure 16, the shared representations are again nearly identical, whereas the sequential scheme
+yields slightly lower shared-to-private leakage in the private representations. This may be attributed to the private adapters
+being optimized while the anchor is already trained and fixed.
+Training time. Figure 17 shows that the sequential scheme takes 1.6 to 1.8 times longer than joint training across all datasets,
+as it runs two full training schedules instead of one. The inference cost is identical for both schemes. Hence, joint training
+achieves comparable factorization quality at a lower training cost.
+15
+
+
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↑
+^s image color 
+4
+8
+16
+32
+64
+↑
+^s image shape 
+4
+8
+16
+32
+64
+↑
+^s image texture 
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↓
+^w image color 
+4
+8
+16
+32
+64
+↓
+^w image shape 
+4
+8
+16
+32
+64
+↓
+^w image texture 
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↑
+^s text color 
+4
+8
+16
+32
+64
+↑
+^s text shape 
+4
+8
+16
+32
+64
+↑
+^s text texture 
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↓
+^w text color 
+4
+8
+16
+32
+64
+↓
+^w text shape 
+4
+8
+16
+32
+64
+↓
+^w text texture 
+Latent dimension
+Accuracy (%)
+FAnchor
+FAnchor + Cond.
+FactorCL
+DisentangledSSL
+JointOpt
+RePercENT
+Chance
+(a) (Image, Text) setting
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↑
+^s image color 
+4
+8
+16
+32
+64
+↓
+^s image shape 
+4
+8
+16
+32
+64
+↑
+^s image texture 
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↓
+^w image color 
+4
+8
+16
+32
+64
+↑
+^w image shape 
+4
+8
+16
+32
+64
+↓
+^w image texture 
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↑
+^s text color 
+4
+8
+16
+32
+64
+↓
+^s text shape 
+4
+8
+16
+32
+64
+↑
+^s text texture 
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↓
+^w text color 
+4
+8
+16
+32
+64
+↓
+^w text shape 
+4
+8
+16
+32
+64
+↓
+^w text texture 
+Latent dimension
+Accuracy (%)
+FAnchor
+FAnchor + Cond.
+FactorCL
+DisentangledSSL
+JointOpt
+RePercENT
+Chance
+(b) (Image, Text without shape) setting
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↓
+^s image color 
+4
+8
+16
+32
+64
+↓
+^s image shape 
+4
+8
+16
+32
+64
+↑
+^s image texture 
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↓
+^w image color 
+4
+8
+16
+32
+64
+↑
+^w image shape 
+4
+8
+16
+32
+64
+↓
+^w image texture 
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↓
+^s text color 
+4
+8
+16
+32
+64
+↓
+^s text shape 
+4
+8
+16
+32
+64
+↑
+^s text texture 
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↑
+^w text color 
+4
+8
+16
+32
+64
+↓
+^w text shape 
+4
+8
+16
+32
+64
+↓
+^w text texture 
+Latent dimension
+Accuracy (%)
+FAnchor
+FAnchor + Cond.
+FactorCL
+DisentangledSSL
+JointOpt
+RePercENT
+Chance
+(c) (Image without color, Text without shape) setting
+Figure 7. Factorization on Clevr-4. Linear-probe accuracy (%) for predicting color, shape, and texture from the shared (left) and private
+(right) representations across latent dimensions. ↑/↓: higher/lower is better; dashed lines: chance (10%).
+16
+
+
+query
+top-1
+top-2
+top-3
+top-4
+top-5
+shared
+rep.
+female speech
+female speech
+female singing
+singing choir
+female singing
+orchestra
+playing violin
+people whispering
+playing piano
+male speech
+people crowd
+people giggling
+people sniggering
+audio-private
+rep.
+people clapping
+people crowd
+male speech
+people clapping
+people crowd
+people cheering
+people clapping
+bowling impact
+striking bowling
+female speech
+male speech
+people clapping
+bowling impact
+male speech
+striking bowling
+people running
+playing hockey
+people crowd
+children shouting
+male speech
+people cheering
+people screaming
+playing table tennis
+people clapping
+male speech
+video-private
+rep.
+orchestra
+playing bass drum
+playing drum kit
+male speech
+orchestra
+playing french horn
+playing marimba
+playing timpani
+playing trombone
+playing trumpet
+playing tympani
+playing violin
+orchestra
+female singing
+male singing
+playing saxophone
+singing choir
+orchestra
+playing cello
+orchestra
+people sniggering
+playing bugle
+playing french horn
+playing saxophone
+playing trombone
+playing trumpet
+people crowd
+shared task
+audio task
+video task
+(a)
+query
+top-1
+top-2
+top-3
+top-4
+top-5
+shared
+rep.
+raining
+raining
+thunder
+raining
+thunder
+raining
+hail
+wind rustling leaves
+sloshing water
+splashing water
+thunder
+raining
+wind rustling leaves
+raining
+audio-private
+rep.
+thunder
+wind noise
+raining
+thunder
+thunder
+wind noise
+raining
+thunder
+raining
+thunder
+raining
+raining
+thunder
+wind rustling leaves
+video-private
+rep.
+wind rustling leaves
+playing synthesizer
+wind rustling leaves
+airplane
+airplane flyby
+foghorn
+wind noise
+wind rustling leaves
+wind noise
+baby crying
+people coughing
+airplane
+airplane flyby
+wind noise
+shared task
+audio task
+video task
+(b)
+Figure 8. Factorization on VGGSounder: Qualitative examples. Top-5 nearest neighbors of a query clip in the shared (top), audio-
+private (middle), and video-private (bottom) representations of FAnchor. Labels are colored by task (shared, audio, or video). In each row,
+the query shows only the labels of the corresponding task, and matching neighbor labels are highlighted, even if annotated with a different
+task in the neighbor. Ideally, each representation retrieves clips sharing these labels.
+17
+
+
+“A hotdog completely loaded 
+with onions and leaves.”
+“A hotdog completely loaded 
+with onions and pushed.”
+“A surfer is riding a small 
+wave in the ocean.”
+“A onlookers is riding a small 
+wave in the ocean.”
+“A red fire hydrant in 
+front of a skyscraper.”
+“A red forklift hydrant in 
+front of a skyscraper.”
+“A male tennis player sitting  
+and wiping his head with a towel.”
+“A male tennis criminal sitting 
+and wiping his head with a towel.”
+Image query
+Ground-truth text
+Adversarial text
+Rand-voca
+Same-concept
+Diff-concept
+Danger
+*
+
+
+#$"
+%!&!
+	
+"'$%
+
+
+
+*
+
+*
+*	
+
+	
+
+
+
+*
+	
+* *	
+
+	
+
+
+*
+
+*
+
+
+*
+*
+*
+%  &)&*%  (&)&
+Figure 9. Robustness of shared representations. Examples of image queries on RoCOCO with ground-truth and adversarial captions
+across four distractor types. Green and red highlight the original and replaced words, respectively. Bars show the similarity difference
+∆sim between the ground-truth and adversarial captions, where positive values indicate a preference for the ground truth.
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↑
+^s image color 
+4
+8
+16
+32
+64
+↑
+^s image shape 
+4
+8
+16
+32
+64
+↑
+^s image texture 
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↑
+^s text color 
+4
+8
+16
+32
+64
+↑
+^s text shape 
+4
+8
+16
+32
+64
+↑
+^s text texture 
+Latent dimension
+Accuracy (%)
+AnchorNCE (ours)
+Symmetric InfoNCE
+CentroBind
+Chance
+(a) (Image, Text) setting
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↓
+^s image color 
+4
+8
+16
+32
+64
+↑
+^s image shape 
+4
+8
+16
+32
+64
+↑
+^s image texture 
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↓
+^s text color 
+4
+8
+16
+32
+64
+↑
+^s text shape 
+4
+8
+16
+32
+64
+↑
+^s text texture 
+Latent dimension
+Accuracy (%)
+AnchorNCE (ours)
+Symmetric InfoNCE
+CentroBind
+Chance
+(b) (Image without color, Text) setting
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↑
+^s image color 
+4
+8
+16
+32
+64
+↓
+^s image shape 
+4
+8
+16
+32
+64
+↑
+^s image texture 
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↑
+^s text color 
+4
+8
+16
+32
+64
+↓
+^s text shape 
+4
+8
+16
+32
+64
+↑
+^s text texture 
+Latent dimension
+Accuracy (%)
+AnchorNCE (ours)
+Symmetric InfoNCE
+CentroBind
+Chance
+(c) (Image, Text without shape) setting
+Figure 10. Factorization on Clevr-4: Contrastive objective ablation. Linear-probe accuracy (%) for predicting color, shape, and texture
+from shared representations across four settings and latent dimensions. ↑/↓: higher/lower is better; dashed lines: chance (10%).
+18
+
+
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↓
+^s image color 
+4
+8
+16
+32
+64
+↓
+^s image shape 
+4
+8
+16
+32
+64
+↑
+^s image texture 
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↓
+^s text color 
+4
+8
+16
+32
+64
+↓
+^s text shape 
+4
+8
+16
+32
+64
+↑
+^s text texture 
+Latent dimension
+Accuracy (%)
+AnchorNCE (ours)
+Symmetric InfoNCE
+CentroBind
+Chance
+(d) (Image without color, Text without shape) setting
+Figure 10. Factorization on Clevr-4: Contrastive objective ablation (continued).
+32
+34
+36
+38
+40
+shared task 
+14
+16
+18
+20
+audio task 
+↓
+↑
+audio-private rep.
+33
+36
+39
+42
+shared task 
+6
+9
+12
+15
+audio task 
+↓
+↓
+video-private rep.
+46
+47
+48
+shared task 
+17
+18
+19
+20
+audio task 
+↑
+↓
+shared rep.
+32
+34
+36
+38
+40
+shared task 
+6
+8
+10
+12
+14
+video task 
+↓
+↓
+33
+36
+39
+42
+shared task 
+18
+21
+24
+27
+video task 
+↓
+↑
+46
+47
+48
+shared task 
+21
+22
+23
+24
+video task 
+↑
+↓
+AnchorNCE (ours)
+Symmetric InfoNCE
+CentroBind
+¸: 1 ! 128
+Figure 11. Factorization on VGGSounder: Contrastive objective ablation. Linear-probe F1@1 (%) on shared and private tasks using
+audio-private (left), video-private (middle), and shared (right) representations. Each point corresponds to one hyperparameter configuration;
+color gradients indicate λ values from 1 to 128 for all objectives. ↑/↓: higher/lower is better; ↙: optimal regions.
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↑
+^s image color 
+4
+8
+16
+32
+64
+↑
+^s image shape 
+4
+8
+16
+32
+64
+↑
+^s image texture 
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↓
+^w image color 
+4
+8
+16
+32
+64
+↓
+^w image shape 
+4
+8
+16
+32
+64
+↓
+^w image texture 
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↑
+^s text color 
+4
+8
+16
+32
+64
+↑
+^s text shape 
+4
+8
+16
+32
+64
+↑
+^s text texture 
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↓
+^w text color 
+4
+8
+16
+32
+64
+↓
+^w text shape 
+4
+8
+16
+32
+64
+↓
+^w text texture 
+Latent dimension
+Accuracy (%)
+FAnchor
+Chance
+¸: 1 ! 128
+(a) (Image, Text) setting
+Figure 12. Factorization on Clevr-4: λ ablation. Linear-probe accuracy (%) for predicting color, shape, and texture from the shared (left)
+and private (right) representations across latent dimensions. ↑/↓: higher/lower is better; dashed lines: chance (10%).
+19
+
+
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↓
+^s image color 
+4
+8
+16
+32
+64
+↑
+^s image shape 
+4
+8
+16
+32
+64
+↑
+^s image texture 
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↓
+^w image color 
+4
+8
+16
+32
+64
+↓
+^w image shape 
+4
+8
+16
+32
+64
+↓
+^w image texture 
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↓
+^s text color 
+4
+8
+16
+32
+64
+↑
+^s text shape 
+4
+8
+16
+32
+64
+↑
+^s text texture 
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↑
+^w text color 
+4
+8
+16
+32
+64
+↓
+^w text shape 
+4
+8
+16
+32
+64
+↓
+^w text texture 
+Latent dimension
+Accuracy (%)
+FAnchor
+Chance
+¸: 1 ! 128
+(b) (Image without color, Text) setting
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↑
+^s image color 
+4
+8
+16
+32
+64
+↓
+^s image shape 
+4
+8
+16
+32
+64
+↑
+^s image texture 
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↓
+^w image color 
+4
+8
+16
+32
+64
+↑
+^w image shape 
+4
+8
+16
+32
+64
+↓
+^w image texture 
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↑
+^s text color 
+4
+8
+16
+32
+64
+↓
+^s text shape 
+4
+8
+16
+32
+64
+↑
+^s text texture 
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↓
+^w text color 
+4
+8
+16
+32
+64
+↓
+^w text shape 
+4
+8
+16
+32
+64
+↓
+^w text texture 
+Latent dimension
+Accuracy (%)
+FAnchor
+Chance
+¸: 1 ! 128
+(c) (Image, Text without shape) setting
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↓
+^s image color 
+4
+8
+16
+32
+64
+↓
+^s image shape 
+4
+8
+16
+32
+64
+↑
+^s image texture 
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↓
+^w image color 
+4
+8
+16
+32
+64
+↑
+^w image shape 
+4
+8
+16
+32
+64
+↓
+^w image texture 
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↓
+^s text color 
+4
+8
+16
+32
+64
+↓
+^s text shape 
+4
+8
+16
+32
+64
+↑
+^s text texture 
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↑
+^w text color 
+4
+8
+16
+32
+64
+↓
+^w text shape 
+4
+8
+16
+32
+64
+↓
+^w text texture 
+Latent dimension
+Accuracy (%)
+FAnchor
+Chance
+¸: 1 ! 128
+(d) (Image without color, Text without shape) setting
+Figure 12. Factorization on Clevr-4: λ ablation (continued).
+20
+
+
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↓
+^w image color 
+4
+8
+16
+32
+64
+↓
+^w image shape 
+4
+8
+16
+32
+64
+↓
+^w image texture 
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↓
+^w text color 
+4
+8
+16
+32
+64
+↓
+^w text shape 
+4
+8
+16
+32
+64
+↓
+^w text texture 
+Latent dimension
+Accuracy (%)
+Additive + Matryoshka (ours)
+Concat + Matryoshka
+Additive
+Concat
+Chance
+(a) (Image, Text) setting
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↓
+^w image color 
+4
+8
+16
+32
+64
+↓
+^w image shape 
+4
+8
+16
+32
+64
+↓
+^w image texture 
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↑
+^w text color 
+4
+8
+16
+32
+64
+↓
+^w text shape 
+4
+8
+16
+32
+64
+↓
+^w text texture 
+Latent dimension
+Accuracy (%)
+Additive + Matryoshka (ours)
+Concat + Matryoshka
+Additive
+Concat
+Chance
+(b) (Image without color, Text) setting
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↓
+^w image color 
+4
+8
+16
+32
+64
+↑
+^w image shape 
+4
+8
+16
+32
+64
+↓
+^w image texture 
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↓
+^w text color 
+4
+8
+16
+32
+64
+↓
+^w text shape 
+4
+8
+16
+32
+64
+↓
+^w text texture 
+Latent dimension
+Accuracy (%)
+Additive + Matryoshka (ours)
+Concat + Matryoshka
+Additive
+Concat
+Chance
+(c) (Image, Text without shape) setting
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↓
+^w image color 
+4
+8
+16
+32
+64
+↑
+^w image shape 
+4
+8
+16
+32
+64
+↓
+^w image texture 
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↑
+^w text color 
+4
+8
+16
+32
+64
+↓
+^w text shape 
+4
+8
+16
+32
+64
+↓
+^w text texture 
+Latent dimension
+Accuracy (%)
+Additive + Matryoshka (ours)
+Concat + Matryoshka
+Additive
+Concat
+Chance
+(d) (Image without color, Text without shape) setting
+Figure 13. Factorization on Clevr-4: Reconstruction objective ablation. Linear-probe accuracy (%) for predicting color, shape, and
+texture from private representations across four settings and latent dimensions. ↑/↓: higher/lower is better; dashed lines: chance (10%).
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↓
+^s image color 
+4
+8
+16
+32
+64
+↓
+^s image shape 
+4
+8
+16
+32
+64
+↑
+^s image texture 
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↓
+^s text color 
+4
+8
+16
+32
+64
+↓
+^s text shape 
+4
+8
+16
+32
+64
+↑
+^s text texture 
+Latent dimension
+Accuracy (%)
+With stop-grad (ours)
+Without stop-grad
+Chance
+Figure 14. Factorization on Clevr-4 (Image without color, Text without shape): Stop-gradient on the anchor ablation. Linear-probe
+accuracy (%) for predicting color, shape, and texture from shared representations. ↑/↓: higher/lower is better; dashed lines: chance (10%).
+21
+
+
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↓
+^s image color 
+4
+8
+16
+32
+64
+↓
+^s image shape 
+4
+8
+16
+32
+64
+↑
+^s image texture 
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↓
+^w image color 
+4
+8
+16
+32
+64
+↑
+^w image shape 
+4
+8
+16
+32
+64
+↓
+^w image texture 
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↓
+^s text color 
+4
+8
+16
+32
+64
+↓
+^s text shape 
+4
+8
+16
+32
+64
+↑
+^s text texture 
+4
+8
+16
+32
+64
+0
+20
+40
+60
+80
+100
+↑
+^w text color 
+4
+8
+16
+32
+64
+↓
+^w text shape 
+4
+8
+16
+32
+64
+↓
+^w text texture 
+Latent dimension
+Accuracy (%)
+Joint (ours)
+Sequential
+Chance
+Figure 15. Factorization on Clevr-4 (Image without color, Text without shape): Joint versus sequential training ablation. Linear-
+probe accuracy (%) for predicting color, shape, and texture from the shared (left) and private (right) representations. ↑/↓: higher/lower is
+better; dashed lines: chance (10%).
+33
+34
+35
+36
+37
+shared task 
+14
+15
+16
+17
+18
+audio task 
+↓
+↑
+audio-private rep.
+34
+36
+38
+shared task 
+8
+10
+12
+audio task 
+↓
+↓
+video-private rep.
+47
+48
+shared task 
+18
+19
+audio task 
+↑
+↓
+shared rep.
+33
+34
+35
+36
+37
+shared task 
+6
+7
+8
+9
+10
+11
+video task 
+↓
+↓
+34
+36
+38
+shared task 
+20
+22
+24
+26
+video task 
+↓
+↑
+47
+48
+shared task 
+23
+24
+video task 
+↑
+↓
+Joint (ours)
+Sequential
+¸: 1 ! 128
+Figure 16. Factorization on VGGSounder: Joint versus sequential training ablation. Linear-probe F1@1 (%) on shared and private
+tasks using audio-private (left), video-private (middle), and shared (right) representations. Each point corresponds to one hyperparameter
+configuration; color gradients indicate λ values from 1 to 128 for both schemes. ↑/↓: higher/lower is better; ↙: optimal regions.
+4
+8
+16
+32
+64
+0
+10
+20
+30
+40
+Training time (ms/batch)
+19.3
+32.3
+19.5
+33.7
+19.0
+32.3
+18.9
+32.1
+18.9
+31.9
+20.6
+34.9
+19.5
+33.0
+CLEVR-4 (latent dimension)
+RoCOCO VGGSounder
+Joint (ours)
+Sequential: stage 1
+Sequential: stage 2
+Figure 17. Training time (ms/batch) of joint versus sequential training. Mean over 5 different seeds on Clevr-4 across latent dimensions,
+RoCOCO, and VGGSounder; error bars show the standard deviation. Sequential bars stack stage 1 (shared) and stage 2 (private), each
+trained for the same number of epochs as joint training. Numbers above bars: total time.
+22

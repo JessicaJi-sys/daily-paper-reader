@@ -48,17 +48,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-11-21 ~ 2026-11-30</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-01</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 5 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 7 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>0</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>5</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>7</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-11-30 01:53:18 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-01 08:56:42 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,9 +69,7 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>本期速读5篇，无精读，集中在多模态混合专家、视频广义类别发现与基于上下文的专家组装三个方向。</p>
-<p>最值得看的是多模态MoE的“路由坍缩”现象——跨模态条件能恢复专家多样性却不提升准确率，以及视频广义类别发现这一新任务设定。</p>
-<p>普通读者可先挑与自身场景最接近的一篇泛读摘要与实验部分，判断是否值得后续精读。</p>
+<p>今日速读 7 篇，聚焦分布偏移与 CLIP 专家混合模型，暂无精读。最值得看的是《A Unified View of Distribution Shift》梳理从经典方法到基础模型的统一视角（7.0/10），以及 CLIP-FMoE 用融合专家提升 CLIP 可扩展性。普通读者可先读前者建立框架，再按兴趣跟进 MoE 方向。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -93,12 +91,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">速读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">5 篇</strong>
+    <strong class="dpr-home-dashboard-count">7 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Routing Collapse in Multimodal Mixture-of-Experts: Cross-Modal Conditioning Restores Expert Diversity Without Improving Accuracy">Routing Collapse in Multimodal Mixture-of-Experts: Cross-Modal Conditioning Restores Expert Diversity Without Improving Accuracy</span></li><li><span class="dpr-home-dashboard-paper-title" title="Video Generalized Category Discovery">Video Generalized Category Discovery</span></li><li><span class="dpr-home-dashboard-paper-title" title="REACT: Response-based Expert Assembly from Contextual Trajectories">REACT: Response-based Expert Assembly from Contextual Trajectories</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="A Unified View of Distribution Shift in Machine Learning: From Classical Foundations to Foundation Models">A Unified View of Distribution Shift in Machine Learning: From Classical Foundations to Foundation Models</span></li><li><span class="dpr-home-dashboard-paper-title" title="CLIP-FMoE: Scalable CLIP via Fused Mixture-of-Experts with Enforced Specialization">CLIP-FMoE: Scalable CLIP via Fused Mixture-of-Experts with Enforced Specialization</span></li><li><span class="dpr-home-dashboard-paper-title" title="DuoMI: Dual Mutual Information Regularization for Expert Reuse in Looped Transformers">DuoMI: Dual Mutual Information Regularization for Expert Reuse in Looped Transformers</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">ddi-moe <strong>3</strong></span><span class="dpr-home-dashboard-tag">ood-inv <strong>2</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">ood-inv <strong>4</strong></span><span class="dpr-home-dashboard-tag">ddi-moe <strong>3</strong></span></div>
 </section>
 </div>
 

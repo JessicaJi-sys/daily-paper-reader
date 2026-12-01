@@ -1,0 +1,517 @@
+Title: CLIP-FMoE: Scalable CLIP via Fused Mixture-of-Experts with Enforced Specialization
+
+URL Source: https://arxiv.org/pdf/2611.30233v1
+
+Published Time: Tue, 24 Nov 2026 04:47:40 GMT
+
+Number of Pages: 22
+
+Markdown Content:
+Published as a conference paper at ICLR 2026 
+
+# CLIP-FM OE: S CALABLE CLIP VIA FUSED MIXTURE -
+
+# OF -E XPERTS WITH ENFORCED SPECIALIZATION 
+
+Luong Tran 1 Lan-Cuong Nguyen 1 Huynh Dang Nguyen 1 Dat Nguyen Cong 1
+
+Dung D. Le 2 Van Nguyen 1∗
+
+> 1
+
+FPT Software AI Center 
+
+> 2
+
+Center for AI Research, VinUniversity 
+
+ABSTRACT 
+
+Mixture-of-Experts (MoE) architectures have emerged as a promising approach for scaling deep learning models while maintaining computational efficiency. However, existing MoE adaptations for Contrastive Language-Image Pre-training (CLIP) models suffer from significant computational overhead during sequential training and degradation of zero-shot capabilities. To address these limitations, we propose CLIP-FMoE, a novel approach that integrates MoE architecture into CLIP fine-tuning. Our method uses Isolated Constrained Contrastive Learning, a pipeline that trains specialized experts on cluster-based data partitions to acceler-ate expert specialization. Additionally, we introduce a Fusion Gate mechanism to mitigate catastrophic forgetting of pre-trained knowledge. Extensive experiments across multiple benchmarks demonstrate that our approach achieves consistent improvements on downstream tasks while preserving zero-shot capabilities. Fur-thermore, our method demonstrates robust performance across varying context lengths, making it particularly suitable for diverse real-world applications. 
+
+1 INTRODUCTION 
+
+Contrastive vision–language models, most notably CLIP (Radford et al., 2021), demonstrate strong zero-shot generalization across diverse tasks. A natural approach to enhancing CLIP is to scale up the model size, as demonstrated by follow-up studies such as EVA-CLIP (Fang et al., 2023), which show that larger variants consistently outperform their smaller counterparts. However, pure parameter scaling comes at a steep cost: keeping large models stable requires much longer training schedules, significantly larger batch sizes, and sprawling GPU clusters, turning it into a highly resource-intensive effort that soon outstrips the means of most practitioners. These scaling challenges motivate the need for alternative approaches that can enhance CLIP’s ca-pacity without the prohibitive cost of uniformly increasing model size. One promising direction is the Mixture-of-Experts (MoE) architecture (Jacobs et al., 1991), which has recently gained attention as an efficient way to scale large models sparsely. Instead of activating the entire network for each input, MoE selectively activates only a subset of “experts”, enabling faster processing, improved scalability for large models, and greater computational efficiency. In the context of vision–language models, MoE offers a compelling solution: It allows us to expand CLIP’s modeling power while keeping inference efficient. Recent works such as CLIP-MoE (Zhang et al., 2024c) and CLIP-UP (Wang et al., 2025b) have demonstrated the potential of MoE to im-prove performance without fully retraining massive models. However, prior works do not ensure the specialization of experts in MoE architectures (i.e., avoiding trivial expert behavior) or address the scalability of the methods (i.e., the number of concurrently trained experts). This is our first primary research focus. On the other hand, CLIP struggles with fine-grained visual features, likely because its web-crawled pre-training captions are short and noisy, often failing to capture detailed image content. To address this, researchers have turned to fine-grained long-caption datasets. Works like DreamLIP (Zheng et al., 2024) and FLAIR (Xiao et al., 2025) recaptures roughly 30M web-scraped images using 
+
+> ∗
+
+Corresponding author. 
+
+1arXiv:2611.30233v1 [cs.AI] 23 Nov 2026 Published as a conference paper at ICLR 2026 multimodal large language models (LLMs), achieving strong results in fine-grained tasks, but still lagging behind CLIP in coarse-grained zero-shot classification. This gap can be attributed to differ-ences in data volume. Alternatively, some methods fine-tune CLIP on synthetic fine-grained data. FG-CLIP (Xie et al., 2025), for example, augments CLIP-400M with 1.6B LLM-generated samples, but heavy reliance on synthetic captions risks a “garbage-in, garbage-out” cycle (as the multi-modal LLMs use vision encoders trained on web-scale datasets) and may introduce hallucination noise. Other approaches such as LongCLIP (Zhang et al., 2024a), TULIP (Najdenkoska et al., 2025), and FineCLIP (Jing et al., 2024)) train on smaller fine-grained sets and extend context lengths, but often sacrifice generalization on zero-shot benchmarks. To mitigate catastrophic forgetting, the continual learning literature has explored a diverse set of strategies. Significant attention has been directed toward Mixture-of-Experts (MoE) and prompt-based frameworks, such as MoE-Adapters (Yu et al., 2024) and L2P (Wang et al., 2022), which dy-namically adapt model architecture or input prompts. Parallel efforts have focused on regularization-based techniques, notably ZSCL (Zheng et al., 2023), to constrain weight updates, while others have employed orthogonality-based constraints like PGP (Qiao et al., 2024) to minimize interference be-tween tasks. Additionally, feature compression methods such as LADA (Luo et al., 2025) have been proposed to enhance scalability. Distinguishing itself from these existing paradigms, our work in-troduces a fusion gate mechanism, designed to explicitly preserve pretrained knowledge during the learning process while allowing experts to acquire new complementary representations. Those existing approaches either neglect the valuable pre-trained knowledge embedded in vision-language models or fail to preserve the robust Internet keyword labeling knowledge that remains unaffected by hallucination issues. Our second primary objective addresses this gap by developing a solution to mitigate catastrophic forgetting while simultaneously improving performance through training on additional fine-grained datasets. Our main contributions are as follows. • We introduce CLIP-FMoE, a novel approach to scale vision–language models that com-bines a knowledge-fusion with an Isolated Constrained Contrastive Learning (ICCL) mech-anism. This design preserves and leverages pre-trained knowledge while efficiently adapt-ing to new data under limited computational resources. • We demonstrate that CLIP-FMoE helps ensure the specialization of experts by learning abundant, distinct knowledge, through data clustering, and reducing the effect of token imbalance routing in MoE, thanks to the train-before-unify pipeline. • CLIP-FMoE shows consistent improvement on various downstream tasks across different settings of context length and dataset size. 
+
+2 RELATED WORKS 
+
+2.1 VISION -L ANGUAGE MODELS 
+
+Vision-Language foundation models like CLIP (Radford et al., 2021), trained on large-scale datasets, show impressive generalization across multiple benchmarks. However, despite CLIP’s strong zero-shot performance, its reliance on short and noisy pre-training captions limits effectiveness in specific scenarios requiring fine-grained understanding and constrains its scalability. Recent approaches to improve CLIP can be categorized into several directions. Improvements in contrastive learning focus on revisiting the original contrastive objective, particularly by improving the quality of negative sam-ples within training batches (Ma et al., 2024). The data approach leverages datasets with improved captions generated by multi-modal large language models (MLLMs). For pre-training, works like DreamLIP (Zheng et al., 2024) and FLAIR (Xiao et al., 2025) train on 30M high-quality samples to improve detailed understanding and boost generalization. For fine-tuning, FGCLIP (Xie et al., 2025) further fine-tunes CLIP on 1.6B synthetic LLM-generated samples. Context extension meth-ods such as LongCLIP (Zhang et al., 2024a), TULIP (Najdenkoska et al., 2025), and FineCLIP (Jing et al., 2024) focus on extending context windows to utilize high-quality datasets containing long, de-scriptive captions effectively. An orthogonal approach is to scale model capacity. The EVA-CLIP series grows model size from 5B parameters (EVA-02-CLIP (Fang et al., 2023)) to 18B parameters (EVA-CLIP-18B (Sun et al., 2024)), achieving 80% zero-shot top-1 accuracy across 27 benchmarks. 2Published as a conference paper at ICLR 2026 2.2 MIXTURE -OF -E XPERTS 
+
+The Mixture-of-Experts (MoE) paradigm (Jacobs et al., 1991) enables dramatic increases in model capacity without a proportional rise in computation by activating only a sparse subset of experts per token (Shazeer et al., 2017; Mu & Lin, 2025). Empirically, this sparsity mechanism has unlocked large performance gains across vision, language, and multimodal tasks (Rajbhandari et al., 2022; Dai et al., 2024; Wu et al., 2024; Mustafa et al., 2022), and enables expert specialization for im-proved task coverage (Shen et al., 2023; Zhu et al., 2025; Lu et al., 2024). A central bottleneck in MoE development lies in the construction and initialization of effective experts. Training an MoE from scratch can be prohibitively resource-intensive. To address this, Sparse Upcycling (Komat-suzaki et al., 2023) introduces a cost-efficient initialization scheme by cloning the MLP layers of a dense pretrained model to serve as multiple experts. However, the homogeneity of replicated MLPs reduces further specialization, limiting the upper bound of the model capabilities and leading to suboptimal performance (He et al., 2024; Jiang et al., 2025; Nakamura et al., 2025). To address this in vision-language models, CLIP-MoE (Zhang et al., 2024c) sequentially trains experts via a cluster-and-contrast scheme, while MODE (Ma et al., 2024) uses ensemble learning, training sepa-rate experts in disjoint subsets without an MoE layer. 2.3 MODEL MERGING 
+
+The problem of combining pre-trained models with task-specific knowledge has been explored through various paradigms. Model merging techniques such as task arithmetic (Ilharco et al., 2023) enable linear combinations of model weights to compose capabilities, while LiNeS (Wang et al., 2025a) introduces post-training layer scaling to prevent catastrophic forgetting during merging. Temporal merging approaches (Dziadzio et al., 2025) address how to combine multimodal models trained at different time points, and recent work on task arithmetic in tangent space (Ortiz-Jimenez et al., 2023) demonstrates improved editing of pre-trained models through geometric considerations. Beyond static merging, dynamic composition methods have gained attention: mixture-of-experts architectures (Fedus et al., 2022b) employ gating mechanisms to route inputs across specialized modules, while Model Soups (Zimmer et al., 2024) demonstrate that averaging weights of multiple fine-tuned models improves accuracy. Unlike prior merging methods that operate on pre-trained components, our approach learns the fusion dynamically and hierarchically throughout the training process. 
+
+3 PRELIMINARIES 
+
+3.1 CONTRASTIVE LEARNING 
+
+Contrastive learning (van den Oord et al., 2018) has become a foundational technique for aligning representations across different modalities. CLIP (Radford et al., 2021) measures the similarity of images and text pairs {Ii, T i}Bi=1 in a batch B using a function s(·, ·), which pulls matching pairs closer in the embedding space while pushing mismatched pairs apart. To achieve this, a symmetric InfoNCE objective is applied across the batch. For each image–text pair, the loss encourages the model to assign higher similarity to the true pairing than to all other combinations in the batch: 
+
+InfoNCE( I, T ) = − 1
+
+B
+
+> B
+
+X
+
+> i=1
+
+log exp  s(Ii, T i)PBj=1 exp  s(Ii, T j ) . (1) 3.2 MIXTURE -OF -E XPERTS 
+
+In Transformer architecture, a Mixture-of-Experts (MoE) layer replaces the conventional MLP with a collection of N experts {E(i)}Ni=1 controlled by a router R, where each expert E(i) is an inde-pendent MLP. The routing process begins by computing expert assignment logits of a given input token representation x through R parameterized by a weight matrix W . The K experts out of N
+
+with the highest logits are then selected by TopK operation, and their corresponding logits are then normalized using the softmax function. This yields the routing probability distribution R(x) over 3Published as a conference paper at ICLR 2026 For m odel  i = 1 to  N:   
+
+> Fused Dense Layer
+> Dense Layer
+> Fused Dense Layer
+> Fused Dense Layer
+> Dense Layer
+> Fused Dense Layer
+> ...
+> Image Encoder Text Encoder
+> Constrained Sampler
+> Contrastive Loss
+> Training MLP Layer Training MoE Model
+> Extract
+> ...
+> ...
+> ...
+> Original Data
+> ...
+> ...
+> Level 1
+> Level 2
+> ...
+> ...
+> Semantic Clustering
+> Fused MoE Layer
+> Dense Layer
+> Fused MoE Layer
+> Fused MoE Layer
+> Dense Layer
+> Fused MoE Layer
+> ...
+> Image Encoder Text Encoder
+> Normal Sampler
+> Contrastive Loss
+> ...
+> Initialize
+> Original Data
+> Stage 1
+> Stage 2
+
+Figure 1: Illustration of our main training pipeline. Stage 1 performs semantic clustering to group original data into distinct clusters ( C0, C1, C2, ..., CN ) (left). Data from each cluster trains a corresponding MLP layer, with all MLPs training concurrently (middle). In Stage 2, the trained MLP weights from Stage 1 serve as initialization for the MoE experts. During this stage, only the router network is trained while the expert weights remain frozen (right). the selected experts among all N available experts: 
+
+Emoe =
+
+NX
+
+i=1 
+
+R(x)i · E(i)(x), R(x) = Softmax (TopK (x · W )) , (2) where R(x)i represents the i-th routing weight produced by the router network W .This framework allows models to scale in size and capacity without proportionally increasing com-putation costs compared to dense counterparts. To balance token utilization across experts, Fedus et al. (2022a) proposed a regularization term. Given N experts indexed by i = 1 , . . . , N and a set of tokens processed by routers across all layers in one mini-batch B denoted as Q, the load balancing loss for a transformer block containing an MoE layer is defined as: 
+
+Lbalance = N ·
+
+NX
+
+i=1 
+
+fi · Pi, fi = 1
+
+|Q|
+
+X
+
+x∈Q
+
+1{ i ∈ TopK (p(x)) }, Pi = 1
+
+|Q|
+
+X
+
+x∈Q
+
+pi(x), (3) where fi is the fraction of tokens assigned to expert i, p(x) = Softmax (x · W ) denotes the router probability of token x across N experts (without applying TopK), and Pi is the fraction of the router probability allocated to expert i.
+
+4 METHODOLOGY 
+
+This section describes the proposed CLIP-FMoE method. We outline the complete training pipeline and then provide a stage-wise explanation of our approach, highlighting the use of Isolated Con-strained Contrastive Learning and Fusion Gate model design. 4.1 TRAINING PIPELINE 
+
+Recently, Sparse Upcycling (Komatsuzaki et al., 2023) was proposed to initialize MoE models by replicating the MLP layers of a pretrained dense model into multiple experts, thereby enabling efficient model scaling without training from scratch. However, the replication of MLPs hinders the development of expert specialization, which in turn restricts the model’s ultimate capacity and produces suboptimal performance (He et al., 2024; Jiang et al., 2025; Nakamura et al., 2025). To address this limitation, CLIP-MoE (Zhang et al., 2024c) adopts the Multi-stage Contrastive Learning (MCL) (Zhang et al., 2024b) strategy, which trains MLP series sequentially before in-tegrating them into a unified MoE model. Specifically, this approach encourages each expert to learn distinct feature representations at each stage through an inheritance mechanism, where em-bedding clusters from the previous step determine the negative samples for the subsequent stage. 4Published as a conference paper at ICLR 2026 Fusion Gate 
+
+> Layer Norm
+> Multihead
+> Self-attention
+> Layer Norm
+> MLP Base
+> Weighted Sum
+> MLP Base
+> Layer Norm
+> Multihead
+> Self-attention
+> Layer Norm
+> Multihead
+> Self-attention
+> Layer Norm
+> Layer Norm
+> MLP Base
+> Router
+> Fusion Gate
+> Weighted Sum MoE
+> Weighted Sum Fusion
+> MLP
+> Gate
+> Router
+> Gate
+> Fused Dense Layer
+> Fused MoE Layer
+> Dense Layer
+
+...   
+
+> :Frozen
+> :Train
+
+Figure 2: Mixture-of-experts architecture pipeline. Vanilla Transformer Block (left) is initialized from the pretrained model. Each Expert and Fusion Gate in N models (middle) is fine-tuned. N
+
+experts are aggregated in a unified block (right) while the Router and Fusion Gate are fine-tuned. Layers with solid borders are trainable, while layers with dashed borders remain frozen. Samples belonging to the same cluster in the previous step are assumed to represent the same fea-ture type and are assigned as negative samples in the next stage to facilitate learning of new feature representations. However, this design suffers from accumulated clustering errors and computational inefficiency in sequential learning. To enable efficient MoE scaling while ensuring expert special-ization, we introduce CLIP-FMoE, a two-stage training paradigm, illustrated in Figure 1. 
+
+Stage 1: Isolated Constrained Contrastive Learning. We apply an ICCL mechanism by perform-ing two-level semantic clustering to create specialized training data subsets for each MLP series. An MLP series comprises a set of MLPs from multiple layers of the base model that are jointly fine-tuned on the same data subset. These MLP series are then trained independently and in parallel to ensure expert diversification. 
+
+Stage 2: Unification of Domain-specific Experts. We integrate all trained MLP series into a unified MoE model as domain-specific experts through lightweight training of the router and fusion gate components. This approach enables efficient consolidation of specialized knowledge while maintaining computational efficiency. 4.2 ISOLATED CONSTRAINED CONTRASTIVE LEARNING 
+
+Data semantic clustering. At the beginning of Stage 1, we use the original base model to extract feature embeddings from the entire dataset for semantic clustering. This choice of embedding model is motivated by the intuition that the base model’s representations can help identify challenging domains where its features tend to collapse or become indistinguishable. In the context of CLIP, we can utilize both text and image modalities for embeddings. However, based on experimental observations, we use the CLIP image encoder for all settings due to its superior robustness. In the first level of clustering, we apply K-means to the embedding features of the original dataset 
+
+D, partitioning it into N semantic clusters {Ci}Ni=1 that potentially capture coarse-grained attributes useful for expert specialization. At the second level, we further apply K-means within each cluster 
+
+Ci, dividing it into M sub-clusters {S(i) 
+
+> j
+
+}Mj=1 to capture more fine-grained semantic distinctions. 
+
+Model initialization. For each cluster Ci, we fine-tune |A| dense layers of the image encoder and 
+
+|B| dense layers of the text encoder, where A and B are sets of chosen layer indices. We denote the resulting MLP networks as {E(i) 
+
+> k
+
+}k∈A×B . In Stage 1, to encourage each MLP network E(i) 
+
+> k
+
+to learn complementary knowledge that builds upon pre-trained representations rather than redundant features, we leverage an additional component called the Fusion Gate , which is introduced in the model architecture section. As illustrated in Figure 2, for each k-th layer in both the image and text encoders, the fused dense layer is initialized from the corresponding dense layer in the base model by adding a replicated base MLP ( E(i) 
+
+> k
+
+) and a newly initialized Fusion Gate . During training, we keep only the MLP series {E(i) 
+
+> k
+
+}k∈A×B and their corresponding gates trainable, while all other parameters remain frozen. 
+
+Contrastive learning. Following semantic clustering and model initialization, we train N MLP networks in parallel, independently of each other, each in one of the N clusters. By performing 5Published as a conference paper at ICLR 2026                                                                         
+
+> Model Cars Coun FGVC Food Sun Cal Euro Flow Pets IN-1K IN-v2 Avg. OpenAI CLIP 77.93 31.88 31.77 93.07 67.56 83.27 62.59 79.20 93.21 75.54 69.84 69.62 Fine-tuning 69.12 25.43 25.83 91.34 71.17 79.67 65.20 69.56 90.24 72.89 66.39 66.08 Up-cycling 68.98 25.36 27.66 90.78 70.82 81.22 69.98 68.52 91.11 72.92 66.27 66.69 CLIP-MoE 71.20 25.31 27.81 91.27 71.01 79.19 65.13 69.90 90.35 73.19 66.86 66.47 CLIP-FMoE 74.62 28.02 29.58 92.32 71.86 81.79 68.31 73.54 91.58 74.87 68.66 68.65
+
+Table 1: Zero-shot classification results across common datasets. All methods use CLIP ViT-L/14, trained on CC3M (LLaVA-ReCap) dataset. The reported metric is top-1 accuracy. Bold denotes the best performance among CLIP-finetuning methods. isolated training in each cluster Ci, each MLP series {E(i)} is guaranteed to learn diverse, non-overlapping knowledge representations, thereby achieving specialization within its domain. To leverage the fine-grained semantic clustering within sub-clusters {S(i) 
+
+> j
+
+}Mj=1 of Ci, we constrain the batch sampling process during contrastive learning to ensure all samples within a batch belong to the same sub-cluster, denoted as Constrained Sampler (see Appendix C for more details) shown in Figure 1. This approach contrasts with vanilla training processes that employ random sampling, which can compromise the quality of in-batch negatives. Zheng et al. (2024); Xiao et al. (2025) demonstrated the benefits of matching images with multiple corresponding captions. We adopt this strategy by computing contrastive loss between images and their associated caption sets, which contain various captions ( e.g. , split from longer descriptions). Given varying caption quality, we use weighted combinations across loss terms. For each image paired with L positive captions, let {γc}Lc=1 be the corresponding weights, where γc ≥ 0 and 
+
+PLc=1 γc = 1 . We then aggregate the contrastive losses across all positive captions bidirection-ally, computing both image-to-caption and caption-to-image similarities to obtain final objective for Stage-1 training as follows: 
+
+Lmulti-pos = 12
+
+  LX
+
+> c=1
+
+γc InfoNCE  I, T c +
+
+> L
+
+X
+
+> c=1
+
+γc InfoNCE  T c, I  , (4) where an embedding batch {Ii, T i}Bi=1 is sampled from the same sub-cluster. 4.3 UNIFICATION OF DOMAIN -SPECIFIC EXPERTS 
+
+Knowledge-Preserving Fusion Mechanism. We introduce the Fusion Gate mechanism that inte-grates pre-trained knowledge with the newly learned, domain-specific information from each seman-tic cluster Ci. The mechanism is applied in both training stages, as illustrated in Figure 2. In Stage 1, the fusion occurs within the representation space of the MLP series and their base counterparts 
+
+Ebase , which function as the experts denoted Enew in Stage 2. In Stage 2, the fusion is between the base MLP, which represents pre-trained knowledge, and a mixture of domain-specific experts from the MLP series (also denoted as Enew , known as Emoe ). Through this two-stage process, the 
+
+Fusion Gate enables experts to not only inherit and effectively align with pre-trained knowledge in the first stage, but also be further enhanced by the MoE architecture in the second stage. The fusion is controlled by a learnable gating network producing G(x) ∈ [0 , 1] D :
+
+Eagg (x) = G(x)Ebase (x) + (1 − G(x)) Enew (x), G(x) = σ(Linear (x)) ,
+
+where σ is sigmoid and Linear maps tokens to D-dimensional gating coefficients. The layer output 
+
+Eagg (x) combines pretrained and domain-specific knowledge, then is added to the attention block’s residual connection. 
+
+Fused MoE. After Stage 1, we obtain set of MLP series { E(i) 
+
+> k
+
+| k ∈ A × B , i ∈ [N ] }. The process of Fused MoE initialization, MoE along with Fusion Gate, is described as follows: from a base CLIP model, specifically, for a chosen Transformer layer k in either image or text encoder, we initialize 
+
+N experts E(1)  
+
+> k
+
+, . . . , E (N ) 
+
+> k
+
+by copying the weights from Stage 1, and initialize the MoE router from scratch. While Fusion Gate is initialized from average weights of 
+
+n
+
+G(i)
+
+> k
+
+oNi=1 
+
+in Stage 1 to connect 6Published as a conference paper at ICLR 2026 MS COCO Flickr 8K Flickr 30K                                                                       
+
+> Model IR TR IR TR IR TR Avg. R@1 R@5 R@1 R@5 R@1 R@5 R@1 R@5 R@1 R@5 R@1 R@5 OpenAI CLIP 36.51 61.01 56.38 79.36 61.60 86.36 77.40 94.00 65.22 87.26 85.10 97.30 73.96 Fine-tuning 49.04 73.36 63.76 83.94 73.24 93.14 83.20 96.80 78.16 94.85 90.90 99.00 81.62 Up-cycling 48.83 73.19 63.12 84.36 73.10 93.48 83.50 97.00 77.98 94.66 91.20 98.90 81.61 CLIP-MoE 49.46 73.80 65.30 85.44 73.28 93.48 85.70 96.90 78.22 94.94 92.00 99.00 82.29 CLIP-FMoE 49.60 73.69 66.66 86.84 73.68 93.40 86.10 97.40 78.42 94.58 92.30 99.50 82.68
+
+Table 2: Standard image-text retrieval results (R@1, R@5) on MS COCO, Flickr8K, and Flickr30K benchmarks. All methods use CLIP ViT-L/14 architecture with 77-token context length, trained on CC3M with LLaVA-generated captions. Bold denotes the best performance. base MLP with a mixture of domain-specific experts, as illustrated in Figure 2. In this stage, only Fusion Gate and the MoE router are set to learnable, which not only keeps the specialization of experts but also is an efficient training strategy. In Stage 2, the Fused MoE model is trained on the entire dataset without constraints on sample size or batch sampling strategy. As in Stage 1, we train the model using the Multi-Positive InfoNCE loss, together with the token balance regularization defined in equation 3. The final objective is given by 
+
+Lmoe = Lmulti-pos + αLbalance , (5) where we set α = 0 .01 for all experiments. 
+
+5 EXPERIMENTS 
+
+5.1 MAIN RESULTS 
+
+5.1.1 EXPERIMENTAL SETTINGS 
+
+Dataset. For our main experiments, we fine-tune a pretrained OpenAI CLIP ViT-L/14 model on LLaVA-ReCap variant of the CC3M dataset (Sharma et al., 2018; Li et al., 2024). Due to the original CLIP model’s context length limitation of 77 tokens, we split long captions that exceed this limit into multiple semantically coherent sub-captions (typically four per image, constructed at the sentence level). In addition, we incorporate the raw caption version of CC3M. These combined sources (a total of L = 5 captions) constitute the set of positive captions used in our training dataset. 
+
+Implementation. Following Wang et al. (2025b), we fine-tune the MLP layers at odd-numbered po-sitions and in the second half of both encoders of CLIP ViT-L/14. The CLIP-FMoE model employs 4 experts, with 2 experts activated during both training and inference. In Stage 1, the training data are clustered into N = 4 primary clusters, each further subdivided into M = 64 sub-clusters, yield-ing a total of 256 sub-clusters. We use a batch size of 1024 and run all experiments on 8 NVIDIA A100 GPUs. Additional details are provided in the appendix. 
+
+Baselines. We choose Vanilla Fine-tuning, Up-cycling MoE (Komatsuzaki et al., 2023), and CLIP-MoE (Zhang et al., 2024c) as our baselines. All are fine-tuned from the pretrained CLIP ViT-L/14 using the same training objectives described in Section 4.2. For a fair comparison, we fine-tune or apply up-cycling only on the same MLP layers used in our proposed model. To match the number of our activated parameters during training and inference, Up-cycling MoE and CLIP-MoE are configured with 5 experts and a top-3 routing. 5.1.2 ZERO -SHOT CLASSIFICATION 
+
+Table 1 presents the zero-shot accuracy of our CLIP-FMoE compared with OpenAI CLIP, vanilla fine-tuning, Sparse Up-cycling, and CLIP-MoE. The evaluation is conducted on 11 benchmarks, encompassing fine-grained classification (Stanford Cars (Krause et al., 2013), FGVC-Aircraft (Maji et al., 2013)), scene and remote sensing (SUN397 (Xiao et al., 2010), EuroSAT (Helber et al., 2019), Country-211 (Radford et al., 2021)), domain-specific tasks (Flowers102 (Nilsback & Zisserman, 7Published as a conference paper at ICLR 2026                                                                                                 
+
+> Model MS COCO Flickr 8K Flickr 30K DOCCI-Long IIW-Long Urban DCI Avg. IR TR IR TR IR TR IR TR IR TR IR TR IR TR OpenAI CLIP 36.5 56.4 61.6 77.4 65.2 85.1 63.3 66.0 90.5 90.2 55.8 68.3 33.9 36.0 63.3 Fine-tuning 46.6 64.3 72.1 84.6 74.8 90.8 77.7 77.6 97.5 96.8 88.9 89.8 54.4 57.6 76.7 LongCLIP 47.0 63.3 72.5 83.4 76.1 89.3 78.8 66.7 97.2 94.5 86.1 82.4 52.7 45.3 73.9 TULIP 45.7 61.2 70.6 81.5 74.6 88.0 79.6 78.0 97.2 96.2 91.2 90.2 54.7 54.3 75.9 CLIP-FMoE 47.7 65.6 72.4 84.9 75.9 91.6 79.2 78.4 97.3 98.0 88.2 90.7 54.7 55.9 77.2
+
+Table 3: Retrieval performance on long-context scenarios. All methods use CLIP ViT-L/14 with 248-token context (except OpenAI CLIP), trained on ShareGPT4V. Bold indicates best performance, underline indicates second best. 2008), Oxford-IIIT Pets (Parkhi et al., 2012)), and general-purpose datasets (Caltech101 (Li et al., 2022), ImageNet-1K (Russakovsky et al., 2015), and ImageNet-v2 (Recht et al., 2019)). Vanilla fine-tuning suffers from significant catastrophic forgetting, with its average accuracy drop-ping by nearly 4% compared to the original CLIP. This is especially evident on fine-grained datasets, such as a 25.83% accuracy on FGVC-Aircraft. In contrast, both Sparse Up-cycling and CLIP-MoE mitigate this issue, achieving average accuracies around 66.5%. However, both methods still under-perform the original CLIP model by an average of approximately 3%. On the other hand, CLIP-FMoE nearly closes the performance gap, reducing the average accuracy drop to less than 1% compared to the original CLIP. Our method consistently achieves the highest accuracy among all adaptation methods across every benchmark. These results demonstrate that the fusion-gate mechanism in CLIP-FMoE is highly effective at preserving pretrained knowledge. 5.1.3 ZERO -SHOT RETRIEVAL 
+
+We further evaluate our method on retrieval tasks using several established benchmarks: the standard image–text datasets MS-COCO (Lin et al., 2014) and Flickr30K (Plummer et al., 2015); the fine-grained retrieval sets DOCCI (Onoe et al., 2024) and IIW (Bell et al., 2014); and the long-caption datasets Urban-1K (Zhang et al., 2024a) and DCI (Urbanek et al., 2024), following the protocol of (Xiao et al., 2025). Table 2 and Table 8 in Appendix A together demonstrate that CLIP-FMoE con-sistently achieves the best performance across diverse settings and attains the highest average scores on both standard and fine-grained retrieval. Therefore, we hypothesize that the fusion gate goes beyond simple combination: for each token, it dynamically balances pretrained representations and domain-specific expert adaptations, utilizing whichever is more effective. Furthermore, this process is enhanced by our ICCL mechanism, which sharpens expert specialization on semantically coherent clusters. The combination of these components allows CLIP-FMoE to strike an effective balance, maintaining the pre-trained knowledge generalization while boosting performance on retrieval tasks. 5.2 LONG CONTEXT UNDERSTANDING 
+
+In this experiment, we evaluate the long context understanding capabilities of our proposed method. To handle longer captions, we follow LongCLIP (Zhang et al., 2024a) and extend the original context length of the base ViT-L/14 text encoder from 77 to 248 tokens by stretching positional embeddings through linear interpolation. For a fair comparison with the existing LongCLIP (Zhang et al., 2024a) and TULIP (Najdenkoska et al., 2025), we use ShareGPT4V (1.2M samples) (Chen et al., 2024) as our training dataset. Our experimental setup employs N = 4 clusters (equivalent to 4 experts) with 2 activated during both training and inference, M = 16 sub-clusters per cluster, and a batch size of 2048. We also fine-tune CLIP with extended context length as an additional baseline. Following LongCLIP’s approach, we compute the objective loss using two versions of each caption: the full long caption and a shortened version consisting of only its first sentence. This results in a total of 
+
+L = 2 captions per sample. We set γ1 = 0 .1 and γ2 = 0 .9. We evaluate on 7 datasets, comprising 3 standard image-text retrieval benchmarks (MS COCO, Flickr 8K, Flickr 30K) and 4 specialized long-caption retrieval datasets (DOCCI-Long, IIW-Long, Urban-1k, DCI). Table 3 compares the retrieval performance on CLIP-FMoE with recent long-context methods. CLIP-FMoE outperforms others, with the highest average performance at 77.2%, outperforming the 8Published as a conference paper at ICLR 2026                                                                                      
+
+> Dataset Ex. 1 Ex. 2 Ex. 3 Ex. 4 MoE Classification
+> Cars 62.95 61.56 58.72 58.08 61.15 Food-101 85.62 87.24 86.97 84.68 87.24
+> Sun397 66.73 66.11 65.63 66.12 67.87
+> Eurosat 43.33 50.36 53.34 55.25 55.47
+> Caltech-101 82.38 80.92 82.81 82.79 82.95
+> Imagenet-a 40.64 38.83 37.99 36.32 40.11 Imagenet-o 41.65 43.35 42.4 41.55 42.55 Imagenet-r 76.54 75.59 74.23 75.92 75.96 Imagenet-s 46.58 46.84 46.04 46.43 46.61 Imagenet-1k 64.45 64.75 65.36 64.85 65.99 Retrieval  COCO IR 39.48 39.92 39.55 41.82 42.18
+> COCO TR 56.68 57.34 58.4 59.42 58.8 Urban IR 80.6 84.4 84.4 86.2 87.2
+> Urban TR 83.70 85.00 87.80 86.00 88.24
+> DCI IR 47.69 49.25 48.81 51.84 51.98
+> DCI TR 47.73 49.16 54.45 53.4 54.6
+
+Table 4: Result of Experts and Unified Model across classification and retrieval datasets. 60.0 62.5 65.0 67.5 70.0 72.5 75.0 77.5 80.0 Long-context Retrieval Standard Retrieval Zero-shot Classification No fusion Fusion in both stages Fusion in stage 2 
+
+Figure 3: Ablation on Fusion Gate configurations and data variants. The x-axis represents the aver-aged Accuracy/R@1. strong baseline TULIP by 1.3%. This consistent improvement across diverse datasets demonstrates the robustness of CLIP-FMoE, showing its effectiveness even in long-context settings. 5.3 EXPERT SPECIALIZATION 
+
+We present an analysis of expert-level performance within CLIP-FMoE alongside the unified model results. The evaluated model was trained on ShareGPT4V with an extended 248-token context length, built upon CLIP ViT-B/16. Individual expert evaluation was conducted by disabling the MoE routing mechanism and forcing all input tokens through a single expert. The evaluation protocol includes 10 zero-shot classification and 3 zero-shot retrieval datasets. Table 4 demonstrates that CLIP-FMoE achieves meaningful expert specialization across domains. Expert 1 excels in automotive and adversarial scenarios (Cars, ImageNet-A/R), Expert 2 special-izes in food recognition and out-of-distribution data (Food-101, ImageNet OOD variants), Expert 3 handles general classification (Caltech-101, ImageNet-1K), and Expert 4 dominates retrieval tasks (COCO IR/TR, Urban IR). The unified MoE model consistently matches or exceeds individual ex-pert performance through dynamic expert combination. Crucially, experts learn complementary rather than redundant representations, with performance compensation between experts. This pat-tern confirms that ICCL effectively enhances model capability through expert diversification. 5.4 FUSION GATE ABLATION STUDY 
+
+To examine the role of Fusion Gate in CLIP-FMoE, we evaluate three variants: (1) no Fusion Gate, (2) Fusion Gate in both stages (standard design), and (3) Fusion Gate only in Stage 2. We re-port average performance across zero-shot classification (top-1 accuracy, 11 datasets from Table 1), standard retrieval (top-1 recall, 3 datasets from Table 2), and long-context retrieval (top-1 recall, 4 datasets from Table 8 in Appendix A). The results are shown in Figure 3. Design (1) performs well on retrieval tasks but shows the weakest zero-shot classification, validat-ing the necessity of Fusion Gate in preserving pretrained knowledge. Design (3) achieves superior classification but fails on diverse retrieval tasks, suggesting that Stage 2-only Fusion Gates prevent complementary expert learning and allow pre-trained representations to dominate. Our standard design (2) provides optimal balance across all tasks, effectively integrating with ICCL while main-taining expert specialization benefits. 5.5 EFFICIENCY AND SCALABILITY ANALYSIS 
+
+To evaluate the computational efficiency of our proposed CLIP-FMoE against the alternatives in Table 1, we report model size, per-sample FLOPs, trainable parameters per stage, clustering time (for CLIP-MoE and CLIP-FMoE), and total training time. All experiments were conducted under identical hardware, batch size, and precision settings. The results are summarized in Table 5. 9Published as a conference paper at ICLR 2026 Model # Parameters (M) Cluster (min) Total Training (min) Inference (GFLOPs) CLIP (Base) 427.62 / 64.53 - 24.59 84.38 Up-Cycling 685.78 / 322.69 - 40.41 112.44 CLIP-MoE 685.78 / 64.53 / 0.04 60.32 193.51 112.44 CLIP-FMoE 693.83 / 72.59 / 8.09 14.54 53.24 128.22 Table 5: Efficiency comparison of CLIP (Fine-tuning), Up-Cycling, CLIP-MoE, and our CLIP-FMoE. Parameters are reported as either (base / trainable) or (base / trainable in Stage 1 / trainable in Stage 2), in millions (M). FLOPs are measured per sample (forward pass only) in GFLOPs. Training times are wall-clock measurements under identical hardware and training settings (total training time including clustering time). CLIP-FMoE attains a favourable efficiency–performance trade-off: it reduces total training time by 72.5% compared with CLIP-MoE while increasing inference FLOPs by only 14%. Relative to Up-Cycling, CLIP-FMoE requires roughly 80% fewer peak trainable parameters. The resulting reduction in memory pressure and optimizer-state size improves optimization stability, making the modest inference overhead an acceptable compromise in scenarios where training time and GPU memory are the primary constraints. 
+
+6 CONCLUSION 
+
+This paper presents CLIP-FMoE, a novel CLIP scaling method that integrates Mixture-of-Experts architecture into base CLIP models. Our approach distinguishes itself from existing methods by preserving zero-shot capabilities through a Fusion Gate mechanism while ensuring expert special-ization via an Isolated Constrained Contrastive Learning training pipeline. Experimental results demonstrate the effectiveness of CLIP-FMoE across diverse settings, including maintaining zero-shot classification performance and improving fine-grained and long-context understanding capa-bilities. However, we have limited understanding of how the semantic data clustering impacts final model performance. Future work could extend CLIP-FMoE to other multimodal alignment scenar-ios such as video-text, audio-text, or multilingual vision-language tasks. 
+
+REPRODUCIBILITY STATEMENT 
+
+All the models and datasets used in experimental results are publicly available. We have described the detailed experimental settings includes the dataset, model settings, and baselines at the beginning of each section. Moreover, we provide detailed hyperparameter settings in Table 9 and 10 in the Appendix. The full code will be released upon acceptance. 
+
+REFERENCES 
+
+Sean Bell, Kavita Bala, and Noah Snavely. Intrinsic images in the wild. ACM Transactions on Graphics (TOG) , 33(4):1–12, 2014. Lin Chen, Jinsong Li, Xiaoyi Dong, Pan Zhang, Conghui He, Jiaqi Wang, Feng Zhao, and Dahua Lin. Sharegpt4v: Improving large multi-modal models with better captions. In ECCV (17) , pp. 370–387, 2024. URL https://doi.org/10.1007/978-3-031-72643-9_22 .Damai Dai, Chengqi Deng, Chenggang Zhao, R. X. Xu, Huazuo Gao, Deli Chen, Jiashi Li, Wangding Zeng, Xingkai Yu, Y. Wu, Zhenda Xie, Y. K. Li, Panpan Huang, Fuli Luo, Chong Ruan, Zhifang Sui, and Wenfeng Liang. Deepseekmoe: Towards ultimate expert specialization in mixture-of-experts language models. In Lun-Wei Ku, Andre Martins, and Vivek Srikumar (eds.), Proceedings of the 62nd Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers), ACL 2024, Bangkok, Thailand, August 11-16, 2024 , pp. 1280–1297. Association for Computational Linguistics, 2024. doi: 10.18653/V1/2024.ACL-LONG.70. URL 
+
+https://doi.org/10.18653/v1/2024.acl-long.70 .10 Published as a conference paper at ICLR 2026 Sebastian Dziadzio, Vishaal Udandarao, Karsten Roth, Ameya Prabhu, Zeynep Akata, Samuel Al-banie, and Matthias Bethge. How to merge multimodal models over time? In ICLR 2025 Work-shop on Modularity for Collaborative, Decentralized, and Continual Deep Learning , 2025. URL 
+
+https://openreview.net/forum?id=LBBKIA0NpN .Yuxin Fang, Wen Wang, Binhui Xie, Quan Sun, Ledell Wu, Xinggang Wang, Tiejun Huang, Xin-long Wang, and Yue Cao. Eva: Exploring the limits of masked visual representation learning at scale. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pp. 19358–19369, June 2023. William Fedus, Barret Zoph, and Noam Shazeer. Switch transformers: scaling to trillion parameter models with simple and efficient sparsity. J. Mach. Learn. Res. , 23(1), January 2022a. ISSN 1532-4435. William Fedus, Barret Zoph, and Noam Shazeer. Switch transformers: scaling to trillion parameter models with simple and efficient sparsity. J. Mach. Learn. Res. , 23(1), January 2022b. ISSN 1532-4435. Ethan He, Abhinav Khattar, Ryan Prenger, Vijay Korthikanti, Zijie Yan, Tong Liu, Shiqing Fan, Ashwath Aithal, Mohammad Shoeybi, and Bryan Catanzaro. Upcycling large language models into mixture of experts. CoRR , abs/2410.07524, 2024. doi: 10.48550/ARXIV.2410.07524. URL 
+
+https://doi.org/10.48550/arXiv.2410.07524 .Patrick Helber, Benjamin Bischke, Andreas Dengel, and Damian Borth. Eurosat: A novel dataset and deep learning benchmark for land use and land cover classification. IEEE Journal of Selected Topics in Applied Earth Observations and Remote Sensing , 12(7):2217–2226, 2019. Gabriel Ilharco, Marco Tulio Ribeiro, Mitchell Wortsman, Ludwig Schmidt, Hannaneh Hajishirzi, and Ali Farhadi. Editing models with task arithmetic. In The Eleventh International Confer-ence on Learning Representations , 2023. URL https://openreview.net/forum?id= 6t0Kwf8-jrj .Robert A. Jacobs, Michael I. Jordan, Steven J. Nowlan, and Geoffrey E. Hinton. Adaptive mixtures of local experts. Neural Computation , 3(1):79–87, 1991. doi: 10.1162/neco.1991.3.1.79. Wangyi Jiang, Yaojie Lu, Hongyu Lin, Xianpei Han, and Le Sun. Improved sparse upcycling for instruction tuning. In Owen Rambow, Leo Wanner, Marianna Apidianaki, Hend Al-Khalifa, Bar-bara Di Eugenio, and Steven Schockaert (eds.), Proceedings of the 31st International Conference on Computational Linguistics, COLING 2025, Abu Dhabi, UAE, January 19-24, 2025 , pp. 9485– 9498. Association for Computational Linguistics, 2025. URL https://aclanthology. org/2025.coling-main.636/ .Dong Jing, Xiaolong He, Yutian Luo, Nanyi Fei, Guoxing Yang, Wei Wei, Huiwen Zhao, and Zhiwu Lu. Fineclip: Self-distilled region-based clip for better fine-grained understanding. In A. Glober-son, L. Mackey, D. Belgrave, A. Fan, U. Paquet, J. Tomczak, and C. Zhang (eds.), Advances in Neural Information Processing Systems , volume 37, pp. 27896–27918. Curran Associates, Inc., 2024. URL https://proceedings.neurips.cc/paper_files/paper/2024/ file/3122aaa22b2fe83f9cead1a696f65ceb-Paper-Conference.pdf .Aran Komatsuzaki, Joan Puigcerver, James Lee-Thorp, Carlos Riquelme Ruiz, Basil Mustafa, Joshua Ainslie, Yi Tay, Mostafa Dehghani, and Neil Houlsby. Sparse upcycling: Training mixture-of-experts from dense checkpoints, 2023. URL https://arxiv.org/abs/2212. 05055 .Jonathan Krause, Michael Stark, Jia Deng, and Li Fei-Fei. 3d object representations for fine-grained categorization. In 2013 IEEE International Conference on Computer Vision Workshops , pp. 554– 561, 2013. Bo Li, Kaichen Zhang, Hao Zhang, Dong Guo, Renrui Zhang, Feng Li, Yuan-han Zhang, Ziwei Liu, and Chunyuan Li. Llava-next: What else influences vi-sual instruction tuning beyond data? https://llava-vl.github.io/blog/ 2024-05-25-llava-next-ablations/?utm_source=chatgpt.com , 2024. [Ac-cessed 02-08-2025]. 11 Published as a conference paper at ICLR 2026 Fei-Fei Li, Marco Andreeto, Marc’Aurelio Ranzato, and Pietro Perona. Caltech 101, Apr 2022. Tsung-Yi Lin, Michael Maire, Serge Belongie, James Hays, Pietro Perona, Deva Ramanan, Piotr Doll´ ar, and C Lawrence Zitnick. Microsoft coco: Common objects in context. In European conference on computer vision , pp. 740–755. Springer, 2014. Zhenyi Lu, Chenghao Fan, Wei Wei, Xiaoye Qu, Dangyang Chen, and Yu Cheng. Twin-merging: Dynamic integration of modular expertise in model merging. In Amir Globersons, Lester Mackey, Danielle Belgrave, Angela Fan, Ulrich Paquet, Jakub M. Tomczak, and Cheng Zhang (eds.), 
+
+Advances in Neural Information Processing Systems 38: Annual Conference on Neural In-formation Processing Systems 2024, NeurIPS 2024, Vancouver, BC, Canada, December 10 -15, 2024 , 2024. URL http://papers.nips.cc/paper_files/paper/2024/hash/ 8fcd17eb91bae20d9826786d7d6be799-Abstract-Conference.html .Mao-Lin Luo, Zi-Hao Zhou, Tong Wei, and Min-Ling Zhang. Lada: Scalable label-specific clip adapter for continual learning. arXiv preprint arXiv:2505.23271 , 2025. Jiawei Ma, Po-Yao Huang, Saining Xie, Shang-Wen Li, Luke Zettlemoyer, Shih-Fu Chang, Wen-Tau Yih, and Hu Xu. Mode: Clip data experts via clustering. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pp. 26354–26363, June 2024. Subhransu Maji, Esa Rahtu, Juho Kannala, Matthew Blaschko, and Andrea Vedaldi. Fine-grained visual classification of aircraft, 2013. Siyuan Mu and Sen Lin. A comprehensive survey of mixture-of-experts: Algorithms, theory, and applications. CoRR , abs/2503.07137, 2025. doi: 10.48550/ARXIV.2503.07137. URL https: //doi.org/10.48550/arXiv.2503.07137 .Basil Mustafa, Carlos Riquelme, Joan Puigcerver, Rodolphe Jenatton, and Neil Houlsby. Mul-timodal contrastive learning with limoe: the language-image mixture of experts. In Sanmi Koyejo, S. Mohamed, A. Agarwal, Danielle Belgrave, K. Cho, and A. Oh (eds.), Advances in Neural Information Processing Systems 35: Annual Conference on Neural Information Pro-cessing Systems 2022, NeurIPS 2022, New Orleans, LA, USA, November 28 - December 9, 2022 , 2022. URL http://papers.nips.cc/paper_files/paper/2022/hash/ 3e67e84abf900bb2c7cbd5759bfce62d-Abstract-Conference.html .Ivona Najdenkoska, Mohammad Mahdi Derakhshani, Yuki M Asano, Nanne Van Noord, Marcel Worring, and Cees G. M. Snoek. TULIP: Token-length upgraded CLIP. In The Thirteenth In-ternational Conference on Learning Representations , 2025. URL https://openreview. net/forum?id=r9oqHOdoHf .Taishi Nakamura, Takuya Akiba, Kazuki Fujii, Yusuke Oda, Rio Yokota, and Jun Suzuki. Drop-upcycling: Training sparse mixture of experts with partial re-initialization. In The Thirteenth International Conference on Learning Representations, ICLR 2025, Singapore, April 24-28, 2025 .OpenReview.net, 2025. URL https://openreview.net/forum?id=gx1wHnf5Vp .Maria-Elena Nilsback and Andrew Zisserman. Automated flower classification over a large number of classes. In 2008 Sixth Indian Conference on Computer Vision, Graphics & Image Processing ,pp. 722–729, 2008. Yasumasa Onoe, Sunayana Rane, Zachary Berger, Yonatan Bitton, Jaemin Cho, Roopal Garg, Alexander Ku, Zarana Parekh, Jordi Pont-Tuset, Garrett Tanzer, et al. Docci: Descriptions of connected and contrasting images. In European Conference on Computer Vision , pp. 291–309. Springer, 2024. Guillermo Ortiz-Jimenez, Alessandro Favero, and Pascal Frossard. Task arithmetic in the tan-gent space: Improved editing of pre-trained models. In Thirty-seventh Conference on Neural Information Processing Systems , 2023. URL https://openreview.net/forum?id= 0A9f2jZDGW .Omkar M Parkhi, Andrea Vedaldi, Andrew Zisserman, and C. V. Jawahar. Cats and dogs. In 2012 IEEE Conference on Computer Vision and Pattern Recognition , pp. 3498–3505, 2012. 12 Published as a conference paper at ICLR 2026 Bryan A Plummer, Liwei Wang, Chris M Cervantes, Juan C Caicedo, Julia Hockenmaier, and Svet-lana Lazebnik. Flickr30k entities: Collecting region-to-phrase correspondences for richer image-to-sentence models. In Proceedings of the IEEE international conference on computer vision , pp. 2641–2649, 2015. Dustin Podell, Zion English, Kyle Lacey, Andreas Blattmann, Tim Dockhorn, Jonas M¨ uller, Joe Penna, and Robin Rombach. SDXL: improving latent diffusion models for high-resolution image synthesis. In The Twelfth International Conference on Learning Representations, ICLR 2024, Vi-enna, Austria, May 7-11, 2024 . OpenReview.net, 2024. URL https://openreview.net/ forum?id=di52zR8xgf .Jingyang Qiao, zhizhong zhang, Xin Tan, Chengwei Chen, Yanyun Qu, Yong Peng, and Yuan Xie. Prompt gradient projection for continual learning. In The Twelfth International Confer-ence on Learning Representations , 2024. URL https://openreview.net/forum?id= EH2O3h7sBI .Alec Radford, Jong Wook Kim, Chris Hallacy, Aditya Ramesh, Gabriel Goh, Sandhini Agar-wal, Girish Sastry, Amanda Askell, Pamela Mishkin, Jack Clark, Gretchen Krueger, and Ilya Sutskever. Learning transferable visual models from natural language supervision. In Marina Meila and Tong Zhang (eds.), Proceedings of the 38th International Conference on Machine Learning , volume 139 of Proceedings of Machine Learning Research , pp. 8748–8763. PMLR, 18–24 Jul 2021. URL https://proceedings.mlr.press/v139/radford21a. html .Samyam Rajbhandari, Conglong Li, Zhewei Yao, Minjia Zhang, Reza Yazdani Aminabadi, Am-mar Ahmad Awan, Jeff Rasley, and Yuxiong He. Deepspeed-moe: Advancing mixture-of-experts inference and training to power next-generation AI scale. In Kamalika Chaudhuri, Stefanie Jegelka, Le Song, Csaba Szepesv´ ari, Gang Niu, and Sivan Sabato (eds.), International Con-ference on Machine Learning, ICML 2022, 17-23 July 2022, Baltimore, Maryland, USA , vol-ume 162 of Proceedings of Machine Learning Research , pp. 18332–18346. PMLR, 2022. URL 
+
+https://proceedings.mlr.press/v162/rajbhandari22a.html .Benjamin Recht, Rebecca Roelofs, Ludwig Schmidt, and Vaishaal Shankar. Do imagenet classifiers generalize to imagenet? In International conference on machine learning , pp. 5389–5400. PMLR, 2019. Olga Russakovsky, Jia Deng, Hao Su, Jonathan Krause, Sanjeev Satheesh, Sean Ma, Zhiheng Huang, Andrej Karpathy, Aditya Khosla, Michael Bernstein, Alexander C. Berg, and Li Fei-Fei. Imagenet large scale visual recognition challenge. Int. J. Comput. Vision , 115(3):211–252, December 2015. ISSN 0920-5691. Piyush Sharma, Nan Ding, Sebastian Goodman, and Radu Soricut. Conceptual captions: A cleaned, hypernymed, image alt-text dataset for automatic image captioning. In Iryna Gurevych and Yusuke Miyao (eds.), Proceedings of the 56th Annual Meeting of the Association for Compu-tational Linguistics, ACL 2018, Melbourne, Australia, July 15-20, 2018, Volume 1: Long Papers ,pp. 2556–2565. Association for Computational Linguistics, 2018. doi: 10.18653/V1/P18-1238. URL https://aclanthology.org/P18-1238/ .Noam Shazeer, Azalia Mirhoseini, Krzysztof Maziarz, Andy Davis, Quoc V. Le, Geoffrey E. Hinton, and Jeff Dean. Outrageously large neural networks: The sparsely-gated mixture-of-experts layer. In 5th International Conference on Learning Representations, ICLR 2017, Toulon, France, April 24-26, 2017, Conference Track Proceedings . OpenReview.net, 2017. URL 
+
+https://openreview.net/forum?id=B1ckMDqlg .Sheng Shen, Le Hou, Yan-Quan Zhou, Nan Du, S. Longpre, Jason Wei, Hyung Won Chung, Barret Zoph, William Fedus, Xinyun Chen, Tu Vu, Yuexin Wu, Wuyang Chen, Albert Web-son, Yunxuan Li, Vincent Zhao, Hongkun Yu, Kurt Keutzer, Trevor Darrell, and Denny Zhou. Mixture-of-experts meets instruction tuning: A winning combination for large language mod-els. In International Conference on Learning Representations , 2023. URL https://api. semanticscholar.org/CorpusID:259342096 .13 Published as a conference paper at ICLR 2026 Quan Sun, Jinsheng Wang, Qiying Yu, Yufeng Cui, Fan Zhang, Xiaosong Zhang, and Xinlong Wang. Eva-clip-18b: Scaling clip to 18 billion parameters, 2024. URL https://arxiv.org/abs/ 2402.04252 .Shengbang Tong, Zhuang Liu, Yuexiang Zhai, Yi Ma, Yann LeCun, and Saining Xie. Eyes wide shut? exploring the visual shortcomings of multimodal llms. In IEEE/CVF Confer-ence on Computer Vision and Pattern Recognition, CVPR 2024, Seattle, WA, USA, June 16-22, 2024 , pp. 9568–9578. IEEE, 2024. doi: 10.1109/CVPR52733.2024.00914. URL https: //doi.org/10.1109/CVPR52733.2024.00914 .Jack Urbanek, Florian Bordes, Pietro Astolfi, Mary Williamson, Vasu Sharma, and Adriana Romero-Soriano. A picture is worth more than 77 text tokens: Evaluating clip-style models on dense cap-tions. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition ,pp. 26700–26709, 2024. A¨ aron van den Oord, Yazhe Li, and Oriol Vinyals. Representation learning with contrastive predic-tive coding. CoRR , abs/1807.03748, 2018. URL http://arxiv.org/abs/1807.03748 .Ke Wang, Nikolaos Dimitriadis, Alessandro Favero, Guillermo Ortiz-Jimenez, Franc ¸ois Fleuret, and Pascal Frossard. Lines: Post-training layer scaling prevents forgetting and enhances model merging. In The Thirteenth International Conference on Learning Representations , 2025a. URL 
+
+https://openreview.net/forum?id=J5sUOvlLbQ .Xinze Wang, Chen Chen, Yinfei Yang, Hong-You Chen, Bowen Zhang, Aditya Pal, Xiangxin Zhu, and Xianzhi Du. Clip-up: A simple and efficient mixture-of-experts clip training recipe with sparse upcycling. arXiv preprint arXiv:2502.00965 , 2025b. Zifeng Wang, Zizhao Zhang, Chen-Yu Lee, Han Zhang, Ruoxi Sun, Xiaoqi Ren, Guolong Su, Vin-cent Perot, Jennifer Dy, and Tomas Pfister. Learning to prompt for continual learning. In Pro-ceedings of the IEEE/CVF conference on computer vision and pattern recognition , pp. 139–149, 2022. Zhiyu Wu, Xiaokang Chen, Zizheng Pan, Xingchao Liu, Wen Liu, Damai Dai, Huazuo Gao, Yiyang Ma, Chengyue Wu, Bingxuan Wang, Zhenda Xie, Yu Wu, Kai Hu, Jiawei Wang, Yaofeng Sun, Yukun Li, Yishi Piao, Kang Guan, Aixin Liu, Xin Xie, Yuxiang You, Kai Dong, Xingkai Yu, Haowei Zhang, Liang Zhao, Yisong Wang, and Chong Ruan. Deepseek-vl2: Mixture-of-experts vision-language models for advanced multimodal understanding. CoRR , abs/2412.10302, 2024. doi: 10.48550/ARXIV.2412.10302. URL https://doi.org/10.48550/arXiv.2412. 10302 .Jianxiong Xiao, James Hays, Krista A. Ehinger, Aude Oliva, and Antonio Torralba. Sun database: Large-scale scene recognition from abbey to zoo. In 2010 IEEE Computer Society Conference on Computer Vision and Pattern Recognition , pp. 3485–3492, 2010. Rui Xiao, Sanghwan Kim, Mariana-Iuliana Georgescu, Zeynep Akata, and Stephan Alaniz. Flair: Vlm with fine-grained language-informed image representations. In Proceedings of the Computer Vision and Pattern Recognition Conference (CVPR) , pp. 24884–24894, June 2025. Chunyu Xie, Bin Wang, Fanjing Kong, Jincheng Li, Dawei Liang, Gengshen Zhang, Dawei Leng, and Yuhui Yin. FG-CLIP: Fine-grained visual and textual alignment. In Forty-second Interna-tional Conference on Machine Learning , 2025. Jiazuo Yu, Yunzhi Zhuge, Lu Zhang, Ping Hu, Dong Wang, Huchuan Lu, and You He. Boosting continual learning of vision-language models via mixture-of-experts adapters. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition , pp. 23219–23230, 2024. Beichen Zhang, Pan Zhang, Xiaoyi Dong, Yuhang Zang, and Jiaqi Wang. Long-clip: Unlocking the long-text capability of clip. In European Conference on Computer Vision , pp. 310–325. Springer, 2024a. Jihai Zhang, Xiang Lan, Xiaoye Qu, Yu Cheng, Mengling Feng, and Bryan Hooi. Learning the unlearned: Mitigating feature suppression in contrastive learning. In European Conference on Computer Vision , pp. 35–52. Springer, 2024b. 14 Published as a conference paper at ICLR 2026 Jihai Zhang, Xiaoye Qu, Tong Zhu, and Yu Cheng. Clip-moe: Towards building mixture of experts for clip with diversified multiplet upcycling, 2024c. Kecheng Zheng, Yifei Zhang, Wei Wu, Fan Lu, Shuailei Ma, Xin Jin, Wei Chen, and Yujun Shen. Dreamlip: Language-image pre-training with long captions. In ECCV , 2024. Zangwei Zheng, Mingyuan Ma, Kai Wang, Ziheng Qin, Xiangyu Yue, and Yang You. Preventing zero-shot transfer degradation in continual learning of vision-language models. In Proceedings of the IEEE/CVF international conference on computer vision , pp. 19125–19136, 2023. Tong Zhu, Daize Dong, Xiaoye Qu, Jiacheng Ruan, Wenliang Chen, and Yu Cheng. Dynamic data mixing maximizes instruction tuning for mixture-of-experts. In Luis Chiruzzo, Alan Ritter, and Lu Wang (eds.), Proceedings of the 2025 Conference of the Nations of the Americas Chapter of the Association for Computational Linguistics: Human Language Technologies (Volume 1: Long Papers) , pp. 1663–1677, Albuquerque, New Mexico, April 2025. Association for Computational Linguistics. ISBN 979-8-89176-189-6. doi: 10.18653/v1/2025.naacl-long.80. URL https: //aclanthology.org/2025.naacl-long.80/ .Max Zimmer, Christoph Spiegel, and Sebastian Pokutta. Sparse model soups: A recipe for improved pruning via model averaging. In The Twelfth International Conference on Learning Representa-tions , 2024. URL https://openreview.net/forum?id=xx0ITyHp3u .15 Published as a conference paper at ICLR 2026 
+
+A MAIN EXPERIMENTAL RESULTS OpenAI CLIP  Long-CLIP  
+
+> TULIP CLIP-FMoE
+
+There is a green shore and a lake in the front and then a huge castle or mansion in the background.  In the front and on the left is a big tree , and most of what you see is  the bark of tree . The building is reflecting in the water. It is mostly cream and brick colored. Around the mansion are green lawns. There are trees in the background on the left and right. In the background is a wide gray sky. 
+
+There are  two building  in the front. The one on the left is shorter and has few windows. There are trees in front of it. The ground is paved, and there are cones on it. There is a bigger building on the right. It has several doors and windows. It also has rails in front of it. It is at least three stories. In the background is a huge  Ferris wheel  that is mostly white and red. There is a  tree in the very right . The sky is a bright blue, and it is daytime.   
+
+> OpenAI CLIP Long-CLIP
+> TULIP CLIP-FMoE
+
+Text-to-Image Generation 
+
+Figure 4: Generated image samples from Stable-Diffusion-XL, conditioned on the output of the text encoder. Highlighted texts indicate the aspects that our method successfully captures compared to the baselines.                                                                                                             
+
+> Model Cars Coun FGVC Food Sun Cal C10 C100 Euro Flow Pets IN-a IN-o IN-r IN-1K IN-Ske IN-v2 Avg.
+> CLIP OpenAI 77.93 31.88 31.77 93.07 67.56 83.27 95.59 75.85 62.59 79.20 93.21 70.75 32.25 87.82 75.54 59.58 69.84 69.86 Fine-tuning 69.12 25.43 25.83 91.34 71.17 79.67 96.63 77.93 65.20 69.56 90.24 61.92 35.30 85.62 72.89 56.37 66.39 67.09 Up-cycling 68.98 25.36 27.66 90.78 70.82 81.22 95.72 77.92 69.98 68.52 91.11 61.43 35.55 85.73 72.92 56.62 66.27 67.45 CLIP-MoE 71.20 25.31 27.81 91.27 71.01 79.19 95.82 77.70 65.13 69.90 90.35 62.33 34.75 86.23 73.19 56.89 66.86 67.35 CLIP-FMoE 74.62 28.02 29.58 92.32 71.86 81.79 95.74 78.75 68.31 73.54 91.58 66.13 35.80 87.46 74.87 58.71 68.66 69.28
+
+Table 6: Top-1 accuracy across 17 benchmark datasets (extended version of Table 1). Models trained on LLaVA-Recap CC3M with ViT-L/14 backbone (77-token context). Bold denotes the best method out of reported fine-tuning methods A.1 DATASET 
+
+For the main results, we use the LLaVA-Recap CC3M dataset (Li et al., 2024), which contains approximately 2.8M samples with long captions. For each image, the set of positive captions consists of one raw caption from the original CC3M dataset and four detailed captions. The detailed captions are generated as follows: we first split each long caption from the LLaVA-Recap CC3M dataset into sentences and compute the token count for each sentence. We then ran-domly combine sentences to construct detailed captions of approximately 77 tokens each. Although we initially generate five detailed captions, we retain only four to avoid potential sentence duplica-tion in the final set. The complete process will be documented in the code repository to be released later. The weights of the loss term γ are set to 0.1 for the raw caption and 0.225 for each of the four detailed captions, encouraging greater diversity. 16 Published as a conference paper at ICLR 2026                                                                                                             
+
+> Model Cars Coun FGVC Food Sun Cal C10 C100 Euro Flow Pets IN-a IN-o IN-r IN-1K IN-Ske IN-v2 Avg.
+> OpenAI CLIP 77.93 31.88 31.77 93.07 67.56 83.27 95.59 75.85 62.59 79.20 93.21 70.75 32.25 87.82 75.54 59.58 69.84 69.86 Fine-tune 74.36 28.68 28.18 91.00 70.27 85.00 94.74 76.18 61.28 72.82 91.17 59.41 35.60 85.56 71.69 57.74 65.53 67.60 LongCLIP 72.37 28.14 30.78 91.47 72.54 82.58 96.10 79.82 69.09 72.39 91.03 64.13 37.00 86.44 72.82 57.95 66.88 68.91 TULIP 63.25 21.75 19.95 83.46 67.24 83.06 92.96 71.91 55.43 61.64 87.03 55.28 33.90 81.42 63.48 52.51 57.56 61.87 CLIP-FMoE 75.58 30.17 29.07 92.32 71.54 84.63 95.26 78.02 67.11 76.06 93.08 65.24 35.90 87.27 73.90 58.84 67.72 69.51
+
+Table 7: Top-1 accuracy across 17 common benchmark datasets. Results are obtained using models trained on ShareGPT4V dataset with ViT-L/14 architecture and a standard 248-token context length. 
+
+Model DOCCI IIW Urban DCI Avg. IR TR IR TR IR TR IR TR OpenAI CLIP 17.1 48.5 35.0 84.3 55.8 68.3 33.9 36.0 47.4 Vanilla Fine-tuning 23.9 53.6 46.8 88.5 87.3 85.9 51.1 49.2 60.8 CLIP Up-cycling 23.9 52.9 46.6 89.0 87.6 85.4 53.1 51.3 61.2 CLIP-MoE 24.1 56.1 47.2 89.8 86.1 86.0 53.5 52.0 61.8 CLIP-FMoE 23.7 58.2 45.4 92.5 85.5 85.7 53.9 53.0 62.2 
+
+Table 8: R@1 retrieval results on fine-grained (DOCCI, IIW) and long-caption (Urban-1k and DCI) datasets. A.2 EXPERIMENTAL SETUP 
+
+The main experiment uses the OpenAI CLIP ViT-L/14 (Radford et al., 2021) model; we use standard context length 77 tokens. We apply CLIP-FMoE (Zhang et al., 2024c) only to odd layers in the last half of both encoders to reduce computational requirements and demonstrate the lightweight nature of our method. Detailed hyperparameters are provided in Table 9. A.3 RESULTS 
+
+We present extended zero-shot classification results across 17 datasets (compared to the con-densed results in the main paper). These results demonstrate CLIP-FMoE’s consistent knowledge-preserving ability across a wide range of benchmark datasets, outperforming existing methods by significant margins. 
+
+B LONG CONTEXT UNDERSTANDING 
+
+Hyperparameter Value 
+
+Global batch size 1024 Epochs (per-expert) 1Epochs (full MoE) 1Positive captions ( L) 5Warm-up steps 3% total steps Learning rate 5 × 10 −5
+
+Optimizer AdamW 
+
+β1 0.9 
+
+β2 0.999 
+
+ϵ 1 × 10 −8
+
+Weight decay 0.5 Precision AMP mixed Data loader workers 16 Experts per cluster ( N ) 4Sub-clusters per cluster ( M ) 16 Table 9: Hyperparameters for CC3M. 
+
+Hyperparameter Value 
+
+Global batch size 2048 Epochs (per-expert) 1Epochs (full MoE) 1Positive captions ( L) 2Warm-up steps 3% total steps Learning rate 5 × 10 −5
+
+Optimizer AdamW 
+
+β1 0.9 
+
+β2 0.999 
+
+ϵ 1 × 10 −8
+
+Weight decay 0.5 Precision AMP mixed Data loader workers 16 Experts per cluster ( N ) 4Sub-clusters per cluster ( M ) 16 Table 10: Hyperparameters for Long Context. 17 Published as a conference paper at ICLR 2026 B.1 DATASET 
+
+We use the ShareGPT4V dataset (Chen et al., 2024) for this experiment. Following LongCLIP’s experimental setting, the positive caption set for each image consists of the original long caption and its first sentence. We set the loss weights to 0.1 and 0.9 respectively for these two caption types. B.2 EXPERIMENTAL SETUP 
+
+The long context understanding experiment uses the OpenAI CLIP ViT-L/14 model. Following LongCLIP, we extend the context length from 77 to 248 tokens. We apply CLIP-FMoE only to odd layers in the last half of both encoders to reduce computational requirements and demonstrate the lightweight nature of our method. Detailed hyperparameters are provided in Table 10. B.3 RESULTS 
+
+Table 7 presents the zero-shot classification results for each method in the long context understand-ing experiment. These results indicate that other long-context understanding methods also experi-ence decreased generalization performance when trained on new data, such as long-caption datasets, despite achieving improvements on benchmarks involving longer input captions. In contrast, CLIP-FMoE performs well in all benchmarks compared to TULIP (Najdenkoska et al., 2025) and Long-CLIP (Zhang et al., 2024a), which rely on more complex training techniques such as coarse-grained feature and short caption alignment learning or text encoder distillation, while our approach employs a straightforward training objective. This suggests that our method has potential for integration with other techniques to enhance CLIP’s capabilities. B.4 STABLE DIFFUSION QUANTITATIVE RESULTS 
+
+Following the approach of LongCLIP (Zhang et al., 2024a), we integrated our trained CLIP Text Encoder into Stable Diffusion XL (Podell et al., 2024) as its text encoding component. The results are presented in Figure 4. The figure demonstrates that CLIP-FMoE exhibits superior performance compared to previous long-context approaches in capturing fine-grained textual details during image generation. 
+
+C DETAIL MECHANISM OF CONSTRAINED SAMPLER 
+
+In Stage 1, for each cluster Ci containing M sub-clusters {S(i) 
+
+> j
+
+}Mj=1 , we fine-tune only the MLP (FFN) modules at a selected set of layer indices: A in the image encoder and B in the text encoder. At each training iteration the Constrained Sampler is responsible for producing a mini-batch size B
+
+that contains only samples from a single sub-cluster Sj ⊆ Ci, as described in Zhang et al. (2024c). The sampling procedure is implemented as follows: 1. Shuffle each sub-cluster. We permute the indices of every sub-cluster Sj using a fixed seed for reproducibility. 2. Trim to full batches. For each sub-cluster Sj with nj = |Sj | samples, keep only the first nj /B  · B indices from the permuted order. This ensures each retained sub-cluster yields an integer number of full-size mini-batches and avoids partial batches. 3. Batch Sampling. Cycle through the trimmed sub-clusters in round-robin order. For each selected sub-cluster, pop samples and append them to the current mini-batch until the batch reaches size B. When a full batch is assembled, yield it and proceed to the next sub-cluster. Continue until no sub-cluster can produce another full batch. 
+
+D ABLATION STUDY OF CLUSTERING TYPES 
+
+To better understand how clustering types affect final performance, we examine several clustering variants beyond our standard image-based clustering: (1) random clustering with only level 1, (2) 18 Published as a conference paper at ICLR 2026                                                                                      
+
+> MS COCO Flickr 8K Flickr 30K Cluster Type Image Retrieval Text Retrieval Image Retrieval Text Retrieval Image Retrieval Text Retrieval Avg.
+> R@1 R@5 R@1 R@5 R@1 R@5 R@1 R@5 R@1 R@5 R@1 R@5 Random 40.8 66.0 58.8 81.8 64.9 88.4 80.1 95.0 69.8 89.3 86.6 97.9 76.6 Text 41.8 66.9 59.8 82.4 65.6 88.6 80.5 95.3 70.8 90.3 87.5 98.2 77.3 Image + Text 41.1 66.5 59.6 82.3 65.4 88.3 80.6 95.3 70.7 89.9 89.2 98.6 77.3 Image (level 1) 41.3 66.6 59.8 82.8 65.9 88.4 80.7 95.3 70.6 90.3 87.5 98.5 77.3 Standard 42.2 67.3 60.3 82.5 66.0 89.0 80.9 95.4 70.7 90.5 88.6 98.5 77.7
+
+Table 11: Standard text-image retrieval results for clustering method ablation study of CLIP-FMoE. All experiments were conducted with a 248-token context length and ViT-B/16 architecture on ShareGPT4V dataset.                                                                                                                  
+
+> Fine-grained Text-Image Retrieval Long Text-Image Retrieval
+> DOCCI-FG IIW-FG Urban 1K DCI
+> Cluster Type IR TR IR TR IR TR IR TR Avg.
+> R@1 R@5 R@1 R@5 R@1 R@5 R@1 R@5 R@1 R@5 R@1 R@5 R@1 R@5 R@1 R@5 Random 15.7 29.8 47.1 72.9 32.2 52.9 88.0 98.0 84.5 96.7 87.0 97.0 50.4 69.2 52.2 71.0 65.3 Text 16.0 30.4 47.8 74.8 32.6 52.9 87.5 98.5 86.1 97.7 89.9 98.6 51.5 70.5 53.3 71.8 66.2 Image + Text 15.9 30.0 48.0 73.8 32.3 52.0 89.8 98.3 85.5 96.9 88.1 98.3 50.9 69.6 53.4 71.9 65.9 Image (level 1) 16.1 30.2 47.4 73.8 32.6 52.2 88.5 98.0 85.8 96.1 87.9 98.5 51.6 69.7 54.0 72.7 66.0 Standard 16.1 30.3 47.9 74.1 32.6 52.4 88.0 98.0 87.2 97.1 88.2 98.6 52.0 70.3 54.6 73.2 66.3
+
+Table 12: Fine-grained and long-context retrieval results for clustering method ablation study of CLIP-FMoE. All experiments were conducted with a 248-token context length and ViT-B/16 archi-tecture on ShareGPT4V dataset. text-based clustering, (3) multimodal clustering using both image and text features, and (4) image clustering with only level 1. Note that standard, text-based, and multimodal clustering employ the two-level clustering approach described in the main paper. All embedding steps are performed using the same OpenAI CLIP ViT-B/16 model used for training. For multimodal clustering, we use a Cartesian product approach. For example, to obtain 4 clusters, we first cluster data based on text features into 2 clusters and separately cluster based on image features into 2 clusters, then use their Cartesian product to form 4 multimodal clusters. This is analogous to performing level 2 clustering on each cluster to obtain sub-clusters. For this ablation study, we use OpenAI CLIP ViT-B/16 as the base model, with all other configurations identical to those listed in Table 10. Results from Tables 11 and 12 indicate that our standard clustering approach achieves the best per-formance. Random clustering, while being a naive divide-and-conquer approach, cannot ensure high-quality in-batch negatives. Similarly, image clustering with only level 1 may achieve better performance by directing experts to learn distinct domains as categorized by the base model, but it fails to ensure in-batch negative quality due to free sampling in the contrastive learning objective. For multimodal and text-based clustering, performance remains worse than image-only clustering. This may be attributed to the limited representation quality of CLIP’s text encoder, which was orig-inally trained on web-crawled text captions rather than high-quality corpora used in modern LLMs. In our current work, motivated by enabling experts to learn challenging domains identified by the base model, we utilize the base model itself for clustering. However, alternative embedding models could also be explored for this purpose. 
+
+E ANALYSIS ON FINE -TUNING DATASET 
+
+In this section, we provide analysis on the choice of fine-tuning dataset. We compare the clas-sification and retrieval performance between fine-tuning on ShareGPT4V (Chen et al., 2024) and LLaVA-Recap (Li et al., 2024). The results are presented in Tables 13 and 14. The results show that fine-tuning on LLaVA-Recap dataset yield better performance in both tasks, showcasing the benefits of scaling the number of data samples, and detailed description. 
+
+F ANALYSIS ON THE NUMBER OF CLUSTERS (EXPERTS ) AND SUB -CLUSTERS 
+
+We conduct experiments to investigate the impact of the number of clusters (experts) N and the number of sub-clusters M . The results are presented in Tables 15 and 16. Our analysis reveals that 19 Published as a conference paper at ICLR 2026                                                                   
+
+> Data type MS COCO Flickr 8K Flickr 30K DOCCI-Long IIW-Long Urban DCI Avg.
+> IR TR IR TR IR TR IR TR IR TR IR TR IR TR 400M OpenAI 36.51 56.38 61.60 77.40 65.22 85.10 63.25 66.04 90.50 90.25 55.80 68.30 33.94 36.04 63.31 + 1.2M ShareGPT4V 47.57 65.48 72.08 84.90 75.98 91.10 78.83 77.61 97.50 98.25 88.00 90.50 54.50 55.43 76.98 + 2.8M LLaVA-Recap 49.50 67.00 74.02 85.20 78.54 93.10 84.92 81.90 97.75 96.75 93.40 94.00 59.88 58.07 79.57
+
+Table 13: Ablation study of CLIP-FMoE on standard text-image retrieval tasks with varying fine-tuning dataset sizes. Results are obtained using the ViT-L/14 architecture with a context length of 248.                                                                         
+
+> Data type Cars Coun FGVC Food Sun Cal C10 C100 Euro Flow Pets IN-a IN-o IN-r IN-1K IN-Ske IN-v2 Avg.
+> 400M OpenAI 77.9 31.9 31.8 93.1 67.6 83.3 95.6 75.9 62.6 79.2 93.2 70.8 32.3 87.8 75.5 59.6 69.8 69.9 + 1.2M ShareGPT4V 75.8 30.1 29.8 92.4 65.1 84.4 95.4 78.3 67.2 76.0 93.0 65.1 35.6 87.2 73.9 58.9 67.8 69.2 + 2.8M LLaVA-Recap 74.6 28.0 29.7 92.8 71.9 82.3 95.7 79.0 68.0 74.2 92.2 66.1 35.8 87.4 74.7 59.0 68.7 69.4
+
+Table 14: Ablation study of CLIP-FMoE Top-1 zero-shot classification accuracy across 17 bench-mark tasks with varying fine-tuning dataset sizes. Results are reported using the ViT-L/14 architec-ture with a context length of 248. 
+
+M N MS COCO Flickr 8K Flickr 30K Urban DCI Avg. 
+
+IR TR IR TR IR TR IR TR IR TR 8 4 41.6 60.2 65.4 80.5 70.9 88.4 87 88 52.2 54.3 68.9 8 40.6 59.4 64.8 79.7 70.1 86.9 83.5 86.3 50.8 53.2 67.5 16 4 42.2 60.3 66 80.9 70.7 88.6 87.2 88.2 52 54.6 69.1 8 40.6 58.8 64.8 79.7 69.8 87.1 82.7 86.5 50.5 52.8 67.3 32 4 41.9 60.4 66 80.8 70.8 87.8 87.2 89.6 52.1 54.4 69.1 8 40.5 59.2 64.7 79.6 69.6 87 83.3 87.5 50.7 52.8 67.5 64 4 42 60.9 66 81 70.8 88.1 87.7 90.2 52.9 55.1 69.5 8 40.4 58.6 64.9 79.4 69.9 87.7 83.4 88.1 50.9 52.5 67.6 Table 15: Hyperparameter analysis on the number of clusters/experts ( N ) and the number of sub-clusters ( M ). The setting is CLIP-FMoE on standard text-image retrieval tasks. Results are obtained using the ViT-B/16 architecture with a context length of 248.                                                                                                                                                                        
+
+> MNCars Coun FGVC Food Sun Cal C10 C100 Euro Flow Pets IN-a IN-o IN-r IN-1K IN-Ske IN-v2 Avg.
+> 8461.5 22 21.9 87.4 67.8 82.7 90.8 67.2 55.6 69.5 89.9 40.4 42.7 76.2 66.1 47.6 59.1 61.7 861.5 22.2 22.5 88 67.6 82.7 90.8 68.4 57.9 68.8 89.3 41.8 44.3 76.4 66.5 47.6 59.7 62.1 16 461.2 22 22.2 87.2 67.9 82.8 90.6 66.6 55.7 69.5 89.6 40.2 42.6 76 66 47.5 58.9 61.6 862.2 22 22.4 88.2 67.6 83 90.4 68.3 58.4 68.3 89.3 41.6 43.9 76.2 66.4 47.5 59.5 62.1 32 461.3 22 22.6 87.2 67.8 83.2 91.1 67.4 54.4 69.2 89.5 40.8 43.2 76.3 66.1 47.5 58.9 61.7 861.9 21.9 22.3 88 67.4 82.8 90.8 67.7 59.4 67.8 88.9 41.32 44.2 76.4 66.2 47.4 59.3 62.0 64 461.5 21.5 21.8 87.1 67.6 82.9 91 67.4 56 68.9 89.2 40.6 42.6 76.2 65.7 47.2 58.5 61.5 861.4 21.5 22.3 87.8 67.6 82.8 90.4 67.9 57.3 67.7 88.6 40.8 43.6 76.1 66.2 47.3 59.6 61.7
+
+Table 16: Hyperparameter analysis on the number of clusters/experts ( N ) and the number of sub-clusters ( M ). The setting is CLIP-FMoE on zero-shot image classification task. Results are obtained using the ViT-B/16 architecture with a context length of 248. increasing the number of experts N leads to improved classification performance but diminished performance on retrieval tasks. We conclude that scaling the number of experts introduces a trade-off between classification and retrieval performance. The performance is robust with the choice of number of sub-clusters, with their results differs from each other in less than 1%. 
+
+G EXPERT SPECIALIZATION 
+
+To further investigate the expert specialization, we conduct an additional analysis on the MMVP benchmark (Tong et al., 2024) using the same experts (ViT-B/16) as in Table 4 and show that they capture diverse and complementary attributes. MMVP evaluates a CLIP model by asking it to select 20 Published as a conference paper at ICLR 2026 
+
+Attribute Expert 0 Expert 1 Expert 2 Expert 3 
+
+Orientation and Direction 13.33 20 0 6.67 Presence of Specific Features 6.67 20 13.33 6.67 State and Condition 40 40 40 46.67 
+
+Quantity and Count 20 13.33 13.33 13.33 Positional and Relational Context 0 0 20 6.67 Color and Appearance 53.33 66.67 73.33 66.67 Structural Characteristics 20 26.67 33.33 26.67 Texts 6.67 6.67 13.33 13.33 
+
+Viewpoint and Perspective 13.33 6.67 20 6.67 Table 17: Attribute distribution across experts for different characteristics. the correct image, given a textual statement, from a pair of visually similar images. The evaluation set is carefully categorized by human annotators into nine fine-grained visual attributes. The results in Table 17 indicate clear attribute-level specialization across experts. For example, Expert 0 performs best on Quantity and Count. Expert 1 excels in Orientation and Direction and Presence of Specific Features. Expert 2 focuses on Color and Appearance and Structural Character-istics, while Expert 3 is strongest on State and Condition and shares the lead on Texts. This pattern supports our claim that semantic clustering induces meaningful routing and complementary feature learning rather than redundant experts.                                                                  
+
+> Dataset Cars Food Sun Eurosat Cal IN-a IN-o IN-r IN-s IN-1K IN-v2 FLow Avg.
+> Worst among experts 65.69 88.49 64.71 48.83 75.22 54.88 32.2 84.72 55.3 67.34 60.77 65.95 63.68 Best among experts 71.33 91.71 69.44 64.57 82.5 61.55 33.2 86.6 56.91 70.38 64.47 72.03 68.72 MoE-Top-2 73.22 91.66 71.19 66.61 81.45 64.11 34.7 87.22 58.61 72.98 66.52 72.63 70.08 MoE-Top-4 73.48 91.85 71.36 67.33 81.74 64.52 35.05 87.33 58.78 73.31 66.95 73.07 70.40
+
+Table 18: Zero-shot classification performance on the 13.6M dataset.                                                        
+
+> Dataset COCO IR COCO TR Urban IR Urban TR DCI IR DCI TR Flickr 8K IR Flickr 8K TR Flickr 30K IR Flickr 30K TR Avg.
+> Worst among experts 42.83 54.58 85.8 86.6 54.38 41.82 66.98 78.0 70.94 85.3 66.72 Best among experts 46.87 59.72 92.3 92.8 59.49 53.62 71.76 82.1 76.48 89.8 72.49 MoE-Top-2 48.17 62.84 93.4 93.4 59.54 53.98 72.72 83.8 76.86 91.3 73.6 MoE-Top-4 48.28 63.02 93.6 93.4 59.67 54.17 72.70 84.6 76.96 91.6 73.8
+
+Table 19: Zero-shot retrieval performance on the 13.6M dataset. Table 4 in the main text presents results from the model trained at the smallest scale using the ShareGPT4V dataset with a ViT-B/16 backbone, which may not fully capture expert collaboration. Additionally, due to computational constraints, we employed only TopK=2 with 4 experts in this experiment. Since each expert specializes in different feature domains, the limited TopK and small number of experts (2 and 4) restrict the number of possible collaborations and may lead to one expert dominating, which aligns with the reviewer’s observation. To better examine expert collabo-ration, we decided to scale up the number of experts to 8 and train the CLIP ViT-L/14 model on the ”Merged Dataset” consisting of ShareGPT4V, LLaVA-ReCap-CC3M, and LLaVA-ReCap-CC12M (Total: 13.6M images). To optimize computational resources, we set TopK=2 during training, and used TopK=2 and TopK=4 during inference. We compare the worst and best performance of in-dividual experts across each dataset with the corresponding performance of the MoE model. The results are presented in the two tables below (top-1 accuracy and retrieval). These results in Tables 18 and 19 demonstrate that with a larger number of total and activated experts, the unified model benefits from a more diverse combination of expert knowledge, leading to a clearer gap in performance between the unified model and individual experts in both classification and retrieval tasks. We also observe that using a larger TopK during inference can improve overall performance, even when a smaller TopK is used during training. We hypothesize that training with a larger TopK, such as TopK=4, could further narrow the gap and lead to even better results. 21 Published as a conference paper at ICLR 2026 
+
+H DETAILS OF LARGE LANGUAGE MODELS USAGE 
+
+We employ Large Language Model (LLMs) solely to assist with polishing the writing of this manuscript. The LLMs are used to improve grammar, clarity, and style in certain sections, but they do not contribute to the conceptual development, experimental design, data analysis, or inter-pretation of results. All scientific content, ideas, and conclusions are derived entirely by the human authors. 22

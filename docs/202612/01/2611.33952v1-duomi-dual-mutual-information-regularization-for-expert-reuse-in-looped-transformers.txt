@@ -1,0 +1,772 @@
+Title: DuoMI: Dual Mutual Information Regularization for Expert Reuse in Looped Transformers
+
+URL Source: https://arxiv.org/pdf/2611.33952v1
+
+Published Time: Thu, 26 Nov 2026 02:23:12 GMT
+
+Number of Pages: 18
+
+Markdown Content:
+# DuoMI: Dual Mutual Information Regularization for Expert Reuse in Looped Transformers 
+
+Xinlai Kang 1 Zhenhe Wu 1 Haoyu Wang 1 Weihua He 1 Yaping Jin 1 Jie Hu 1 Hanting Chen 1
+
+## Abstract 
+
+We introduce Dual Mutual Information Regu-larization (DuoMI), a method for regulating ex-pert routing across rounds in looped mixture-of-experts (MoE) Transformers. When two rounds of computation share an expert pool, their routers may favor different expert subsets, limiting the reuse of individual expert parameters across rounds. Even when aggregate expert usage is identical across rounds, we would still prefer each token to retain some experts while switching to others. DuoMI addresses both aspects of routing: it uses round-level marginal mutual information to limit the dependence of aggregate expert us-age on the round, and token-level conditional mu-tual information to penalize average cross-round routing changes that fall outside a target interval. During training, DuoMI computes differentiable penalties from soft routing distributions over all experts. It adds no model parameters and leaves sparse Top-k routing strategy unchanged at infer-ence. On a looped OLMoE backbone in which paired adjacent layers share experts, DuoMI im-proves the average score across 15 downstream tasks from 50 .08% to 51 .82% , a gain of 1.74 per-centage points over the looped baseline. 
+
+## 1. Introduction 
+
+Improving language model capabilities under limited param-eter and computational budgets is an important objective in architecture design. Mixture-of-Experts (MoE) models expand parameter capacity while controlling per-token com-putation by activating only a subset of experts for each token (Shazeer et al., 2017; Lepikhin et al., 2021). Looped Transformers offer a complementary approach: they repeat-edly invoke shared parameters at different depths, enabling multiple rounds of representation transformation with fewer independent parameters (Dehghani et al., 2019; Geiping  
+
+> 1Huawei Foundation Model Lab. Correspondence to: Hanting Chen <chenhanting@huawei.com >.
+> Preprint. November 26, 2026.
+
+et al., 2025). Combining sparse expert selection with re-current parameter sharing therefore provides a promising way to coordinate model capacity, computational depth, and parameter storage requirements (Csord´ as et al., 2024). This work focuses on looped Transformers with MoE lay-ers. A central challenge in these architectures is enabling functional differentiation across rounds that share parame-ters (Bae et al., 2025a; Jeddi et al., 2026). One architectural approach shares expert FFN parameters across layers while retaining independently parameterized attention, router, and normalization modules (Jaggi, 2026). Architectural mechanisms for differentiation can benefit from training signals that encourage their intended func-tional roles to emerge. In looped MoE architectures, more precise control over how shared experts are actually reused may help realize the potential of these designs. Although the same expert pool is invoked in both rounds, the routers may develop different expert selection preferences (Lee et al., 2026). At the round level, the two rounds may favor differ-ent expert subsets, effectively partitioning the shared pool according to invocation round. At the token level, even identical aggregate usage distributions can coexist with un-changed, partially overlapping, or entirely disjoint expert assignments for individual tokens. Figure 1 illustrates the distinction between these two sta-tistical levels. For clarity, we consider a simplified setting with 8 experts and 2 experts selected per token. Here, G
+
+measures the difference between the aggregate expert usage distributions of the two rounds, and D measures the average fraction of selected experts replaced across rounds for the same token. In Figures 1(a) and 1(d), every token retains half of its selected experts, giving D = 0 .5 in both cases. However, the aggregate distributions are identical in the former, yielding G = 0 , whereas the latter includes experts used exclusively in one round, yielding G = 0 .5. Thus, con-trolling token-level expert retention alone may still allow round-dependent usage preferences within a shared pool. Constraining differences in aggregate usage encourages the same expert parameters to be used across rounds. Conversely, Figures 1(a)–(c) have identical aggregate expert usage distributions across rounds, with perfectly balanced 1arXiv:2611.33952v1 [cs.LG] 25 Nov 2026 DuoMI: Expert Reuse in Looped Transformers (d)  Round-dependent expert usage  Round-specific experts                                                                                                                                      
+
+> (b) Unchanged token assignments
+> Round 1
+> 12345678
+> x1
+> x2
+> x3
+> x4
+> 0
+> 1
+> 211111111
+> Expert selection count
+> Round 2
+> 12345678
+> x1
+> x2
+> x3
+> x4
+> 0
+> 1
+> 211111111
+> Expert selection count
+> G= 0 D= 0 Retention: 100%
+> (a) Balanced token assignments
+> Round 1
+> 12345678
+> x1
+> x2
+> x3
+> x4
+> 0
+> 1
+> 211111111
+> Expert selection count
+> Round 2
+> 12345678
+> x1
+> x2
+> x3
+> x4
+> 0
+> 1
+> 211111111
+> Expert selection count
+> G= 0 D= 0.5 Retention: 50%
+> (c) Disjoint token assignments
+> Round 1
+> 12345678
+> x1
+> x2
+> x3
+> x4
+> 0
+> 1
+> 211111111
+> Expert selection count
+> Round 2
+> 12345678
+> x1
+> x2
+> x3
+> x4
+> 0
+> 1
+> 211111111
+> Expert selection count
+> G= 0 D= 1 Retention: 0%
+> Round 1
+> 12345678
+> x1
+> x2
+> x3
+> x4
+> 0
+> 1
+> 222
+> 1111
+> 00
+> Expert selection count
+> Round 2
+> 12345678
+> x1
+> x2
+> x3
+> x4
+> 0
+> 1
+> 2
+> 00
+> 1111
+> 22
+> Expert selection count
+> G= 0.5 D= 0.5 Retention: 50%
+
+Figure 1. Cross-round expert selection patterns. Rows denote tokens and columns denote experts; colored cells indicate selected experts. The bar charts show expert selection counts in each round. Both G and D are computed using uniform hard Top-k distributions. (a) The aggregate distributions are identical, and each token retains half of its experts: G = 0 , D = 0 .5. (b) Each token retains its entire expert set: G = 0 , D = 0 . (c) Each token selects disjoint expert sets across rounds: G = 0 , D = 1 . (d) Each token again retains half of its experts, but the rounds favor different expert subsets: G = 0 .5, D = 0 .5. These patterns illustrate aggregate expert reuse and token-level routing change as distinct statistical dimensions; they do not specify the soft regularization thresholds used in training. 
+
+selection counts within each round. Nevertheless, their token-level routing patterns range from complete retention to complete replacement. Aggregate distribution alignment therefore does not determine how individual tokens use shared experts across rounds. Unchanged selections pre-serve a stable expert combination for each token, but do not adapt the membership of that combination across layers. Complete replacement changes the combination entirely, but retains no experts for the same token across rounds. These observations motivate treating routing change as a quantity whose degree should be controlled through both a lower and an upper bound. Importantly, an expert receives dif-ferent hidden states in the two rounds, so selecting it again can still perform a different computation. We therefore do not equate expert overlap with computational redundancy. Instead, we empirically examine whether regulating the de-gree of routing change improves learning in shared-expert architectures. This objective differs from the uniformity of expert usage encouraged by load balancing (Fedus et al., 2022). Fig-ures 1(a)–(c) have the same uniform hard expert usage dis-tributions, yet exhibit different token-level routing behavior. Conversely, both rounds can favor the same small subset of experts and still have identical aggregate distributions. Cross-round distribution alignment is therefore not equiva-lent to uniform usage across all experts. Our goal is to retain the original load-balancing loss while additionally modeling cross-round relationships in aggregate expert usage and in the expert assignments of individual tokens. Regulating actual expert reuse in looped Transformers thus requires considering both aggregate usage distributions and token-level routing correspondence. This leads to our cen-tral question: 
+
+How can we promote aggregate expert reuse across rounds while preserving a moderate degree of expert selection change for individual tokens? 
+
+To address this question, we propose Dual Mutual Infor-mation Regularization (DuoMI). We represent the round, expert, and token position with its causal context by ran-dom variables R, E, and X, respectively, and characterize cross-round routing using two mutual information quantities. Round-level marginal mutual information, G = I(R; E),measures the dependence of aggregate expert usage on the invocation round; an upper-bound constraint discourages round-specific partitioning of the shared pool. Token-level conditional mutual information, D = I(R; E | X), mea-sures routing change conditioned on the token-context pair; 2DuoMI: Expert Reuse in Looped Transformers 
+
+a two-sided constraint limits both insufficient and excessive changes. Under the empirical distribution we define, these quantities satisfy 0 ≤ G ≤ D ≤ 1, while a small G can coexist with a large D. This formulation jointly character-izes aggregate reuse and token-level change within a unified information-theoretic framework, without collapsing them into a single expert overlap metric. Statistics based on hard Top-k sets have zero gradients with respect to router logits almost everywhere. DuoMI therefore constructs differentiable mutual information surrogates from soft routing distributions over all experts and implements the upper-bound and interval regularization using squared hinge penalties. The additional regularizer contributes only to the training objective. It introduces no model parameters and leaves the original sparse Top-k routing, expert output weighting, and inference computation unchanged. By pro-viding cross-round training signals to the existing routers, DuoMI encourages shared use of expert parameters while preserving flexibility to adapt expert selection to the hidden states at different layers. We conduct main comparisons, ablations, and threshold se-lection experiments on a shared-expert architecture built from OLMoE (Muennighoff et al., 2025). We also ana-lyze routing behavior using both soft mutual information statistics and expert retention measured from actual Top-k
+
+selections. Under our main experimental setting, DuoMI im-proves the average score across 15 downstream tasks from 
+
+50 .08% for the OLMoE-Loop baseline to 51 .82% , a gain of 1.74 percentage points. We further compare alternative routing adaptations on the same backbone and examine indi-vidual components by removing mutual information terms or interval bounds. Our empirical conclusions focus on this shared-expert architecture and assess the effectiveness of cross-round routing regularization within this setting. Our main contributions are as follows: • We characterize cross-round expert reuse at two lev-els: aggregate expert usage and token-level routing change. Marginal and conditional mutual information provide a unified statistical description that clarifies their relationship and distinction. • We propose DuoMI to jointly regulate cross-round dif-ferences in aggregate expert usage and the range of token-level routing change. Differentiable surrogates enable training without introducing model parameters or modifying the inference routing procedure. • We conduct comparative, ablation, and threshold ex-periments on an OLMoE shared-expert backbone to evaluate performance gains within this setting. We fur-ther combine soft statistics with hard routing metrics to analyze how the regularizer affects expert selection. 
+
+## 2. Related Work 
+
+Recurrent parameter sharing and differentiation across rounds. Sharing parameters across layers allows Trans-formers to increase effective computational depth while controlling the number of unique parameters. Universal Transformers recurrently apply shared transformations and incorporate iteration signals and adaptive halting (Dehghani et al., 2019), while ALBERT demonstrates the parameter efficiency of cross-layer sharing in language representation learning (Lan et al., 2020). To preserve flexibility across depths, Relaxed Recursive Transformers introduce layer-specific low-rank adaptations (Bae et al., 2025a), and Loop-Former combines conditioning on time and step size with shortcut-consistency training to coordinate recurrent trajec-tories of different lengths (Jeddi et al., 2026). Mixture-of-Recursions further assigns different recursion depths to individual tokens, enabling adaptive allocation of com-putation (Bae et al., 2025b). These approaches improve shared computation through parameter adaptation, round-dependent conditioning, or depth allocation. DuoMI focuses on the selection of shared experts, using training regulariza-tion to control how they are used across two rounds. 
+
+Looped MoE and expert parameter sharing. Sparse MoE models coordinate parameter capacity and computa-tional cost by selecting a subset of experts for each input, with Switch Transformers and OLMoE providing represen-tative training and model designs (Fedus et al., 2022; Muen-nighoff et al., 2025). MoEUT combines expert mechanisms with layer sharing in Universal Transformers (Csord´ as et al., 2024). LoopMoE integrates sparse routing with iterative computation through IterAdaLN, which conditions on both the iteration and token state, together with capacity balanc-ing (Chen et al., 2026a). Chain-of-Experts uses a separate router at each step to select experts sequentially within a single layer (Wang et al., 2025). Regarding expert reuse, Tying the Loop shares expert FFNs across adjacent layers while retaining separate attention, router, and normaliza-tion parameters, making it directly relevant to the sharing scheme used in this work (Jaggi, 2026). MoRE allows adja-cent layers to select from a larger shared expert pool, using independent routers and depth embeddings to distinguish layers (Qiu et al., 2026a). Foil studies the configuration of expert pool width, loop depth, and attention sharing; its design shares experts and routers while retaining separate at-tention parameters for each pass (Wang et al., 2026). MoUE expands the effective space of expert combinations through reusable cross-layer expert pools, structured connectivity, load balancing that accounts for differences in expert ex-posure, and stateful routing (Chen et al., 2026b). Meta Expert studies architectures that combine a pool shared across layers with experts private to individual layers (Hua et al., 2026). These studies establish several architectural 3DuoMI: Expert Reuse in Looped Transformers 
+
+approaches to sharing experts. We adopt a shared-expert backbone and focus on cross-round routing regularization within a fixed architecture. 
+
+Cross-layer routing coordination and cross-round be-havior. RMoE uses a GRU to propagate states between routers at different layers and analyzes routing dependence through cross-layer mutual information (Qiu et al., 2025). In that work, mutual information serves as a diagnostic rather than an explicit training regularizer. PathMoE shares router parameters across consecutive layers to constrain the effective expert-path space (Gu et al., 2026). HERO-MoE incorporates earlier layers’ detached routing distributions into the current router logits (Qiu et al., 2026b). Beyond architectural modifications, Hu et al. (2026) combine a loss that penalizes similarity between expert activations with a cross-layer routing coupling loss, promoting intra-layer spe-cialization and coordinated paths across layers, respectively. SARA averages soft routing probabilities within each se-quence and uses Jensen–Shannon divergence to align the ag-gregate routing distribution of low-resource language inputs with high-resource language anchors (Dong et al., 2026). Its formulation of averaging before comparing distributions is closely related to our eG, but aligns inputs across lan-guages rather than repeated invocations of the same shared expert pool. For looped architectures, Lee et al. (2026) analyze changes in expert assignments for the same token across rounds by distinguishing fully overlapping, partially overlapping, and disjoint expert sets. LoopMoE also uses the Jaccard similarity of selected expert sets to examine stability and change at different stages of recurrent computa-tion (Chen et al., 2026a). LOOM uses loop-specific routers with shared experts and reports lower cosine similarity be-tween aggregate expert loads across loops (He et al., 2026). These analyses provide evidence about routing behavior in looped MoE models, but observing cross-round differences does not establish their optimal degree. DuoMI separately models aggregate distribution differences and token-level changes, imposing both a lower and an upper bound on the latter. 
+
+Mutual information for expert selection. Mutual infor-mation has been used to construct MoE training objec-tives. Mod-Squad learns task-dependent expert combina-tions through mutual information between tasks and ex-perts (Chen et al., 2023). ModuleFormer and DS-MoE use input–expert mutual information objectives, combining high marginal expert entropy with low conditional routing en-tropy to coordinate aggregate usage and concentrated selec-tion for individual inputs (Shen et al., 2023; Pan et al., 2024). Under balanced marginal expert usage, Hi-MoE relates its within-group regularizer to collision mutual information between tokens and experts (Molodtsov et al., 2026). Con-ditional mutual information has also been applied to MoE training: M4oE uses it to learn modality–task dependen-cies in multimodal medical applications (Wu et al., 2025). These methods differ from DuoMI in their random variables and target dependence structures. Specialization driven by inputs, tasks, or modalities does not directly specify how routing should change when the same token repeatedly in-vokes shared experts. Within a shared pool whose expert identities are aligned across rounds, we use G = I(R; E) and D = I(R; E | X)
+
+to characterize aggregate dependence of expert usage on the round and routing change conditioned on the token-context pair, respectively. DuoMI penalizes excessive G and devia-tions of D from a target interval, using differentiable surro-gates while retaining the original task and load-balancing objectives. Our contribution lies in jointly regulating these two statistical levels, rather than in expert sharing, mutual information regularization, or routing distribution alignment alone. 
+
+## 3. Method 
+
+We propose Dual Mutual Information Regularization 
+
+(DuoMI) to regulate cross-round expert selection in looped Transformers. DuoMI jointly controls round-level expert usage distributions and token-level routing changes, shap-ing how shared experts are activated across rounds. The additional regularization terms are computed from router outputs and incorporated into the training objective, while leaving the original Top-k routing mechanism and expert output weighting unchanged. As illustrated in Figure 2, we consider a Transformer with 
+
+M shared expert pools. Each pool contains K experts and is invoked at two distinct layers. The two invocations share ex-pert FFN parameters, while the attention, router, and normal-ization modules remain independently parameterized (Jaggi, 2026). We refer to these two invocations of the same expert pool as two rounds , indexed by r ∈ { 1, 2}. Here, recur-rent reuse is restricted to expert parameters and does not require parameter sharing across entire Transformer blocks. In our OLMoE configuration, there are M = 6 shared ex-pert pools, each containing K = 64 experts, with k = 8 
+
+experts selected per token at each invocation. Sharing expert parameters does not, by itself, specify how the two rounds should use the same pool. Over a given set of token positions, the two rounds may favor different ex-pert subsets in aggregate. Even when their aggregate usage distributions are similar, the expert assignments for individ-ual tokens may differ across rounds. Moreover, the same expert receives different hidden states in the two rounds, so selecting it again does not necessarily repeat the same computation. These observations motivate jointly modeling and regulating two complementary aspects of cross-round 4DuoMI: Expert Reuse in Looped Transformers hin 
+
+> hout
+> Expert 1
+> ⋮
+> Expert 2
+> Expert K
+> Shared pool
+> Round 1
+> Attention 1
+> Expert FFNs
+> Router 1
+> Round 2
+> Attention 2
+> Expert FFNs
+> Router 2
+> DuoMI
+
+Figure 2. Expert sharing in the looped Transformer backbone. The two rounds share the same pool of expert FFNs, while attention, router, and normalization parameters remain independent across rounds. 
+
+routing: round-level expert usage and token-level routing changes. 
+
+3.1. Round-Level Marginal Mutual Information for Expert Reuse 
+
+For a statistical group b, let Bb = {xi}Nb 
+
+> i=1
+
+denote its Nb > 0
+
+valid token positions together with their causal contexts. Statistics from the two rounds are aligned to the same token positions in the same input sequences, although the corre-sponding hidden states may differ across layers. Let Sj,r (x)
+
+denote the Top-k expert set selected for token-context pair x
+
+by expert pool j in round r. To characterize expert selection independently of output weighting, we define a uniform distribution over the selected experts: 
+
+qj,r (e | x) = 1{e ∈ Sj,r (x)}
+
+k , e ∈ { 1, . . . , K }. (1) This distribution is used solely to define routing statistics and does not replace the expert output weights used by the model. For a fixed statistical group b and expert pool j, let X be uniformly distributed over the valid token positions in the group. Let the round variable R be uniformly distributed over {1, 2} and independent of X. Conditioned on X = x
+
+and R = r, the expert variable E is sampled from qj,r (· | x).The resulting empirical joint distribution is 
+
+Pb,j (X = xi, R = r, E = e) = 12Nb
+
+qj,r (e | xi). (2) The average expert usage distribution in round r is therefore 
+
+¯qb,j,r (e) = 1
+
+NbNbX
+
+> i=1
+
+qj,r (e | xi). (3) We use the marginal mutual information between the round and expert variables to measure how strongly aggregate expert usage depends on the invocation round: 
+
+Gb,j = I(R; E) = JSD 2 (¯ qb,j, 1, ¯qb,j, 2) . (4) Here and throughout, mutual information is evaluated under the corresponding distribution Pb,j . For two probability distributions a and c, let m = ( a + c)/2. Their Jensen– Shannon divergence (Lin, 1991) is 
+
+JSD 2(a, c ) = 12 KL 2(a∥m) + 12 KL 2(c∥m). (5) All logarithms are base 2, and contributions from zero-probability terms are defined as zero by continuity. A small Gb,j indicates similar aggregate expert usage across the two rounds, whereas a large value indicates round-dependent preferences within the shared pool. Imposing an upper bound on Gb,j therefore discourages the pool from partitioning into round-specific expert subsets and promotes cross-round reuse of the same expert parameters. Intuitively, if the two rounds select entirely disjoint expert subsets, the shared pool effectively functions as two separate, round-specific subpools. Although parameter sharing still reduces the model’s parameter count, the selected experts are not actually reused across rounds. Our constraint addresses this gap between parameter sharing and realized cross-round expert reuse. A small Gb,j does not, however, require uniform expert usage. For example, Gb,j = 0 whenever the two rounds have identical aggregate usage distributions, even if both concentrate on the same small subset of experts. Thus, this constraint regulates cross-round alignment rather than uniformity across experts and does not replace the original load-balancing loss. 
+
+3.2. Token-Level Conditional Mutual Information for Routing Change 
+
+Comparing aggregate expert usage across rounds does not directly constrain cross-round routing for individual tokens. We therefore consider the conditional mutual information between the round and expert variables, conditioned on the token-context pair: 
+
+Db,j = I(R; E | X)= 1
+
+NbNbX
+
+> i=1
+
+JSD 2 (qj, 1(· | xi), q j, 2(· | xi)) . (6) 5DuoMI: Expert Reuse in Looped Transformers 
+
+Whereas Gb,j compares distributions after averaging over tokens, Db,j compares the two routing distributions for each token before averaging over the valid token positions in the group. Under the uniform Top-k distributions defined in Eq. (1), 
+
+Db,j admits a direct interpretation as the average fraction of selected experts replaced across rounds: 
+
+Db,j = 1 − 1
+
+NbNbX
+
+> i=1
+
+|Sj, 1(xi) ∩ Sj, 2(xi)|
+
+k . (7) Experts selected in both rounds contribute zero to the JSD; only experts selected in exactly one round contribute to the divergence. Consequently, Db,j equals the fraction of experts replaced between the two rounds, averaged over tokens. It is zero when the selected sets are identical across rounds for every token, and one when these sets are disjoint for every token. We impose a two-sided constraint on this degree of routing change. The lower bound discourages overly similar expert selection across rounds, while the upper bound limits exces-sive changes to promote routing stability. This constraint applies to the group-level average and does not require every token to replace the same number or fraction of experts. 
+
+3.3. Dual Mutual Information Regularization 
+
+Under the empirical joint distribution defined above, the two mutual information quantities satisfy 
+
+0 ≤ Gb,j ≤ Db,j ≤ 1. (8) The upper bound follows from the entropy of the binary round variable, H(R) = 1 . Since R and X are independent, the chain rule for mutual information (Cover & Thomas, 2006, Sec. 2.5) further gives 
+
+Db,j − Gb,j = I(R; X | E) ≥ 0. (9) Despite this relationship, a small Gb,j does not imply a small Db,j . For example, the two rounds can have iden-tical aggregate expert usage distributions while replacing half of the selected experts for every token. In this case, 
+
+Gb,j = 0 and Db,j = 1 /2. Thus, aggregate expert reuse can coexist with token-level routing changes. Conversely, constraining Db,j to an interval does not generally ensure that Gb,j reaches the desired low level. Controlling token-level changes alone may still allow the two rounds to favor different expert subsets in aggregate. Motivated by this complementarity, we combine an upper-bound constraint on round-level marginal mutual informa-tion with a two-sided constraint on token-level conditional mutual information. The former discourages round-specific partitioning of aggregate expert usage, promoting reuse of the same expert parameters across rounds. The latter con-trols the average degree of cross-round routing change for individual tokens. Together, these constraints allow the model to reuse shared experts while adapting token-level expert selection to the hidden states at different layers. 
+
+3.4. Differentiable Surrogates and Training Objective Differentiable routing distributions. The hard routing statistics defined above depend on membership in the Top-k
+
+expert sets, rather than the continuous weights assigned to selected experts. For a given token-context pair x, the se-lected set Sj,r (x) remains unchanged as long as changes in the logits do not alter which experts fall within the Top-k.Consequently, Gb,j , Db,j , and the corresponding regular-ization penalties are piecewise constant with respect to the router logits, with zero gradients almost everywhere (Xie et al., 2020). Direct backpropagation through these hard statistics therefore provides no useful gradient signal for optimization. To enable gradient-based optimization, we construct dif-ferentiable surrogates using the router’s relative prefer-ences over all experts. Specifically, given the router logits 
+
+zj,r (x) ∈ RK , we define 
+
+pj,r (e | x) = exp( zj,r,e (x)/τ )
+
+PKe′=1 exp( zj,r,e ′ (x)/τ ) , τ > 0. (10) The temperature τ controls the smoothness of this auxiliary distribution. Unlike qj,r , which depends on discrete set membership, pj,r varies smoothly with the logits. Its partial derivative is 
+
+∂p j,r (e | x)
+
+∂z j,r,e ′ (x) = 1
+
+τ pj,r (e | x) ( 1{e = e′} − pj,r (e′ | x)) .
+
+(11) Thus, even when a logit update leaves the hard Top-k set unchanged, the auxiliary distribution can reflect changes in relative expert preferences, allowing the resulting regular-izer to provide gradient signals. Because the softmax spans all K experts, these gradients can also reach the logits of experts that are not currently selected. For statistical group b, we define the average soft routing distribution in each round as 
+
+¯pb,j,r (e) = 1
+
+NbNbX
+
+> i=1
+
+pj,r (e | xi). (12) Replacing the hard distributions with their soft counterparts yields two differentiable statistics: 
+
+eGb,j = JSD 2 (¯ pb,j, 1, ¯pb,j, 2) ,
+
+eDb,j = 1
+
+NbNbX
+
+> i=1
+
+JSD 2 (pj, 1(· | xi), p j, 2(· | xi)) . (13) 6DuoMI: Expert Reuse in Looped Transformers 
+
+Here, eGb,j first averages routing probabilities over tokens and then compares the two round-level distributions. In contrast, eDb,j first compares the two routing distributions for each token and then averages over valid token positions. These statistics preserve the distinction between aggregate expert usage and token-level routing changes. Under the auxiliary probabilistic model in which the expert variable is sampled from pj,r , eGb,j and eDb,j remain the marginal and conditional mutual information, respectively, between the round and expert variables. These soft statistics serve as surrogates for the hard routing objectives; they are neither exact replacements for the hard metrics nor exact estimators of their gradients. The hard dis-tributions encode only which experts are selected, whereas the soft distributions retain information about the relative scores of all experts. Changes in the logits can therefore alter eGb,j and eDb,j even when the hard selection sets remain unchanged. During training, we also monitor hard metrics computed from the actual Top-k selections to assess how soft regularization affects routing behavior. 
+
+Dual mutual information regularization. Let [a]+ =max( a, 0) and λG, λ L, λ U ≥ 0. For each statistical group and expert pool, we define the squared hinge penalty 
+
+Φb,j = λG
+
+h eGb,j − egmax 
+
+i2+
+
++ λL
+
+h edmin − eDb,j 
+
+i2+
+
++ λU
+
+h eDb,j − edmax 
+
+i2+
+
+,
+
+(14) where 0 ≤ egmax ≤ 1 and 0 ≤ edmin ≤ edmax ≤ 1. The first term penalizes excessive differences in aggregate expert usage across rounds. The second and third terms penalize insufficient and excessive token-level routing changes, re-spectively. When eDb,j lies within the target interval, both associated penalties vanish, so the regularizer does not con-tinually push this statistic toward either endpoint. These finite-weight soft penalties express optimization preferences rather than guaranteeing strict threshold satisfaction for ev-ery statistical group. 
+
+Statistical grouping and training objective. Each mu-tual information estimate uses all valid token positions from a fixed group of 8 training sequences. Statistics are com-puted separately for each expert pool, with exactly the same valid token positions used in both rounds. We fix the soft-max temperature to τ = 1 .0.Let Gt denote the set of statistical groups included in opti-mizer update t, and let Bt = |G t|. Penalties are computed separately for each group and pool and then averaged. The complete training objective is 
+
+Lt = Lbase ,t + wt
+
+BtM
+
+X
+
+> b∈G t
+> M
+
+X
+
+> j=1
+
+Φb,j , (15) where 
+
+Lbase ,t = LLM ,t + αbal Lbal ,t + αz Lz,t . (16) The base objective comprises the language-modeling loss, load-balancing loss, and router z-loss, with their coefficients unchanged from the baseline. The factor wt controls the schedule of the additional regularization: we set wt = 1 
+
+when no schedule is used, or gradually increase it to 1 during regularization warmup. This schedule is configured indepen-dently of learning-rate warmup. Algorithm 1 summarizes the computation of DuoMI during training. 
+
+Algorithm 1 Dual Mutual Information Regularization 
+
+Input: Parameters θ; microbatches {B (a) 
+
+> t
+
+}At
+
+> a=1
+
+; group size s = 8 ;
+
+M , τ , wt, and penalty function Φ.1: Zero gradients. 2: for a = 1 , . . . , A t do 
+
+3: L(a)base , {zj,r } ← Forward θ (B(a) 
+
+> t
+
+).4: Ga ← GroupSequences( B(a) 
+
+> t
+
+, s ).5: Ra ← 0.6: for each group b ∈ G a do 
+
+7: {xi}Nb 
+
+> i=1
+
+← ValidTokens( b).8: for j = 1 , . . . , M do 
+
+9: pi,r ← softmax( zj,r (xi)/τ ), ∀i, r ∈ { 1, 2}.10: ¯pr ← N −1
+
+> b
+
+P 
+
+> i
+
+pi,r , r ∈ { 1, 2}.11: eGb,j ← JSD 2(¯ p1, ¯p2).12: eDb,j ← N −1
+
+> b
+
+P 
+
+> i
+
+JSD 2(pi, 1, p i, 2).13: Ra ← Ra + Φ( eGb,j , eDb,j ).14: end for 
+
+15: end for 
+
+16: L(a)MI ← Ra/(M |G a|).17: ℓa ←  L(a)base + wtL(a)MI 
+
+/A t.18: Backpropagate ℓa and accumulate gradients. 19: end for 
+
+20: Update θ using the accumulated gradients. 
+
+## 4. Experiments 
+
+We evaluate DuoMI on a looped OLMoE backbone with shared expert pools. We first compare DuoMI with alterna-tive routing methods on downstream tasks. We then assess the contribution of each component by removing the round-level constraint, the token-level constraint, or either bound of the token-level target band in turn. Finally, we examine routing trajectories during training and vary the regulariza-tion thresholds to study how DuoMI changes actual Top-k
+
+expert selections and how these changes relate to down-stream performance. 7DuoMI: Expert Reuse in Looped Transformers 
+
+4.1. Experimental Setup Model and training setup. Our main experiments use an OLMoE (Muennighoff et al., 2025) backbone in which adjacent layers share experts. The model has 16 layers. The first two and last two layers each retain their own experts, while the middle 12 layers are arranged into six adjacent pairs, yielding M = 6 shared expert pools. Each pool con-tains K = 64 experts, of which k = 8 are selected per token at each invocation. Counting shared weights only once, the looped model has approximately 4.5 billion train-able parameters, with approximately 1.3 billion active per token. In both DuoMI and its direct baseline, the two layers in each pair share only the expert FFN parameters; the at-tention, router, and normalization parameters are separate for each layer. DuoMI therefore has the same parameter count and performs the same inference computations as the OLMoE-Loop baseline. We train all looped models from scratch on the same En-glish corpus, using the official sample-100BT subset of FineWeb-Edu v1.4.0 (Penedo et al., 2024). All models use the same training budget and downstream evaluation proto-col. Each model is trained for 50 ,000 optimizer steps with a sequence length of 4,096 and a global batch size of 512 
+
+sequences, processing just over 104 billion token positions in total. For DuoMI, each mutual information estimate uses a group of eight training sequences. Within each shared expert pool, we align the valid token positions across the two rounds. We compute the regularization penalty separately for each group and pool, then average the penalties over both. By default, we set τ = 1 , ˜gmax = 0 .02 , and [ ˜dmin , ˜dmax ] = [0 .05 , 0.30] . The three squared hinge penalties have equal weights: λG = λL = λU = 0 .1.
+
+Comparison methods. Our primary comparison is the 
+
+OLMoE-Loop baseline , which uses the same shared ex-perts without cross-round routing regularization. We also adapt three routing methods to the same backbone. 
+
+ModuleFormer-style MI (Shen et al., 2023) optimizes mu-tual information between inputs and experts separately at each invocation. The Path-style shared router (Gu et al., 2026) shares router parameters across the two invocations of an expert pool but selects experts separately from the hidden states at each round. The RMoE-style recurrent router (Qiu et al., 2025) passes a routing state from the first invocation to the second, allowing the second routing decision to use in-formation from the first. These adaptations compare routing mechanisms within the looped OLMoE architecture; they do not reproduce the full architectures of the original papers. We also report the OLMoE baseline , which does not share experts across layers, as an additional reference and exclude it from the ranking of looped models. 
+
+Evaluation metrics. We evaluate all models on the 15 
+
+downstream tasks listed in Table 1, using the metric asso-ciated with each task. For example, we report exact match for BBH (Suzgun et al., 2023) and TriviaQA (Joshi et al., 2017), normalized accuracy for ARC-C and ARC-E (Clark et al., 2018), and accuracy for BoolQ (Clark et al., 2019) and MMLU (Hendrycks et al., 2021). All scores are reported as percentages. The Avg. column gives the unweighted arithmetic mean across the 15 tasks. All score differences below are expressed in percentage points. 
+
+4.2. Main Results 
+
+As shown in Table 1, DuoMI raises the average score of the OLMoE-Loop baseline from 50 .08 to 51 .82 , a gain of 
+
+1.74 percentage points. For reference, OLMoE without cross-layer expert sharing scores 51 .15 . Thus, the looped baseline scores below the unshared model in this compari-son, whereas DuoMI exceeds it by 0.67 points. DuoMI improves on the looped baseline on 9 of the 15 
+
+tasks. The largest gains occur on SST-2 (from 51 .72 to 
+
+61 .47 ) and BBH (from 6.34 to 14 .10 ). Even when both tasks are excluded, the mean score across the remaining 13 
+
+tasks increases by approximately 0.66 points. The gains vary by task: DuoMI improves ARC-C and BoolQ by 2.98 
+
+and 4.31 points, respectively, but scores 1.00 point lower on COPA and 1.05 points lower on RACE. Among the three adapted routing methods, the Path-style shared router achieves the highest average score ( 50 .76 ), closely followed by the RMoE-style recurrent router ( 50 .75 ). ModuleFormer-style MI scores 50 .01 . DuoMI exceeds the strongest of these alternatives by 1.06 points. On this back-bone, directly regularizing how the two rounds use a shared pool yields a higher average score than optimizing input– expert mutual information within each round, sharing router parameters across rounds, or passing a routing state between them. 
+
+4.3. Ablation Studies Round-level and token-level constraints. Table 2 com-pares the contributions of the two constraints. Starting from the looped baseline score of 50 .08 , constraining only the dif-ference in aggregate expert usage between rounds ( G-only) raises the average to 50 .53 . Constraining only the degree of cross-round routing change for individual tokens ( D-band only) raises it to 51 .46 . The token-level constraint yields the larger gain on its own, but adding the G constraint improves the average further, to 51 .82 . Thus, even when token-level routing change is already controlled, explicitly limiting the dependence of aggregate expert usage on the round provides an additional benefit in this setting. 8DuoMI: Expert Reuse in Looped Transformers 
+
+Table 1. Benchmark comparison on 15 downstream tasks. All scores are percentages; higher is better. Bold indicates the best score in each column among the looped models. OLMoE baseline is shown in gray as an additional reference; its scores are bolded only when they attain the overall column maximum. Method Avg. ARC-C ARC-E BBH BoolQ COPA HellaS. LAMB. MMLU OBQA PIQA RACE SciQ SST-2 TQA Wino. OLMoE baseline 51.15 40.44 69.65 6.36 62.02 78.00 64.84 50.05 25.76 41.00 75.41 35.02 86.20 52.64 21.86 58.01 OLMoE-Loop baseline 50.08 39.08 69.02 6.34 56.79 75.00 62.55 48.17 24.61 43.60 75.79 35.31 86.10 51.72 20.89 56.20 OLMoE-Loop DuoMI 51.82 42.06 68.52 14.10 61.10 74.00 63.04 49.54 24.60 42.80 75.84 34.26 86.70 61.47 20.58 58.64                                        
+
+> ModuleFormer-style MI 50.01 39.33 67.47 7.66 62.02 71.00 60.95 48.24 26.58 40.40 74.43 34.93 86.20 53.10 19.97 57.93 Path-style shared router 50.76 39.59 68.64 7.39 59.66 79.00 62.01 50.24 24.60 38.20 74.43 34.93 86.70 58.72 20.01 57.22 RMoE-style recurrent router 50.75 39.16 68.27 12.10 63.18 79.00 61.67 50.40 25.99 41.00 74.97 35.79 83.80 49.31 20.08 56.59
+
+Table 2. Ablation study of Dual Mutual Information Regularization. Bold indicates the best score in each column among the looped models. OLMoE baseline is shown in gray as an additional reference; its scores are bolded only when they attain the overall column maximum. Method Avg. ARC-C ARC-E BBH BoolQ COPA HellaS. LAMB. MMLU OBQA PIQA RACE SciQ SST-2 TQA Wino. OLMoE baseline 51.15 40.44 69.65 6.36 62.02 78.00 64.84 50.05 25.76 41.00 75.41 35.02 86.20 52.64 21.86 58.01 OLMoE-Loop baseline 50.08 39.08 69.02 6.34 56.79 75.00 62.55 48.17 24.61 43.60 75.79 35.31 86.10 51.72 20.89 56.20 OLMoE-Loop DuoMI 51.82 42.06 68.52 14.10 61.10 74.00 63.04 49.54 24.60 42.80 75.84 34.26 86.70 61.47 20.58 58.64                                                         
+
+> G-only 50.53 41.98 70.62 5.76 61.10 73.00 62.78 49.33 24.85 41.60 75.19 34.07 86.30 50.80 19.87 60.77
+> D-band only 51.46 40.87 69.02 4.91 61.77 76.00 62.12 49.35 24.78 40.60 75.24 33.78 87.40 68.12 19.86 58.01 w/o Dlower bound 51.05 39.68 67.85 10.63 62.45 78.00 62.88 50.48 25.35 43.40 75.30 35.12 86.50 50.69 20.46 56.91 w/o Dupper bound 51.35 38.91 69.49 13.50 59.88 76.00 63.01 49.72 25.09 40.20 75.14 33.97 84.70 63.30 20.39 56.91
+
+Does token-level routing change require a two-sided con-straint? We retain the G constraint and remove either the lower or the upper bound on eD. Removing the lower bound leaves only a penalty for excessive cross-round change and yields an average score of 51 .05 . Removing the upper bound leaves only a penalty for insufficient change and yields 
+
+51 .35 . These scores are 0.77 and 0.47 points below the full model, respectively. In the settings tested, encouraging some change in expert selection while limiting excessive replacement therefore performs better on average than pe-nalizing either extreme alone. 
+
+4.4. Cross-Round Routing Analysis 
+
+Downstream scores do not reveal which routing decisions have changed. We therefore track both the soft statistics used in the training objective, eG and eD, and expert retention under actual Top-k routing. We compute all three quantities on the same groups and valid token positions. For group 
+
+b and shared expert pool j, we define token-level expert retention as 
+
+Otoken  
+
+> b,j
+
+= 1
+
+NbNbX
+
+> i=1
+
+|Sj, 1(xi) ∩ Sj, 2(xi)|
+
+k . (17) For example, under Top-8 routing, a token that retains two of its eight experts across rounds has a retention rate of 
+
+25% . This metric measures overlap between the experts actually selected and cannot be recovered directly from the soft statistic eD.Figure 3(a) shows that eG falls below 0.02 for both models by the end of training, but their trajectories differ. DuoMI crosses the threshold midway through training, while ag-gregate expert usage in the baseline remains more strongly dependent on the round for longer. Comparing only the final checkpoints would therefore understate the difference in routing behavior during training. At the token level, the difference is visible in both the soft routing distributions and the selected expert sets. In Fig-ure 3(b), the baseline’s eD peaks at approximately 0.70 ,whereas DuoMI’s peaks at approximately 0.47 and returns to the target band earlier. In our configuration, the logged values of eD indicate that the lower-bound penalty was ac-tive mainly within the first 100 training steps. Nevertheless, removing this bound lowers the average downstream score by 0.77 points (Table 2). We therefore retain it throughout training: after the initial steps, it serves as a safeguard that incurs no penalty unless token-level routing change falls below the lower threshold. Figure 3(c) shows that, by the end of training, the expert retention rate is approximately 10% for the baseline and 
+
+29% for DuoMI. Under Top-8 routing, this corresponds to an increase from fewer than one retained expert per token, on average, to approximately 2.3. Thus, in the regime where the baseline replaces nearly all of a token’s experts, DuoMI 9DuoMI: Expert Reuse in Looped Transformers 0 1k 10k 50k             
+
+> Training step
+> 0.005 0.01 0.02 0.05 0.1 0.2
+> G (bits)
+> Gmax = 0.02
+> 01k 10k 50k
+> Training step
+> 0.0 0.2 0.4 0.6 0.8
+> D (bits)
+> Dmin = 0.05
+> Dmax = 0.30
+> 01k 10k 50k
+> Training step
+> 010 20 30 40 50
+> Retention (%)
+> (a) (b) (c) OLMoE-Loop Baseline OLMoE-Loop DuoMI
+
+Figure 3. Cross-round routing trajectories for the OLMoE-Loop baseline and DuoMI under its default configuration. From left to right: round-level marginal mutual information eG, token-level conditional mutual information eD, and the fraction of Top-8 experts retained for the same token across rounds. Horizontal dashed lines mark the thresholds applied to the soft statistics during training. 
+
+retains more of them across rounds, while most experts selected in the second round still differ from those selected in the first. 
+
+4.5. Sensitivity to Constraint Thresholds and Regularization Strength Target band for token-level routing change. Starting from the default band [0 .05 , 0.30] , Table 3 varies one thresh-old or regularization coefficient at a time. With the upper bound fixed at 0.30 , raising the lower bound from 0.05 to 
+
+0.20 reduces the average score from 51 .82 to 51 .15 . With the lower bound fixed at 0.05 , upper bounds of 0.30 , 0.325 ,
+
+0.35 , and 0.40 yield average scores of 51 .82 , 51 .06 , 52 .03 ,and 51 .51 , respectively. Performance therefore does not vary monotonically as the upper bound is relaxed. The band [0 .05 , 0.35] yields the highest average in this sweep, exceeding the default by 0.21 points. This gain reflects a trade-off across tasks: in a direct comparison, the default band scores higher on nine tasks, the wider band scores higher on five, and the two tie on one. We therefore report 0.35 as the best-performing upper bound by average score in this sweep, rather than as a universally optimal choice. 
+
+Threshold and strength of the round-level constraint. 
+
+With the default target band for eD, tightening ˜gmax from 
+
+0.02 to 0.015 reduces the average score from 51 .82 to 51 .23 .Keeping the thresholds fixed and increasing λG from 0.1 to 
+
+1 yields an average of 51 .21 . Together with the G-only and 
+
+D-band only ablations, these results indicate that including the round-level constraint is beneficial in this configuration, but neither tightening its threshold nor increasing its penalty weight yields a further gain. The corresponding cross-round routing trajectories, including actual Top-8 expert retention under different threshold settings, are shown in Appendix Figure 4. 
+
+## 5. Conclusion 
+
+We propose Dual Mutual Information Regularization (DuoMI), which uses round-level marginal mutual infor-mation to limit the dependence of aggregate expert usage on the invocation round, and token-level conditional mutual information to encourage the average degree of cross-round routing change to remain within a prescribed interval. It also uses conditional mutual information given the token to keep the average change in routing within a target range. Both terms are computed from router outputs during training, add no model parameters, and leave sparse top-k routing unchanged at inference. On a looped OLMoE backbone that shares experts between paired adjacent layers, DuoMI raised the average score across 15 downstream tasks from 
+
+50 .08% to 51 .82% , a gain of 1.74 percentage points over the looped baseline. The full method outperformed vari-ants that used either constraint alone, and removing either bound on token-level routing change also reduced the aver-age score. These results suggest that, in the architecture we studied, encouraging similar expert usage across rounds at the aggregate level is compatible with allowing individual tokens to change which experts they use. Our compute bud-get limited evaluation to a looped backbone derived from OLMoE-1B-7B. Whether the gains generalize to other open-source architectures or larger models remains to be tested. Promising future directions include: (i) formulating mutual information constraints on expert routing when a shared pool is used across more than two rounds, and (ii) devel-oping new looped Transformer architectures whose rounds differ by design, so that the architecture can better support the behaviors targeted by new training objectives. 10 DuoMI: Expert Reuse in Looped Transformers 
+
+Table 3. Sensitivity to regularization thresholds and weight. The default DuoMI setting uses ˜gmax = 0 .02 , [ ˜dmin , ˜dmax ] = [0 .05 , 0.30] ,and λG = 0 .1. Intervals denote target bands for eD. Bold highlights the top two entries in each column among the looped models, including ties at the cutoff. OLMoE baseline is shown in gray as an additional reference; its scores are bolded only when they attain the overall column maximum. Method / Setting Avg. ARC-C ARC-E BBH BoolQ COPA HellaS. LAMB. MMLU OBQA PIQA RACE SciQ SST-2 TQA Wino. OLMoE baseline 51.15 40.44 69.65 6.36 62.02 78.00 64.84 50.05 25.76 41.00 75.41 35.02 86.20 52.64 21.86 58.01 OLMoE-Loop baseline 50.08 39.08 69.02 6.34 56.79 75.00 62.55 48.17 24.61 43.60 75.79 35.31 86.10 51.72 20.89 56.20 OLMoE-Loop DuoMI 51.82 42.06 68.52 14.10 61.10 74.00 63.04 49.54 24.60 42.80 75.84 34.26 86.70 61.47 20.58 58.64 
+
+˜gmax = 0 .02 
+
+eD ∈ [0 .20 , 0.30] 51.15 40.27 69.19 13.42 62.20 73.00 62.46 49.97 25.96 40.00 74.92 32.82 86.20 59.86 19.06 57.93 
+
+˜gmax = 0 .02 
+
+eD ∈ [0 .05 , 0.35] 52.03 40.61 68.73 9.89 60.76 77.00 62.64 49.78 24.85 42.80 75.35 33.97 86.00 70.53 19.84 57.70 
+
+˜gmax = 0 .02 
+
+eD ∈ [0 .05 , 0.325] 51.06 39.93 67.38 5.01 61.04 71.00 62.91 50.30 25.66 42.60 76.39 34.26 85.50 66.54 18.60 58.80 
+
+˜gmax = 0 .02 
+
+eD ∈ [0 .05 , 0.40] 51.51 39.68 67.00 7.65 62.94 78.00 62.55 50.46 25.61 43.00 74.37 34.64 85.90 63.65 20.46 56.67 
+
+˜gmax = 0 .015 
+
+eD ∈ [0 .05 , 0.30] 51.23 40.44 67.85 12.81 62.48 73.00 62.80 49.74 25.32 40.20 75.19 35.02 88.70 59.06 18.95 56.91 
+
+˜gmax = 0 .02 , λ G = 1 
+
+eD ∈ [0 .05 , 0.30] 51.21 39.33 67.68 11.75 61.77 78.00 62.51 49.80 26.81 41.60 75.08 34.74 84.70 55.28 20.47 58.64 
+
+11 DuoMI: Expert Reuse in Looped Transformers 
+
+## References 
+
+Bae, S., Fisch, A., Harutyunyan, H., Ji, Z., Kim, S., and Schuster, T. Relaxed Recursive Transformers: Effec-tive parameter sharing with layer-wise LoRA. In Inter-national Conference on Learning Representations , pp. 34282–34327, 2025a. Bae, S., Kim, Y., Bayat, R., Kim, S., Ha, J., Schuster, T., Fisch, A., Harutyunyan, H., Ji, Z., Courville, A., and Yun, S.-Y. Mixture-of-Recursions: Learning dynamic recursive depths for adaptive token-level computation. In Advances in Neural Information Processing Systems ,volume 38, pp. 96572–96617. Curran Associates, Inc., 2025b. doi: 10.52202/085713-3229. Chen, W., Li, T., Huang, W., Yin, Y., Shang, L., and Qin, C. LoopMoE: Unifying iterative computation with Mixture-of-Experts for language modeling. In Proceedings of the 2026 Conference on Empirical Methods in Natural Language Processing , pp. 49144–49159. Association for Computational Linguistics, 2026a. ISBN 979-8-89176-459-0. doi: 10.18653/2026.emnlp-main.2160. Chen, Y., Gu, N., Shang, J., Zhang, Z., Feng, Y., Sheng, J., Liu, T., Wang, S., Sun, Y., Wu, H., and Wang, H. Mixture of Universal Experts: Scaling virtual width via depth-width transformation. arXiv preprint arXiv:2603.04971 ,2026b. Chen, Z., Shen, Y., Ding, M., Chen, Z., Zhao, H., Learned-Miller, E. G., and Gan, C. Mod-Squad: Designing mix-tures of experts as modular multi-task learners. In Pro-ceedings of the IEEE/CVF Conference on Computer Vi-sion and Pattern Recognition (CVPR) , pp. 11828–11837, 2023. Clark, C., Lee, K., Chang, M.-W., Kwiatkowski, T., Collins, M., and Toutanova, K. BoolQ: Exploring the surprising difficulty of natural yes/no questions. In Proceedings of the 2019 Conference of the North American Chapter of the Association for Computational Linguistics: Hu-man Language Technologies, Volume 1 (Long and Short Papers) , pp. 2924–2936. Association for Computational Linguistics, 2019. doi: 10.18653/v1/N19-1300. Clark, P., Cowhey, I., Etzioni, O., Khot, T., Sabharwal, A., Schoenick, C., and Tafjord, O. Think you have solved question answering? try ARC, the AI2 reasoning chal-lenge. arXiv preprint arXiv:1803.05457 , 2018. Cover, T. M. and Thomas, J. A. Elements of Information Theory . John Wiley & Sons, second edition, 2006. ISBN 9780471241959. doi: 10.1002/047174882X. Csord´ as, R., Irie, K., Schmidhuber, J., Potts, C., and Man-ning, C. D. MoEUT: Mixture-of-Experts Universal Trans-formers. In Advances in Neural Information Process-ing Systems , volume 37, pp. 28589–28614. Curran Asso-ciates, Inc., 2024. doi: 10.52202/079017-0897. Dehghani, M., Gouws, S., Vinyals, O., Uszkoreit, J., and Kaiser, Ł. Universal Transformers. In International Conference on Learning Representations , 2019. Dong, T., Liu, Y., Zhou, J., Wu, X., Zhao, X., Wang, H., Liu, H., Xu, L., Wang, L., Luo, W., Zhu, S., and Xiong, D. SARA: Unlocking multilingual knowledge in Mixture-of-Experts via semantically anchored routing alignment. In 
+
+Findings of the Association for Computational Linguis-tics: ACL 2026 , pp. 2830–2846. Association for Com-putational Linguistics, 2026. ISBN 979-8-89176-395-1. doi: 10.18653/v1/2026.findings-acl.136. Fedus, W., Zoph, B., and Shazeer, N. Switch Transformers: Scaling to trillion parameter models with simple and ef-ficient sparsity. Journal of Machine Learning Research ,23(120):1–39, 2022. Geiping, J., McLeish, S., Jain, N., Kirchenbauer, J., Singh, S., Bartoldson, B. R., Kailkhura, B., Bhatele, A., and Goldstein, T. Scaling up test-time compute with latent reasoning: A recurrent depth approach. In Advances in Neural Information Processing Systems , volume 38, pp. 41340–41391. Curran Associates, Inc., 2025. doi: 10.52202/085713-1380. Gu, Z., Likhomanenko, T., Thilak, V., Ramapuram, J., and Jaitly, N. Path-constrained Mixture-of-Experts. In Third Conference on Language Modeling , 2026. He, D., Li, P., Chang, D., Meng, Q., Yin, L., and Liu, S. Looping beyond twice: A scalable recipe for looped Mixture-of-Experts. arXiv preprint arXiv:2610.01153 ,2026. Hendrycks, D., Burns, C., Basart, S., Zou, A., Mazeika, M., Song, D., and Steinhardt, J. Measuring massive multitask language understanding. In International Conference on Learning Representations , 2021. Hu, R., Cao, Y., Kong, B., Sun, M., and Yuan, K. Syn-ergistic intra- and cross-layer regularization losses for MoE expert specialization. In Proceedings of the 43rd International Conference on Machine Learning , volume 306 of Proceedings of Machine Learning Research , pp. 44561–44589. PMLR, 2026. Hua, E., Hong, X., Wu, B., Jiang, C., Hou, H., Gu, Y., Wang, H., Zeng, Q., Zhang, M., Ding, N., Guo, Q., Sun, Y., Qi, B., and Zhou, B. Meta Expert: Cross-layer expert sharing for storage- and retrieval-efficient MoE. arXiv preprint arXiv:2610.27598 , 2026. 12 DuoMI: Expert Reuse in Looped Transformers 
+
+Jaggi, M. Tying the loop – tied expert layers in Mixture-of-Experts language models. arXiv preprint arXiv:2606.16825 , 2026. Jeddi, A., Ciccone, M., and Taati, B. LoopFormer: Elastic-depth Looped Transformers for latent reasoning via short-cut modulation. In International Conference on Learning Representations , pp. 47529–47546, 2026. Joshi, M., Choi, E., Weld, D., and Zettlemoyer, L. Trivi-aQA: A large scale distantly supervised challenge dataset for reading comprehension. In Proceedings of the 55th Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers) , pp. 1601–1611. Association for Computational Linguistics, 2017. doi: 10.18653/v1/P17-1147. Lan, Z., Chen, M., Goodman, S., Gimpel, K., Sharma, P., and Soricut, R. ALBERT: A lite BERT for self-supervised learning of language representations. In International Conference on Learning Representations , 2020. Lee, R., Biloki, J., Hu, E. J., and May, J. Sparse layers are critical to scaling looped language models. In Advances in Neural Information Processing Systems , 2026. To appear. Lepikhin, D., Lee, H., Xu, Y., Chen, D., Firat, O., Huang, Y., Krikun, M., Shazeer, N., and Chen, Z. GShard: Scaling giant models with conditional computation and automatic sharding. In International Conference on Learning Rep-resentations , 2021. Lin, J. Divergence measures based on the Shannon entropy. 
+
+IEEE Transactions on Information Theory , 37(1):145– 151, 1991. doi: 10.1109/18.61115. Molodtsov, G., Miasnikov, A., and Beznosikov, A. Hierar-chical Mixture-of-Experts with two-stage optimization. In Workshop on Weight-Space Symmetries at the 43rd International Conference on Machine Learning , 2026. Muennighoff, N., Soldaini, L., Groeneveld, D., Lo, K., Mor-rison, J., Min, S., Shi, W., Walsh, P., Tafjord, O., Lambert, N., Gu, Y., Arora, S., Bhagia, A., Schwenk, D., Wadden, D., Wettig, A., Hui, B., Dettmers, T., Kiela, D., Farhadi, A., Smith, N. A., Koh, P. W., Singh, A., and Hajishirzi, H. OLMoE: Open Mixture-of-Experts language models. In 
+
+International Conference on Learning Representations ,pp. 62061–62121, 2025. Pan, B., Shen, Y., Liu, H., Mishra, M., Zhang, G., Oliva, A., Raffel, C., and Panda, R. Dense training, sparse inference: Rethinking training of Mixture-of-Experts language mod-els. arXiv preprint arXiv:2404.05567 , 2024. Penedo, G., Kydl´ ıˇ cek, H., Ben Allal, L., Lozhkov, A., Mitchell, M., Raffel, C., von Werra, L., and Wolf, T. The FineWeb datasets: Decanting the web for the finest text data at scale. In Advances in Neural Information Pro-cessing Systems , volume 37, pp. 30811–30849. Curran Associates, Inc., 2024. doi: 10.52202/079017-0970. Qiu, E. S., Acikalin, U. U., Lovelace, J., Belardi, C., Mulchandani, A. B., Gomes, C. P., and Weinberger, K. Q. MoRE: Mixture of Reused Experts. In Third Conference on Language Modeling , 2026a. Qiu, J., Chen, Z., Hu, X., Wang, S., Zhang, H., Zhang, S., Li, C., Shi, B., and Tian, Q. HERO-MoE: Historical ex-pert routing with scale-preserving fusion. arXiv preprint arXiv:2609.32581 , 2026b. Qiu, Z., Huang, Z., Cheng, S., Zhou, Y., Wang, Z., Titov, I., and Fu, J. Layerwise recurrent router for Mixture-of-Experts. In International Conference on Learning Representations , pp. 14179–14205, 2025. Shazeer, N., Mirhoseini, A., Maziarz, K., Davis, A., Le, Q., Hinton, G., and Dean, J. Outrageously large neural networks: The sparsely-gated Mixture-of-Experts layer. In International Conference on Learning Representations ,2017. Shen, Y., Zhang, Z., Cao, T., Tan, S., Chen, Z., and Gan, C. ModuleFormer: Modularity emerges from Mixture-of-Experts. arXiv preprint arXiv:2306.04640 , 2023. Suzgun, M., Scales, N., Sch¨ arli, N., Gehrmann, S., Tay, Y., Chung, H. W., Chowdhery, A., Le, Q., Chi, E., Zhou, D., and Wei, J. Challenging BIG-Bench tasks and whether chain-of-thought can solve them. In Findings of the As-sociation for Computational Linguistics: ACL 2023 , pp. 13003–13051. Association for Computational Linguistics, 2023. doi: 10.18653/v1/2023.findings-acl.824. Wang, S., Ma, C., Hariri, M., Ganguly, D., Yang, W., Tong, X., Liu, Q., Han, X., and Chaudhary, V. How to loop MoE: Flatten the experts, untie the attention. arXiv preprint arXiv:2609.35751 , 2026. Wang, Z., Pan, R., Yao, J., Csord´ as, R., Li, L., Yin, L., Wu, J., Zhang, T., Li, M., and Liu, S. Chain-of-Experts: Un-locking the communication power of Mixture-of-Experts models. arXiv preprint arXiv:2506.18945 , 2025. Wu, C., Shuai, Z., Tang, Z., Wang, L., and Shen, L. Dy-namic modeling of patients, modalities and tasks via multi-modal multi-task mixture of experts. In Inter-national Conference on Learning Representations , pp. 91267–91281, 2025. 13 DuoMI: Expert Reuse in Looped Transformers 
+
+Xie, Y., Dai, H., Chen, M., Dai, B., Zhao, T., Zha, H., Wei, W., and Pfister, T. Differentiable Top-k with optimal trans-port. In Advances in Neural Information Processing Sys-tems , volume 33, pp. 20520–20531. Curran Associates, Inc., 2020. 14 DuoMI: Expert Reuse in Looped Transformers 
+
+## A. Theoretical Properties of Dual Mutual Information 
+
+Throughout this section, we fix a statistical group b containing Nb > 0 valid token positions and a shared expert pool j. All logarithms are taken to base 2.
+
+A.1. Conditional Mutual Information and Expert Replacement 
+
+We prove that, under the uniform distributions over hard Top-k selections in Eq. (1), the conditional mutual information 
+
+Db,j is exactly the mean fraction of experts replaced between rounds. Fix a token-context pair xi. For brevity, write Sr = Sj,r (xi) and qr = qj,r (· | xi) for r ∈ { 1, 2}. Both sets have size k.Let mi = |S1 ∩ S2| and u = ( q1 + q2)/2. For an expert selected in both rounds, q1(e) = q2(e) = u(e) = 1 /k , so its contribution to either KL divergence is zero. For an expert selected only in round 1, q1(e) = 1 /k and u(e) = 1 /(2 k). There are k − mi such experts, giving 
+
+KL 2(q1∥u) = k − mi
+
+k log 2
+
+ 1/k 
+
+1/(2 k)
+
+
+
+= 1 − mi
+
+k . (18) The same calculation for round 2 gives KL 2(q2∥u) = 1 − mi/k . Their average is therefore JSD 2(q1, q 2) = 1 − mi/k .Averaging over the valid token positions yields 
+
+Db,j = 1
+
+NbNbX
+
+> i=1
+
+
+
+1 − |Sj, 1(xi) ∩ Sj, 2(xi)|
+
+k
+
+
+
+= 1 − Otoken  
+
+> b,j
+
+, (19) where Otoken  
+
+> b,j
+
+is the hard expert retention rate defined in Eq. (17). This identity relies on assigning equal mass to each of the k selected experts. The soft routing distributions used during training instead assign probabilities according to the router logits over all K experts. Consequently, 1 − eDb,j cannot be interpreted as the fraction of Top-k experts retained. 
+
+A.2. Relation Between Marginal and Conditional Mutual Information 
+
+Under the empirical distribution in Eq. (2), the round R is sampled uniformly from {1, 2} independently of the token position X. Expanding I(R; X, E ) in two orders by the chain rule for mutual information (Cover & Thomas, 2006) gives 
+
+I(R; X) + I(R; E | X) = I(R; E) + I(R; X | E). (20) Since I(R; X) = 0 , substituting Gb,j = I(R; E) and Db,j = I(R; E | X) yields 
+
+Db,j − Gb,j = I(R; X | E) ≥ 0. (21) Moreover, Db,j = H(R | X) − H(R | X, E ) ≤ H(R | X) = 1 bit. Together with the nonnegativity of Gb,j , this proves 
+
+0 ≤ Gb,j ≤ Db,j ≤ 1. (22) The gap in Eq. (21) has a direct interpretation: it measures how much additional information the token position provides about the round once the expert identity is known. For example, an expert may be selected equally often in both rounds but serve different tokens in each. Such changes can cancel in the aggregate expert counts while remaining visible in the token-level comparison. The same proof applies when E is sampled from the soft distribution pj,r (· | X): replacing qj,r with pj,r changes the conditional distribution of E, but leaves R uniform and independent of X. Hence the soft statistics used for training also satisfy 0 ≤ eGb,j ≤ eDb,j ≤ 1.
+
+## B. Experimental and Implementation Details 
+
+B.1. Model Architecture, Pretraining, and Evaluation Architecture. Our looped backbone is derived from OLMoE-1B-7B (Muennighoff et al., 2025). Numbering the 16 
+
+Transformer layers from 1 to 16 , layers 1, 2, 15 , and 16 each have their own expert pool. The middle 12 layers form six 15 DuoMI: Expert Reuse in Looped Transformers 
+
+pairs: 
+
+(3 , 4) , (5 , 6) , (7 , 8) , (9 , 10) , (11 , 12) , (13 , 14) .
+
+Within each pair, the earlier layer is round 1 and the later layer is round 2. The two layers share the parameters of all 
+
+64 expert FFNs, while their attention, router, and normalization parameters remain independent. Each invocation selects 
+
+8 experts per token. Thus, the 16 layers contain 10 distinct expert pools, of which M = 6 are invoked twice and enter the DuoMI objective. Counting shared weights only once, the looped backbone has approximately 4.5 billion trainable parameters, with approximately 1.3 billion parameters active per token. 
+
+Pretraining. We train the looped models from scratch in MindSpeed-LLM using the official sample-100BT subset of FineWeb-Edu v1.4.0 (Penedo et al., 2024). Each optimizer update processes a global batch of 512 sequences of length 
+
+4,096 . Over 50 ,000 updates, this corresponds to 
+
+50 ,000 × 512 × 4,096 = 104 ,857 ,600 ,000 
+
+training token positions. This is the number of positions processed, before excluding masked positions; it is not a count of unique corpus tokens. 
+
+Downstream evaluation. All models use the same evaluation protocol. The 15 benchmarks in Table 1 use three scoring metrics: • Normalized accuracy: ARC-Challenge, ARC-Easy, HellaSwag, OpenBookQA, PIQA, and SciQ. • Accuracy: BoolQ, COPA, LAMBADA ( lambada openai ), MMLU, RACE, SST-2, and WinoGrande. • Exact match: BBH and TriviaQA. We express each task score as a percentage and compute the reported average as the unweighted arithmetic mean of the 15 
+
+scores. Each task therefore has equal weight regardless of its evaluation set size. 
+
+B.2. Computation of the DuoMI Objective Statistical groups and token alignment. Each mutual information estimate uses a fixed group of eight training sequences. Groups are formed within a single microstep, i.e., one forward and backward pass before the optimizer update. For example, with a local microbatch of two sequences, four data-parallel ranks contribute two sequences each to the same group. At sequence length 4,096 , a group contains at most 32 ,768 valid positions. We exclude padding and positions masked out of the language-modeling loss and use exactly the same valid positions in both rounds. Alignment is by sequence and token position, so it does not require the hidden states at the two layers to be identical. 
+
+Computing the two statistics. We obtain the router logits before expert-parallel dispatch, so dispatching a token to multiple selected experts does not cause that token to be counted multiple times. For a fixed group b and pool j, let 
+
+pi,r = softmax( zj,r (xi)/τ ) denote the auxiliary distribution over all 64 experts. The quantities needed from each rank are the number of valid positions, the sum of the routing distributions in each round, and the sum of the per-token divergences. After summing these contributions over the ranks in the group, write 
+
+sr =
+
+> Nb
+
+X
+
+> i=1
+
+pi,r , u =
+
+> Nb
+
+X
+
+> i=1
+
+JSD 2(pi, 1, p i, 2). (23) The two group statistics are then 
+
+eGb,j = JSD 2
+
+ s1
+
+Nb
+
+, s2
+
+Nb
+
+
+
+, eDb,j = uNb
+
+. (24) In particular, computing a separate marginal JSD on each rank and then averaging those values would not, in general, recover 
+
+eGb,j .16 DuoMI: Expert Reuse in Looped Transformers 
+
+Penalty and reduction. We use τ = 1 . The default marginal threshold is egmax = 0 .02 bits, the conditional target band is 
+
+[ edmin , edmax ] = [0 .05 , 0.30] bits, and the three squared hinge penalties have weights λG = λL = λU = 0 .1. We evaluate the penalty Φb,j in Eq. (14) separately for each group and shared pool. A global batch of 512 sequences contains 512 /8 = 64 
+
+statistical groups. The contribution of DuoMI to one optimizer update is therefore 
+
+LDuoMI ,t = wt
+
+64 × 6
+
+X
+
+> b∈G t
+> 6
+
+X
+
+> j=1
+
+Φb,j . (25) The order of operations matters: a threshold violation in one group or pool incurs a penalty even if averaging the statistics across the entire update would place them inside the target region. The auxiliary distributions are used only for this training objective. Expert dispatch and output weighting continue to use the original sparse Top-8 router. 
+
+## C. Routing Dynamics Across Constraint Settings 
+
+Figure 4 complements the downstream scores in Table 3 with routing trajectories from the same threshold sweep. Each row varies one threshold and includes both the unregularized OLMoE-Loop baseline and the default DuoMI run as references. The first two columns show the soft statistics used in the training objective. The third shows the fraction of the eight experts selected for a token in round 1 that are selected again for that token in round 2.Raising the lower bound on eD from 0.05 to 0.20 produces trajectories close to the default run in panels (a)–(c). The two runs differ slightly in eD near the end of training, but their hard retention curves nearly coincide. These aggregate curves do not establish how often the lower-bound penalty was active: the penalty is evaluated separately for each group and pool before averaging. Varying the upper bound on eD produces a clearer change in actual expert selection. In panels (e) and (f), a higher upper bound generally allows greater token-level divergence and yields lower retention after the early training phase. At the end of training, retention is approximately 29% with the default upper bound of 0.30 , compared with approximately 22% with an upper bound of 0.40 . Downstream scores do not follow the same ordering: the intermediate upper bound of 0.35 gives the highest average score in this sweep (Table 3). Thus, increasing hard expert retention is not itself the downstream objective. Finally, tightening egmax from 0.02 to 0.015 slightly lowers eG over part of training in panel (g), while eD and hard retention remain close to the default trajectories in panels (h) and (i). In this comparison, the clearest change is in aggregate expert usage across rounds, with little change in how many experts an individual token retains. 17 DuoMI: Expert Reuse in Looped Transformers 0 1k 10k 50k 
+
+Training step    
+
+> 0.005 0.01 0.02 0.05 0.1 0.2
+> G (bits)
+> 01k 10k 50k
+
+Training step    
+
+> 0.0 0.2 0.4 0.6 0.8
+> D (bits)
+> 01k 10k 50k
+
+Training step    
+
+> 010 20 30 40 50
+> Retention (%)
+> 01k 10k 50k
+
+Training step    
+
+> 0.005 0.01 0.02 0.05 0.1 0.2
+> G (bits)
+> 01k 10k 50k
+
+Training step    
+
+> 0.0 0.2 0.4 0.6 0.8
+> D (bits)
+> 01k 10k 50k
+
+Training step    
+
+> 010 20 30 40 50
+> Retention (%)
+> 01k 10k 50k
+
+Training step    
+
+> 0.005 0.01 0.02 0.05 0.1 0.2
+> G (bits)
+> 01k 10k 50k
+
+Training step    
+
+> 0.0 0.2 0.4 0.6 0.8
+> D (bits)
+> 01k 10k 50k
+
+Training step 
+
+> 010 20 30 40 50
+> Retention (%)
+
+(a) (b) (c) (d) (e) (f) (g) (h) (i) 
+
+OLMoE-Loop Baseline OLMoE-Loop DuoMI 
+
+G = 0.02, 0.2 < D < 0.3 
+
+OLMoE-Loop Baseline OLMoE-Loop DuoMI 
+
+G = 0.02, 0.05 < D < 0.35 G = 0.02, 0.05 < D < 0.325 G = 0.02, 0.05 < D < 0.4 
+
+OLMoE-Loop Baseline OLMoE-Loop DuoMI 
+
+G = 0.015, 0.05 < D < 0.3 
+
+Figure 4. Cross-round routing under different constraint thresholds. Columns show, from left to right, round-level marginal mutual information eG (bits), token-level conditional mutual information eD (bits), and hard Top-8 expert retention (%). The orange dashed and blue solid curves denote the OLMoE-Loop baseline and default DuoMI configuration, respectively. Panels (a)–(c) raise edmin from 0.05 to 
+
+0.20 ; panels (d)–(f) compare edmax ∈ { 0.30 , 0.325 , 0.35 , 0.40 }; and panels (g)–(i) lower egmax from 0.02 to 0.015 . All other thresholds and penalty weights remain at their default values. 
+
+18
