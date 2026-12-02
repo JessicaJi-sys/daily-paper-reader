@@ -48,17 +48,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-01</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-02</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 7 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 3 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>0</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>7</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>3</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-01 08:56:42 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-02 15:48:30 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,7 +69,7 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>今日速读 7 篇，聚焦分布偏移与 CLIP 专家混合模型，暂无精读。最值得看的是《A Unified View of Distribution Shift》梳理从经典方法到基础模型的统一视角（7.0/10），以及 CLIP-FMoE 用融合专家提升 CLIP 可扩展性。普通读者可先读前者建立框架，再按兴趣跟进 MoE 方向。</p>
+<p>今日速读 3 篇（均 6.0 分、无精读），聚焦 MoE 高效化与 OOD 泛化两条主线。最值得看的是 LoRA-MoE 用“正交性”兼顾专家多样性与专精化，以及 KEEP 对 MoE 专家做动态稀疏化以降本。普通读者可先读这两篇的方法与实验设置，再判断是否值得投入精读。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -91,12 +91,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">速读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">7 篇</strong>
+    <strong class="dpr-home-dashboard-count">3 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="A Unified View of Distribution Shift in Machine Learning: From Classical Foundations to Foundation Models">A Unified View of Distribution Shift in Machine Learning: From Classical Foundations to Foundation Models</span></li><li><span class="dpr-home-dashboard-paper-title" title="CLIP-FMoE: Scalable CLIP via Fused Mixture-of-Experts with Enforced Specialization">CLIP-FMoE: Scalable CLIP via Fused Mixture-of-Experts with Enforced Specialization</span></li><li><span class="dpr-home-dashboard-paper-title" title="DuoMI: Dual Mutual Information Regularization for Expert Reuse in Looped Transformers">DuoMI: Dual Mutual Information Regularization for Expert Reuse in Looped Transformers</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Collaboration through Diversity and Specialization via Orthogonality for Improved LoRA-based MoE">Collaboration through Diversity and Specialization via Orthogonality for Improved LoRA-based MoE</span></li><li><span class="dpr-home-dashboard-paper-title" title="KEEP: Dynamic Expert Sparsification for Mixture-of-Experts Models">KEEP: Dynamic Expert Sparsification for Mixture-of-Experts Models</span></li><li><span class="dpr-home-dashboard-paper-title" title="OOD Generalization using Confidence Aware Multi-Teacher Knowledge Distillation">OOD Generalization using Confidence Aware Multi-Teacher Knowledge Distillation</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">ood-inv <strong>4</strong></span><span class="dpr-home-dashboard-tag">ddi-moe <strong>3</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">ddi-moe <strong>2</strong></span><span class="dpr-home-dashboard-tag">ood-inv <strong>1</strong></span></div>
 </section>
 </div>
 

@@ -1,0 +1,640 @@
+Title: KEEP: Dynamic Expert Sparsification for Mixture-of-Experts Models
+
+URL Source: https://arxiv.org/pdf/2611.36547v1
+
+Published Time: Mon, 30 Nov 2026 03:40:38 GMT
+
+Number of Pages: 25
+
+Markdown Content:
+# KEEP: D YNAMIC EXPERT SPARSIFICATION FOR MIXTURE -OF -E XPERTS MODELS 
+
+Maximilian Kleinegger 1 2 Dan Alistarh 2
+
+ABSTRACT 
+
+Expert pruning, the process of removing a subset of routed experts from a Mixture-of-Experts (MoE) model, is a popular way to reduce the size of MoE models. However, currently, state-of-the-art methods fail to push beyond the 50% sparsity mark without significant accuracy degradation. Specifically, past this mark, models usually become task-specific or collapse in accuracy. In this paper, we show that this accuracy degradation is linked to their pruning objective being static , that is, independent of the specific user prompt. We find that expert importance is concentrated within individual prompts but varies across prompts, domains, and between prefill and decoding. Motivated by this observation, we propose KEEP , which dynamically selects experts for each request. KEEP runs prefill on the full model and uses its routing information with a lightweight, offline-calibrated linear predictor to select the experts retained for decoding. Furthermore, we co-design a serving engine that places the kept set across GPU, host memory and disk, so that decoding never reads from disk. We show that KEEP can successfully push beyond the 50% sparsity barrier while remaining accurate and being deployable: across three MoEs from 35B to 749B parameters, KEEP retains ≥99% of dense accuracy at 50% sparsity and 90–97% at 75%, outperforming static pruning methods. Across devices and models, KEEP enables decoding fully on GPU or GPU+host where this was previously not possible, and increases decoding throughput by up to 3 × compared to specialized MoE serving engines such as FreeToken, as well as the widely adopted llama.cpp. Code is available at 
+
+https://github.com/IST-DASLab/keep-engine 
+
+1 INTRODUCTION 
+
+Recent advances in Large Language Models (LLMs), partic-ularly in coding performance, have increased the popularity of local AI systems (Jiang et al., 2026; Bajoria et al., 2026), which allow users to run powerful models on inexpensive hardware. Yet, executing those models on such devices is still very cumbersome, as strong models exceed hundreds of billions of parameters (OpenAI, 2025; Qwen Team, 2026b; DeepSeek-AI et al., 2025; Guo et al., 2025; DeepSeek-AI et al., 2026b; Kimi Team et al., 2026b;a; GLM-5-Team et al., 2026). This forces the community to either rely on large private vendors’ APIs, or invest heavily in cloud or private infrastructure. Consequently, this limits model choice and capabilities, as well as raising privacy concerns. The current prevailing model architecture, called Sparsely-Gated Mixture-of-Experts (MoE) (Shazeer et al., 2017), is designed to be very efficient for inference by only ac-tivating a fraction of parameters, at the cost of massive memory requirements. Compression methods address this   
+
+> 1TU Wien, Vienna, Austria 2Institute of Science and Technol-ogy Austria (ISTA), Vienna, Austria. Correspondence to: Maxim-ilian Kleinegger <maximilian.kleinegger@ista.ac.at >.
+> Preprint.
+
+challenge through quantization , e.g. (Frantar et al., 2022; Lin et al., 2024) or various pruning techniques (Frantar & Alistarh, 2023; Sun et al., 2024; Lasby et al., 2026). How-ever, whether by low-bit quantization or sparsity, pushing towards very low memory footprints induces clear trade-offs between size and accuracy. A clear example in the context of expert pruning, which is the focus of our paper, is that of REAP, a current state-of-the-art approach (Lasby et al., 2026): when pruning more than 50% of experts, as required for local deployment of large models, the method only provides reasonable accuracy for specific domains , correlated with the calibration data (e.g., coding tasks), but clearly drops quality across general tasks (e.g., knowledge-intensive tasks). In this paper, we take a different approach to MoE pruning. We ask whether MoEs can be dynamically sparsified at run-time, based on their input prompt , to strictly improve the accuracy-size trade-off, while keeping latency low. From the systems’ perspective, we start from the idea of stream-ing model experts directly from RAM or SSD when neces-sary (Xue et al., 2025; Cao et al., 2025; Tang et al., 2024; Yang et al., 2026c), but only selecting the subset that is relevant to the current task. Thus, we aim for an algorithm-system co-design that can adapt to any memory budget (e.g. arXiv:2611.36547v1 [cs.LG] 26 Nov 2026 Dynamic Expert Sparsification for MoEs 
+
+GPU and GPU-plus-host memory), while maximizing accu-racy in a dynamic, task-specific manner. We begin with a thorough investigation of expert activation behaviour across models and domains. We find that models’ expert activation patterns are sparse, especially with increas-ing parameter count: roughly, for any task, the answer is generated by only 50% of all experts. We introduce KEEP (Keep the Experts) an algorithm-system co-design which adaptively sparsifies experts of a MoE, based on the input prompt, to ensure that memory constraints are met. KEEP can be orthogonally combined with other optimizations, such as quantization. Our contributions are as follows: 1. KEEP Algorithm. We propose an algorithm that dy-namically sparsifies MoE decoding based on the expert activation patterns during the prefill stage. Precisely, during an offline calibration phase, we capture LLM outputs and the respective expert activation patterns during prefill, as well as the importance of experts dur-ing decoding. We continue by training a lightweight predictor between the prefill activation patterns and the most important experts during decoding. While serving, we capture the expert activation patterns dur-ing prefill, which are then used to predict and rank the most important experts for decoding. The remaining experts are ultimately masked out, restricting decoding to our sparsified set. 2. KEEP System. Furthermore, we propose a system ac-companying our algorithm. Our system works by track-ing the activated experts during prefill, and distributing the retained experts based on importance across GPU and host memory. Via optimized prefill and decoding phases, we enable inference on memory-restricted sys-tems. Our system is built on top of FreeToken (Yang et al., 2026c), allowing to reuse existing optimization techniques such as quantization or more advanced sys-tem optimizations. We experimentally validate our design on two recent open model families (Qwen and DeepSeek) across multiple benchmarks covering math, reasoning, knowledge, and cod-ing, as well as agentic tasks for the latest Qwen model. Overall, we show that KEEP manages to recover ≥ 99% of the full-model performance at 50% sparsity across domains and over 90% of full-model performance at high (75%) spar-sity levels. Furthermore, KEEP enables either decode on GPU+host or full GPU enabling decoding speedups up to 
+
+3× with negligible overhead during prefill. 
+
+2 RELATED WORK 
+
+Compression. Quantization and pruning are standard approaches to reduce the memory footprint of LLMs. Widely adopted methods include GPTQ (Frantar et al., 2022) and AWQ (Lin et al., 2024) for scalar quantiza-tion, as well as SparseGPT (Frantar & Alistarh, 2023) and Wanda (Sun et al., 2024) for unstructured pruning. The compression rates of those methods are often insufficient for memory-constrained deployment. Stronger quantization can be achieved through more complex methods, such as QuIP# (Tseng et al., 2024), AQLM (Egiazarian et al., 2024) and QTIP (Tseng et al., 2025). However, those methods also struggle to fully recover model performance at very low bitwidths ( ≤ 2 bits per parameter). For structured pruning of experts, tailored approaches such as EASY-EP (Dong et al., 2025), REAP (Lasby et al., 2026), DiEP (Bai et al., 2025), EvoESAP (Liu et al., 2026) and EvoPess (Sieberling et al., 2025) were proposed. However, these methods still struggle to push beyond expert sparsity levels of 50%: either accuracy drops across domains, or the remaining model tends to perform well only across a specific set of tasks that are correlated with the calibration data. Therefore, with current methods, there is a clear accuracy-size trade-off, where we trade model quality for the ability to run models on-device. Our work does not remove this limitation (which may well be inherent). Instead, it shows that dynamic input-specific pruning is a powerful way to bridge the gap between mem-ory costs and accuracy. 
+
+“Dynamic” Pruning. The above methods are static : prun-ing is performed once and offline. Dynamic methods make sparsity input-dependent. In dense models, Deja Vu (Liu et al., 2023b) exploits contextual sparsity , predicting per to-ken which attention heads and MLP neurons can be skipped, while Lu et al. (2024) complement static expert pruning with dynamic per-token skipping. Closer to us, IFPruning (Hou et al., 2025) selects a sub-network once per prompt: a small LLM encodes the prompt, and a mask predictor selects the FFN dimensions of a dense model. Yet, the predictor needs continued pre-training, which is expensive. For MoEs, Pre-MoE (Pei et al., 2026) ranks experts with domain-aware scores derived from router logits and compiles sparse vari-ants for target domains ahead of time, for a fixed set of deployment scenarios. SlimWise (Park et al., 2026) decou-ples phases, running prefill on the full model and decoding on a pruned model that reuses the full-model KV cache. Yet, the pruned decode model is identical across requests. We use SlimWise plus REAP as our static baseline (Section 5.1). 
+
+Concurrent work. Dynamic Expert Pruning (DEP) (Koo et al., 2026) transfers the IFPruning predictor to MoEs: a small LLM encodes an agent’s system and task prompt, and a shallow MLP head maps it to a per-request expert mask. DEP focuses on accuracy: experiments run with all experts resident, and loading costs are only bounded theoretically. Dettmers (2026) jointly allocates per-layer quantization lev-Dynamic Expert Sparsification for MoEs 
+
+els and expert-removal ratios to meet a memory budget, and adapts the resident expert set during decoding by exchang-ing up to four experts per layer every 256 tokens. However, this approach is evaluated solely in terms of perplexity. KEEP differs from these approaches in three respects: 1) it doesn’t require auxiliary encoders nor backbone modifica-tions, 2) the kept set is computed for each individual prompt, rather than compiled statically and 3) KEEP is co-designed with the inference system: the kept set directly determines expert placement across GPU, host memory and disk. 
+
+Expert Offloading is an orthogonal approach, where ex-pert weights are stored in host memory or on disk and transferred to the GPU on demand. Systems such as MoE-Infinity (Xue et al., 2025), MoE-Lightning (Cao et al., 2025) and FreeToken (Yang et al., 2026c) mitigate this overhead via expert caching, prefetching, and scheduling. There is a very large body of work on prefetching strategies, such as DAOP (Zhang et al., 2025), CasMoE (Wang et al., 2026), DoMoE (Mu et al., 2026), Speculating Experts (Madan et al., 2026), and MoE-CORE (Yang et al., 2026b). Another line of work reduces the overhead of cache misses (Tang et al., 2024; Wang et al., 2025; Zhou et al., 2025; Yang et al., 2026d). KEEP builds on FreeToken and is complementary to most of these techniques. Several of them, e.g., CasMoE and DoMoE, also exploit the prompt, but to steer prefetch-ing and caching: routing is left unchanged. KEEP instead restricts decoding to a prompt-specific kept set sized to the available memory. 
+
+3 MOTIVATION 
+
+Existing expert pruning methods consider the pruning objec-tive either within one domain (i.e., math, reasoning, knowl-edge, and coding) or globally across domains. This means that their calibration data heavily determines the best set of experts. Therefore, we revisit expert contribution pat-terns across domains and analyze how the most important experts contribute within individual prompts, within groups of prompts, and across multiple domains. Furthermore, we analyze how expert importance changes between the prefill and decoding phases. We start by revisiting how experts are selected and con-tribute to the output in MoE models. Each MoE layer con-tains K experts f1, . . . , f K , where fk : Rd → Rd. For each input token x, a router selects the top-k experts, denoted by 
+
+E(x), and assigns them normalized weights gj (x), while inactive experts receive zero weight. The layer output is then the weighted sum of the selected experts’ outputs: 
+
+h(x) = X
+
+> j∈E(x)
+
+gj (x)fj (x). (1) It has already been shown that expert activation frequency and router weights alone are bad indicators for expert con-tribution (Lasby et al., 2026; Dong et al., 2025). Based on the observations by Lasby et al. (2026), a better criterion is saliency Sj . Unlike these simpler metrics, saliency also accounts for the magnitude of an expert’s actual output, thereby capturing not only how often or how strongly an expert is selected, but also how much it contributes when activated. It is defined as: 
+
+Sj = 1
+
+|X j |
+
+X
+
+> x∈X j
+
+gj (x) · ∥ fj (x)∥2 (2) where Xj is the set of tokens for which expert j is active (i.e., Xj = {x | j ∈ E(x)}). The metric is normalized over the tokens to which the expert contributes. Empirically, REAP has shown this criterion to be more effective for expert pruning than frequency- or router-based metrics. 
+
+Setup. To evaluate expert contribution patterns, we com-pute this saliency score for Qwen3.6-35B-A3B (Qwen Team, 2026a), Qwen3.8-Flash-Next (Qiu et al., 2026), and DeepSeek-V4.1-Flash (DeepSeek-AI et al., 2026a). We use three prompts per domain, covering math, coding, sci-ence, creative writing, and knowledge tasks, across four languages: English, German, Chinese, and French. Further details are provided in Appendix B. 
+
+3.1 Expert Usage by Prompt 
+
+We start by analyzing how large the share of total saliency captured by the top-% highest-saliency experts is, consid-ering individual prompts, groups of prompts within one do-main, and prompts across multiple domains. In Figure 1(a), we can see how concentrated expert saliency is. Across mul-tiple models, the top-25% highest-saliency experts capture 84–94% of the total saliency, while the top-50% capture 96–99%. However, when considering the top-25% highest-saliency experts shared across prompts within one domain, these numbers drop to 79–91% and 94–98%, respectively. When considering a single set of highest-saliency experts across all domains, the values decrease further to 64–82% and 88–95%. Therefore, the gap widens as more prompts have to share the same set of experts. 
+
+3.2 Expert Saliencies Do Not Transfer Across Domains 
+
+Next, we want to see how well those expert sets, determined by saliency, generalize out-of-distribution. In Figure 2, we can see that the top-50% experts by saliency, grouped by domain, contribute between 92–98% within their own do-main. However, those generalize poorly out-of-distribution dropping as low as 52%. Expert sets transfer better between related domains, but still capture less saliency than sets se-lected directly for the target domain. These results suggest that static expert-sets may fail to capture important experts across diverse domains and should be updated for decoding. Dynamic Expert Sparsification for MoEs 10 15 25 35 50 75 top-experts kept per layer (%) 30 40 50 60 70 80 90 100 share of saliency (%)   
+
+> Qwen3.6-35B-A3B Qwen3.8-Flash-Next DeepSeek-V4.1-Flash
+> per prompt per group all prompts
+
+(a) Saliency concentration 60 70 80 90 100 response saliency kept by the oracle (%) 20 40 60 80 100 response saliency kept (%) 10% 25% 50%    
+
+> Qwen3.6-35B-A3B Qwen3.8-Flash-Next DeepSeek-V4.1-Flash freq. sal.
+> decode (hindsight) pre fi ll KEEP (ours)
+> freq. sal.
+> REAP oracle
+
+(b) Expert selection quality 
+
+Figure 1. (a) Share of saliency captured by the top-% highest-saliency experts per MoE layer (mean over layers) on 24 prompts from 8 task groups, for 10–75% of experts kept. Experts are ranked per prompt (one ranking per prompt, mean over prompts), per group (one ranking per task group, mean over groups), or across all prompts (one ranking). Points are jittered horizontally. (b) Share of response saliency captured by the top-% experts per layer, against the oracle (dash-dot), the response’s own top-% by saliency in hindsight. Experts are selected by frequency or saliency from the decode (hindsight), from the prefill, by REAP (one static set), or by KEEP (ours). Math Code Science Writing en de zh fr Math Code Science Writing en de zh fr                                                         
+
+> 93% 82% 71% 53% 64% 61% 58% 62% 88% 92% 69% 56% 63% 59% 56% 60% 82% 75% 92% 57% 74% 68% 66% 68% 54% 59% 63% 98% 79% 73% 71% 74% 54% 57% 71% 76% 95% 83% 86% 86% 53% 56% 71% 76% 94% 95% 87% 87% 52% 55% 70% 72% 93% 84% 94% 85% 53% 57% 71% 77% 94% 85% 87% 95% Knowledge Knowledge prompts the set is used for prompts the set is built from (top 50%)
+
+Figure 2. Cross-domain expert saliency for Qwen3.6-35B-A3B. Rows represent the top 50% highest-saliency experts per layer selected from each task group. Cells show the fraction of column-group saliency captured, averaged over layers and 3 prompts. Boxed cells indicate matching selection and evaluation groups. 
+
+3.3 Prefill and Decoding Use Different Experts 
+
+Lastly, we consider the difference between the most salient experts during prefill and decoding. In Table 1, we can see that the expert sets overlap by only 57–59% for the top-25% most salient experts, while for the top-50%, the overlap increases to 69–72%. This is a substantial difference between the most salient experts during prefill and decoding. Additionally, in Figure 1(b), we can see that retaining the 
+
+Table 1. Overlap of the top 25% and 50% highest-saliency experts between prefill and decoding, averaged over MoE layers and 24 prompts. Model Top 25% Top 50% Qwen3.6-35B-A3B 59% 72% Qwen3.8-Flash-Next 57% 72% DeepSeek-V4.1-Flash 58% 69% 
+
+most salient experts by prefill do not necessarily recover decoding saliency. However, as an outlook it does not rule out using prefill statistics to estimate the most important decoding experts as indicated by the KEEP dots . More details can be found in Appendix B. 
+
+Summary. Expert saliency is concentrated within individ-ual prompts but varies across prompts and domains. This suggests that selecting expert sets for individual requests could preserve more saliency than using a single static set. However, the most important experts during prefill and de-coding differ substantially, and decoding saliency is only known after generating the response. Furthermore, experts selected during prefill do not necessarily capture the impor-tant experts during decoding. Given these observations, we focus on sparsifying decoding while keeping prefill unrestricted. The two phases have different memory access patterns: prefill processes prompt tokens in parallel, allowing each expert to be loaded once and shared across tokens. In contrast, decoding generates one token at a time, requiring repeated access to expert weights, which becomes expensive when experts need to be Dynamic Expert Sparsification for MoEs LLM LLM Calibration offl ine, once per model                           
+
+> calibration dataset 
+> DATA GENERATION original model
+> prompt expert activation rate rp
+> response response saliency sp
+> SCORE GENERATION ridge regression
+> √sp≈rpTover p∈
+> expert activation rate rpTexpert score π
+> Serving one request, in every MoE layer
+> prompt
+> PREFILL
+> routes among all experts tracks expert activation rate rp
+> KEEP prefill rp→predicted decode πDECODE
+> routes among the kept only response
+> next token
+
+Figure 3. Overview of the method. Calibration : The full model processes calibration prompts and responses to train a ridge regression model predicting decoding expert importance from prompt routing patterns. Serving : Each prompt is prefilled using all experts. After prefill, each MoE layer retains the top-% experts by predicted importance (green) for decoding. 
+
+fetched from slower memory. Therefore, sparsifying decod-ing can avoid these repeated transfers, while pruning prefill would only save its one-time loading cost. Furthermore, prefill benefits from using the full model, as restricting it to only the experts needed for decoding degrades accuracy, especially at high sparsity (Appendix E). This leaves two challenges for practical deployment: how can we identify the important decoding experts before gen-eration begins, and how can we efficiently maintain request-specific expert sets under memory constraints? We address both challenges in the next section. 
+
+4 METHOD 
+
+These observations motivate KEEP, an algorithm–system co-design for dynamic , request-specific expert sparsifica-tion. As illustrated in Figure 3, KEEP first uses an offline 
+
+calibration phase to learn how to predict decoding expert importance from prefill routing statistics. Second, during serving, we run full-model prefill, use the observed activa-tion rates to select the most important decoding experts, and place the retained set across GPU and host memory. We deliberately keep prefill unrestricted to preserve the original prompt processing and collect the routing statistics used by our predictor. Sparsification is applied only to decoding, where the smaller expert working set can reduce memory movement and avoid disk accesses. 
+
+4.1 Calibration Data Generation. During calibration, we sample a set of prompts from the calibration data and generate responses using the model’s default generation settings, including sam-pling and thinking configurations. A teacher-forced replay of each prompt and response then tracks, for every token and expert, whether the expert is activated, its router weight 
+
+g, and the norm of the expert’s output ∥f ∥.
+
+Score Generation continues by using these statistics to define the expert activation rate rp,j for a prompt as 
+
+rp,j = |Xpj |
+
+k · | p| , (3) where Xpj = {x ∈ p | j ∈ E(x)} is the set of tokens for which expert j is active for prompt p. We normalize this count by the prompt length and number of activated experts per layer k. This normalization ensures that the routing frequencies sum to one across experts within each layer. Although the set of experts selected purely on prefill saliency performs better than the set based on frequency, this advantage disappears, when using it as an input feature for our predictor as shown in Figure1(b) (more details in Appendix B). Therefore, we continue with frequency as it is cheaper to track. Next, we adapt saliency as proposed by REAP in Equation 2. We first compute the unnormalized saliency ˜Sp,j as follows: 
+
+˜Sp,j = X 
+
+> x∈X yp j
+
+gj (x) · ∥ fj (x)∥2, (4) where X yp 
+
+> j
+
+= {x ∈ yp | j ∈ E(x)} is the set of tokens in response yp for which expert j is active. Like REAP, we Dynamic Expert Sparsification for MoEs 
+
+also normalize our saliency: 
+
+sp,j = ˜Sp,j 
+
+P 
+
+> j′
+
+˜Sp,j ′
+
+. (5) However, instead of normalizing by the number of tokens routed to each expert, as in Equation 2, we normalize across all experts within a response. Therefore, the saliency scores sum to 1 for each response, giving a normalized prediction target. This captures the relative saliency of each expert for a prompt, rather than its importance at a global level. 
+
+Predictor. Lastly, we learn a simple mapping from the pre-fill expert activation rate rp to the square-root-transformed decoding saliency score sp. This allows us to predict which experts will be important during decoding based on their activation during prefill. With this, we account for the differ-ences between the expert sets activated during prefill and de-coding. For each MoE layer, we learn a matrix T ∈ RK×K
+
+using ridge regression on the calibration data C:
+
+min 
+
+> T
+
+X
+
+> p∈C
+
+√sp − rpT 22 + λ ∥T ∥2 
+
+> F
+
+(6) We apply a square-root transformation to our saliency scores, to reduce skewness and therefore to reduce the influence of large scores during regression. Since the square root is strictly increasing, this transformation preserves the ranking of the original saliency scores. Therefore, with KEEP sparsification happens exactly where it needs to be: after the model has processed the prompt, which makes it natively input-aware, but before decoding begins. Since the kept set only depends on the prompt, it is fixed before the first token is generated, which, as we show next, makes KEEP inference-friendly. 
+
+4.2 KEEP Aware Inference 
+
+The second part, as shown in Figure 3, is serving with KEEP. The major difference compared to normal serving is the expert activation tracking during prefill, the selection of the most important experts, and the masking of the router during decoding. Therefore, KEEP restricts the experts used during decoding, which enables the following: If the model does not fully fit on the GPU or in GPU+host memory, decoding can run at the full speed of either configuration while relying on streaming from disk during prefill. This either increases decoding speed or enables fast decoding in the first place. To minimize the runtime overhead of KEEP, we propose 1) a memory-tiered system to enable running models larger than the available memory capacity, 2) optimizing prefill to overlap computation with expert streaming while perform-ing expert selection without any overhead, and 3) designing our expert management as an LRU cache to leverage the high expert concentration. 
+
+4.2.1 Memory Tiers 
+
+Similar to existing LLM and MoE offloading systems (Xue et al., 2025; Yang et al., 2026c; Sheng et al., 2023), we distribute experts across different memory tiers to reduce GPU memory requirements. We define them by bandwidth as shown in Figure 4: 1) GPU-VRAM, 2) pinned host RAM, and 3) disk memory. 
+
+Model Distribution. Following FreeToken (Yang et al., 2026c), we distribute our model as follows within our sys-tem: The model skeleton, therefore everything except the routed experts, and the KV cache are placed on GPU. All experts are placed in pinned host RAM if memory allows, otherwise, we distribute experts between host RAM and disk. The remaining GPU memory is used as a shared ex-pert pool, across layers for decoding. 
+
+Memory Management. GPU and host memory are two budgets with three consumers each. On the GPU, the skele-ton, the KV cache and the expert pools share the VRAM. Since the skeleton is fixed, a longer context leaves smaller expert pools. On the host, we either store all experts or split the pinned RAM between a pool of resident layers, a pool of disk-backed layers and the I/O ring (a small set of buffers used for reading experts from disk). Since the I/O ring is fixed as well, a lower expert sparsity ratio requires larger pools and therefore moves more layers to disk. Generally, both budgets are determined at startup. 
+
+4.2.2 Prefill Co-Design 
+
+Next, we move to prefill, as illustrated at the top of Figure 4. Prefill in general works as usual and stays dense: the router computes the top-k experts for every token, we perform a grouped GEMM over the selected experts of that layer, and combine the results by their weighted sum, before moving to the next layer. We optimize it in the following: 
+
+Double-buffered Prefill. Following (Yang et al., 2026c; Panferov et al., 2026), we use two staging buffers during prefill, each capable of holding all experts of one MoE layer. While performing the grouped GEMM on the experts of layer ℓ in one buffer, we load the experts of layer ℓ + 1 
+
+into the other, overlapping computation with expert loading. Each expert is fetched from the fastest tier that holds it: experts that already reside within GPU are read in place, ex-perts of host layers and in the pools of disk layers are copied from pinned host memory, and only the remaining experts of disk layers are read from disk through the direct-I/O ring. Therefore, only experts neither in GPU nor in pinned host memory are read from disk, which only happens during prefill. Consequently, disk I/O can become the dominant contributor to prefill latency. 
+
+Expert Selection. While prefill runs, we count for every layer how often the prompt routes to each expert, giving Dynamic Expert Sparsification for MoEs Memory tiers fastest first     
+
+> GPU (VRAM)
+> skeleton, KV
+> staging A staging B
+> shared expert pool (LRU)
+> Host (pinned RAM)
+> resident: all disk: S I/O ring
+> Disk checkpoint: one bank per layer
+> direct I/O, prefill only prefill decode miss
+
+Prefill dense, one layer at a time       
+
+> prompt router
+> top-k of all E
+> grouped GEMM
+> over staging A weighted sum layer ℓ+1
+> copy layer ℓ+1 into staging B
+> GPU in place, else pinned RAM, else disk
+> CUDA events
+> KEEP per layer, after the prompt's last chunk
+> activation rate rp
+> per expert
+> expert score
+> π=rpT
+> top-K
+> kept set S
+> place S
+> GPU pool, RAM pools
+> T from calibration
+
+Decode one token per step, among the kept set S only    
+
+> token masked router
+> top-k of S
+> slot lookup
+> hit or miss
+> grouped GEMM
+> over the slots weighted sum layer ℓ+1
+> miss: copy from pinned RAM
+> into the LRU slot, never from disk
+
+Figure 4. Overview of the KEEP serving engine. Experts are spread over GPU, host RAM and disk (left). Prefill streams every layer and selects the kept set S (top). Decode routes only among S and never reads from disk (bottom). 
+
+us the expert activation rate r. Long inputs are prefilled in chunks (Agrawal et al., 2024), so these counts accumulate over all chunks. Once the last chunk passes a layer, we compute the importance of each expert for decoding by multiplying the activation rate with our calibrated matrix 
+
+T as rT , and retain the highest ranked expert set S based on our sparsity level. Then, we place S across our memory tiers: After processing a layer’s final prefill chunk, the top experts from S are copied from the staging buffer, which holds the entire layer at this point, into the shared GPU expert pool, with the available slots distributed uniformly across layers. For host memory layers, nothing else happens and for disk layers, all experts of S are copied into the layer’s pinned pool in host memory. Nothing is written back to a lower tier, as host memory and disk always keep their copy. All these operations overlap with the computation of subsequent layers. 
+
+4.2.3 Decode Co-Design 
+
+Decoding, as illustrated at the bottom of Figure 4, works as usual: the router computes the top-k experts over a masked router for every token, we perform a grouped GEMM over the selected experts, and combine the results by their weighted sum, before moving to the next layer. The advan-tage of our design and the sparsification is that the retained decoding expert set, at the right sparsity level, now fits fully on GPU or on GPU+host, which wasn’t possible before. 
+
+From Expert Pools to LRU. Similar to FreeToken (Yang et al., 2026c), we use an LRU expert cache on GPU, where missing experts are copied from pinned host memory into an available slot. If necessary, the least recently used expert with a pinned host copy is evicted, while experts without a pinned host copy are protected from eviction. Since every expert in S remains available either on GPU or in pinned host memory, decoding never requires disk accesses, even when the full model exceeds available host memory. 
+
+4.3 Hardware-Efficient Implementation 
+
+We build upon FreeToken (Yang et al., 2026c), an inference engine designed for MoEs. We choose FreeToken, as they provide an efficient FTW weight format, which stores the experts of each layer as contiguous, aligned banks that can be pinned in host memory and read from disk with direct I/O. Furthermore, we reuse its LRU expert cache, its double-buffered prefill, its CUDA-graph decode and its serving stack including prefix caching. On top of it, we add the tracking of expert activations and the selection of the kept set during prefill, the placement of the kept experts across the memory tiers, the restriction of decode to the kept set, and a disk tier for models that exceed host memory. Furthermore, prefill reads experts already cached on the GPU in place, and prefix caching restores the expert activations of a cached prefix, so the kept set does not change. The GPU-side decoding operations are captured in CUDA graphs, while host-to-device transfers and cache management are handled separately. 
+
+Overlapped three-tier prefill. Even though FreeToken already supports double-buffered prefill, they don’t support streaming from disk, as needed in our three-tier memory layout. FreeToken implements the prefill for GPU+host with two streams. First, there is a copy stream that fills the staging buffers by copying the experts from pinned host memory, and concurrently a compute stream that runs the Dynamic Expert Sparsification for MoEs 
+
+grouped GEMMs. We extend it by a reader thread that streams disk layers with direct I/O through a small ring of pinned buffers. Since our prefill is bound by the memory bandwidth of the slowest tier, we want to minimize the time the GPU waits for a disk layer. We optimize those disk reads by making them partial: only experts that are neither on GPU nor in pinned memory are read, while the remaining parts of the buffer are fetched from pinned memory and the GPU. Furthermore, we distribute the layers across the model depth and memory tiers. Therefore, instead of all disk layers being at the head or tail of the model, we keep roughly every 
+
+n-th layer on disk, depending on our memory budget. Lastly, the staging buffers reside within the expert pool, so during prefill, we evict the decoding experts occupying these slots to make room for prefill experts. 
+
+Selection and placement during prefill. Expert selection runs entirely on the GPU: the activations are counted per layer and the kept set is ranked by rT once the last chunk passes a layer, without a single host synchronization. The placement of expert set S is planned by a single Triton (Tillet et al., 2019) kernel, which chooses the target slots for the most important experts on GPU, which then are executed as a device-to-device copy from the staging buffer. The placement runs in a separate copy stream ordered by CUDA events against the double buffer, therefore overlapping with the computation of following layers. Additionally, for layers residing on disk, the experts of S are copied from the staging buffer into the pinned host memory pool. Furthermore, we store the activated experts of every token with the KV-Cache so that we can enable prefix caching. 
+
+Graph-safe decode. The GPU-side decoding operations, in-cluding cache management and expert loading, are captured in CUDA graphs. Host-driven data transfers and disk I/O are handled separately. Even though the mask changes with every request, we define it as a static tensor, which can be up-dated in place. Hits, misses and LRU victims are all tracked and resolved within the GPU, and one copy kernel reads missing experts directly from pinned host memory. Lastly, during decoding we also record the unmasked router’s top-k selection for every generated token, so that on prefix reuse the expert activation tracker restores the full-model routing distribution. The cached KV entries, however, are heteroge-neous: prompt tokens were computed with the full expert set, generated tokens with experts restricted to S.
+
+5 EXPERIMENTS 
+
+5.1 General Setup 
+
+Moving forward, we report our results in terms of expert sparsity , rather than the fraction of experts retained as in Section 3. We define expert sparsity as the fraction of ex-perts excluded from decoding in each MoE layer. Thus, 75% sparsity corresponds to retaining 25% of experts. 
+
+Models & Data. We evaluate our method on Qwen3.6-35B-A3B (Qwen Team, 2026a), Qwen3.8-Flash-Next (Qiu et al., 2026) and Deepseek-V4.1-Flash (DeepSeek-AI et al., 2026a). Since our method is orthogonal to quantization, we also use quantized models for evaluation. As we see in Table 4, those models differ in size, number of total ex-perts, number of activated experts and are increasingly more sparse. To establish a point of comparison, we indepen-dently prune those models using the state-of-the-art expert pruning method, REAP (Lasby et al., 2026), as well as using the SlimWise (Park et al., 2026) technique, which couples the full model for prefill, with our independently pruned REAP models for decode. Therefore, SlimWise is prior work, which uses one static pruned model for decoding, rather than being prompt-aware. We describe the calibration data and composition in Appendix C.1. 
+
+Evaluation. Our goal is to evaluate all models on a diverse set of benchmarks including math, reasoning, knowledge and coding. Therefore, we use the following benchmarks: Math500 (Hendrycks et al., 2021), GPQA-Diamond (Rein et al., 2024), MMLU-Pro (Wang et al., 2024), MBPP+ (Austin et al., 2021; Liu et al., 2023a), Hu-maneval+ (Chen et al., 2021; Liu et al., 2023a). Further-more, we evaluate Qwen3.8-Flash-Next on agentic coding and tool-calling using SWE-Bench Verified (Jimenez et al., 2024) (multi-turn) and BFCL-v4 (Patil et al., 2025), respec-tively. All models used thinking during evaluation, with Qwen3.8-Flash-Next and DeepSeek-V4.1-Flash using their highest settings, xhigh and max , respectively. Thinking was disabled for MMLU-Pro due to compute constraints. Full hyperparameters are provided in Appendix C. 
+
+Hardware. Calibration and evaluation were performed on an NVIDIA B200. To accelerate evaluation, we adapted KEEP for batched inference by computing per-request ex-pert activation rates and applying request-specific decoding masks. End-to-end experiments ran on two machines: a desktop with an RTX 5090 and a server with an RTX 3090. Hardware specifications and memory capacities are listed in Table 5. 
+
+5.2 Accuracy Results Main Results. Figure 5 shows us the average results across three seeds with standard deviation. Across all three models KEEP manages to recover ≥ 99% of model perfor-mance at 50% sparsity. At 75% sparsity KEEP drops from 85.4 to 76.7 for Qwen3.6-35B-A3, while managing to stay within 2–3 points for Qwen3.8-Flash-Next and DeepSeek-V4.1-Flash. The models pruned with REAP drop around 6-8 points on average at 50% sparsity, while at 75% sparsity they drop around 26–29 points for Qwen models and nearly 40 points for DeepSeek-V4.1-Flash. Therefore, already falling Dynamic Expert Sparsification for MoEs 50% 75% sparsity 020 40 60 80 100 accuracy (%)  86.2        
+
+> Qwen3.6-35B-A3B (BF16)
+> 78.5 58.8 82.1 68.0 85.1 77.7
+> 50% 75% sparsity
+> 89.1
+> Qwen3.8-Flash-Next (FP8)
+> 80.1 60.9 84.4 68.8 88.5 86.2
+> 50% 75% sparsity
+> 90.0
+> higher is better ↑
+> DeepSeek-V4.1-Flash (MXFP4)
+> 84.0 53.0 85.8 56.6 90.0 87.3
+> REAP SlimWise KEEP (50% sparsity) KEEP (75% sparsity) dense
+
+Figure 5. Mean accuracy over MATH-500, GPQA-Diamond, MMLU-Pro, HumanEval+ and MBPP+ at 50% and 75% sparsity, for KEEP, REAP and SlimWise, with the dense model dashed. Bars show the mean over three sampling seeds SWE-bench Veri fi ed BFCL non-live BFCL live BFCL multi-turn BFCL overall  
+
+> 020 40 60 80 100 score (%)
+> higher is better ↑
+
+Qwen3.8-Flash-Next (FP8)  
+
+> 79.8 81.5 74.0 46.0 67.2 77.2 80.3 72.3 44.8 65.8 71.2 77.2 72.3 42.5 64.0 79.8 82.3 73.2 47.0 67.5
+> KEEP (50% sparsity) KEEP (65% sparsity) KEEP (75% sparsity) dense
+
+Figure 6. SWE-bench Verified and BFCL-v4 for Qwen3.8-Flash-Next under KEEP at 50–75% sparsity, with the dense model dashed 
+
+behind at 50%, and being substantially degraded at 75% compared to dense. On the other hand SlimWise manages to recover a few more points to compared with standalone REAP. At 50% sparsity it loses only 3—5 points compared to dense, while improving 1–4 points over REAP. However, even though it recovers up to 10 points more than REAP at 75% sparsity, it is still considered substantially degraded. Considering all results individually, as seen in Table 6 (in Appendix D), we see the biggest drops in accuracy in MMLU-Pro and GPQA-Diamond. Therefore, we can assume that experts, important for math and coding, are overrepresented, even though our calibration mix is multi-domain. These results highlight the difficulty of maintain-ing accuracy across diverse tasks using a single statically selected expert set. However, the stronger recovery of Slim-Wise shows us that higher prefill-quality improves recovery. 
+
+Comparison to Concurrent Work. Since neither DEP (Koo et al., 2026) nor Dynamic Runtime Compres-sion (Dettmers, 2026) has released its source code at the 
+
+Table 2. Generated tokens (millions), with percentage change rela-tive to Dense. Qwen3.6 Qwen3.8 DeepSeek-V4.1 Dense 79 (0%) 66 (0%) 22 (0%) 
+
+50% sparsity 
+
+REAP 109 (▲38%) 94 (▲42%) 58 (▲164%) 
+
+SlimWise 105 (▲33%) 84 (▲27%) 53 (▲141%) 
+
+KEEP 86 (▲9%) 66 (0%) 23 (▲5%) 
+
+75% sparsity 
+
+REAP 190 (▲141%) 117 (▲77%) 437 (▲1886%) 
+
+SlimWise 174 (▲120%) 105 (▲59%) 377 (▲1614%) 
+
+KEEP 131 (▲66%) 93 (▲41%) 26 (▲18%) 
+
+time of writing, we cannot directly compare against these methods. However, both approaches use pruned prefill, whose impact we analyze in Appendix E. Our analysis sug-gests that pruned prefill either degrades model performance or provides no memory benefit. 
+
+Token Budget. Lastly, we compare the total number of gen-erated tokens across benchmarks (Table 2). At 50% sparsity, KEEP increases token usage by at most 9%, compared to 30–140+% for other methods. At 75%, KEEP still uses the fewest tokens, increasing usage by 18–66%, compared to 60–1800% for other methods. These increases can be attributed to model degradation, such as excessive thinking or repetitive loops. We conclude that KEEP is superior to existing static prun-ing methods and manages to generalize out-of-distribution, further pushing the accuracy-sparsity Pareto frontier. 
+
+5.3 Dynamic Sparsification on Agentic Tasks 
+
+Since KEEP enables and accelerates local AI inference, we also wanted to evaluate it on agentic use cases. We run Qwen3.8-Flash-Next on SWE-Bench Verified and BFCL-v4 Dynamic Expert Sparsification for MoEs 1k 2k 4k 8k 16k multi-turn prompt tokens | multi-turn: per turn 0.2 0.5 12510 TTFT (s)                                      
+
+> 0.32 0.33 0.62 0.94 1.6 0.32 0.32 0.32 0.62 0.93 1.6 0.32 0.40 0.32 0.61 0.93 1.6 0.32 0.44 0.37 0.70 1.0 1.7 0.35 0.65 0.72 1.2 2.0 3.7 0.77
+> lower is better
+> Qwen3.6-35B-A3B (FP8)
+> 1k 2k 4k 8k 16k multi-turn prompt tokens |multi-turn: per turn 2510 20 50
+> 2.8 2.8 5.7 8.7 14.8 2.8 3.9 3.9 8.0 12.0 20.0 3.8 3.5 3.4 7.1 11.0 18.7 4.6
+> ××××××
+> 2.7 3.0 4.1 7.4 13.9 2.5
+> lower is better
+> Qwen3.8-Flash (NVFP4)
+> 1k 2k 4k 8k 16k GPQA question multi-turn output tokens (1k prompt) |GPQA question, multi-turn 050 100 150 200 250 300 Decode (tok/s)
+> 246 246 244 242 238 239 243 246 245 244 242 238 231 245 239 237 236 231 228 222 227 239 237 236 234 226 222 227 111 111 110 109 107 106 112
+> higher is better
+> 1k 2k 4k 8k 16k GPQA question multi-turn output tokens (1k prompt) |GPQA question, multi-turn 020 40 60 80 100 120
+> 103 104 104 104 104 104 102 71.8 73.2 77.9 77.3 78.2 80.2 70.4 34.2 36.5 40.7 48.4 46.3 40.1 26.7
+> ×××××××
+> 37.2 37.3 37.0 36.7 35.7 35.0 36.8
+> higher is better
+> KEEP (75% sparsity) KEEP (50% sparsity) KEEP (0% sparsity) FreeToken llama.cpp does not fit
+
+Figure 7. End-to-end evaluation on a desktop RTX 5090. TTFT by prompt length (top) and decode throughput by output length (bottom), and the multi-turn task as the last groups. Bars are medians over four runs after a warm-up. × means the model does not fit our system. 
+
+to evaluate agentic coding and tool-calling. Due to the high evaluation cost, we only evaluate KEEP to measure potential degradation. As shown in Figure 6, KEEP at 50% sparsity is lossless on both benchmarks, while at 65% it loses only 2 points. At 75%, we see larger drops from 79.8 to 71.2 on SWE-Bench Verified and from 67.5 to 64.0 on BFCL-v4. Therefore, KEEP enables up to 65% sparsity with minimal loss on real agentic coding and tool-calling tasks. 
+
+5.4 End-to-End Performance 
+
+Lastly, we compare our KEEP-Engine against Free-Token (Yang et al., 2026c) and the widely adopted llama.cpp (Gerganov, 2026) to show that our expert selec-tion introduces negligible prefill overhead while improving decoding. We use compressed model versions that fit our machines. The benchmark is described in Appendix C.4 In Figure 7, we compare time-to-first-token (TTFT) and decoding throughput across different prompt and output lengths, as well as multi-turn conversations to evaluate pre-fix caching. For Qwen3.6-35B-A3B (FP8), KEEP intro-duces no additional prefill overhead and even outperforms llama.cpp. In decoding, we clearly outperform llama.cpp and stay slightly ahead of FreeToken at 25–50% sparsity. Since the model is relatively small, KEEP fits the retained experts fully on GPU, while FreeToken relies on GPU+host memory, limiting our advantage. For the larger Qwen3.8-Flash-Next (NVFP4), which cannot run with FreeToken due to insufficient GPU+host memory, KEEP enables inference. Compared to llama.cpp, TTFT is slightly slower above 50% sparsity, but decoding throughput is 2–3 × higher. At 75% sparsity, the retained experts fit fully on GPU, while at 50% we rely on our LRU cache. As a reference, KEEP at zero sparsity performs similarly to FreeToken, confirming negligible prefill overhead. Ad-ditional results, including further performance metrics and experiments on our RTX 3090, can be found in Appendix F. 
+
+6 DISCUSSION 
+
+In this work, we push beyond the 50% expert sparsity level of MoEs by introducing KEEP. By determining which ex-perts will be needed for decode, it achieves up to 75% spar-sity while retaining up to 90–97% of the original model’s quality, as demonstrated on three models from the Qwen and DeepSeek family varying size, setting a new Pareto Fron-tier for pruning, when compared to state-of-the-art pruning methods such as REAP or SlimWise. Furthermore, an op-timized and efficient KEEP engine based on FreeToken, shows that determining an expert set for decoding during prefill introduces negligible overhead, while either enabling decoding on device or accelerating it up to 2–3x. Dynamic Expert Sparsification for MoEs 
+
+ACKNOWLEDGEMENTS 
+
+We thank Andrei Panferov for his valuable feedback and helpful suggestions on the manuscript. 
+
+REFERENCES 
+
+Agrawal, A., Kedia, N., Panwar, A., Mohan, J., Kwatra, N., Gulavani, B. S., Tumanov, A., and Ramjee, R. Taming throughput-latency tradeoff in llm inference with sarathi-serve. In Proceedings of the 18th USENIX Conference on Operating Systems Design and Implementation , OSDI’24, USA, 2024. USENIX Association. ISBN 978-1-939133-40-3. Austin, J., Odena, A., Nye, M., Bosma, M., Michalewski, H., Dohan, D., Jiang, E., Cai, C., Terry, M., Le, Q., and Sutton, C. Program synthesis with large language mod-els, 2021. URL https://arxiv.org/abs/2108. 07732 .Bai, S., Li, H., ZHANG, J., Hong, Z., and Guo, S. DiEP: Adaptive mixture-of-experts compression through dif-ferentiable expert pruning. In The Thirty-ninth Annual Conference on Neural Information Processing Systems ,2025. URL https://openreview.net/forum? id=oTocSpfYvJ .Bajoria, S., Ranjan, S., M, A., Suri, V., Hassija, V., Chamola, V., and Hussain, A. From language models to agentic ai: A survey of autonomous, action-enabled, and collab-orative llm agents. Cognitive Computation , 18(1):103, 2026. doi: 10.1007/s12559-026-10619-1. URL https: //doi.org/10.1007/s12559-026-10619-1 .Cao, S., Liu, S., Griggs, T., Schafhalter, P., Liu, X., Sheng, Y., Gonzalez, J. E., Zaharia, M., and Sto-ica, I. Moe-lightning: High-throughput moe infer-ence on memory-constrained gpus. In Proceedings of the 30th ACM International Conference on Architec-tural Support for Programming Languages and Oper-ating Systems, Volume 1 , ASPLOS ’25, pp. 715–730, New York, NY, USA, 2025. Association for Comput-ing Machinery. ISBN 9798400706981. doi: 10.1145/ 3669940.3707267. URL https://doi.org/10. 1145/3669940.3707267 .Chen, M., Tworek, J., Jun, H., Yuan, Q., de Oliveira Pinto, H. P., Kaplan, J., Edwards, H., Burda, Y., Joseph, N., Brockman, G., Ray, A., Puri, R., Krueger, G., Petrov, M., Khlaaf, H., Sastry, G., Mishkin, P., Chan, B., Gray, S., Ryder, N., Pavlov, M., Power, A., Kaiser, L., Bavar-ian, M., Winter, C., Tillet, P., Such, F. P., Cummings, D., Plappert, M., Chantzis, F., Barnes, E., Herbert-Voss, A., Guss, W. H., Nichol, A., Paino, A., Tezak, N., Tang, J., Babuschkin, I., Balaji, S., Jain, S., Saunders, W., Hesse, C., Carr, A. N., Leike, J., Achiam, J., Misra, V., Morikawa, E., Radford, A., Knight, M., Brundage, M., Murati, M., Mayer, K., Welinder, P., McGrew, B., Amodei, D., McCandlish, S., Sutskever, I., and Zaremba, W. Evaluating large language models trained on code. 2021. DeepSeek-AI, Liu, A., Feng, B., Xue, B., Wang, B., Wu, B., Lu, C., Zhao, C., Deng, C., Zhang, C., Ruan, C., Dai, D., Guo, D., Yang, D., Chen, D., Ji, D., Li, E., Lin, F., Dai, F., Luo, F., Hao, G., Chen, G., Li, G., Zhang, H., Bao, H., Xu, H., Wang, H., Zhang, H., Ding, H., Xin, H., Gao, H., Li, H., Qu, H., Cai, J. L., Liang, J., Guo, J., Ni, J., Li, J., Wang, J., Chen, J., Chen, J., Yuan, J., Qiu, J., Li, J., Song, J., Dong, K., Hu, K., Gao, K., Guan, K., Huang, K., Yu, K., Wang, L., Zhang, L., Xu, L., Xia, L., Zhao, L., Wang, L., Zhang, L., Li, M., Wang, M., Zhang, M., Zhang, M., Tang, M., Li, M., Tian, N., Huang, P., Wang, P., Zhang, P., Wang, Q., Zhu, Q., Chen, Q., Du, Q., Chen, R. J., Jin, R. L., Ge, R., Zhang, R., Pan, R., Wang, R., Xu, R., Zhang, R., Chen, R., Li, S. S., Lu, S., Zhou, S., Chen, S., Wu, S., Ye, S., Ye, S., Ma, S., Wang, S., Zhou, S., Yu, S., Zhou, S., Pan, S., Wang, T., Yun, T., Pei, T., Sun, T., Xiao, W. L., Zeng, W., Zhao, W., An, W., Liu, W., Liang, W., Gao, W., Yu, W., Zhang, W., Li, X. Q., Jin, X., Wang, X., Bi, X., Liu, X., Wang, X., Shen, X., Chen, X., Zhang, X., Chen, X., Nie, X., Sun, X., Wang, X., Cheng, X., Liu, X., Xie, X., Liu, X., Yu, X., Song, X., Shan, X., Zhou, X., Yang, X., Li, X., Su, X., Lin, X., Li, Y. K., Wang, Y. Q., Wei, Y. X., Zhu, Y. X., Zhang, Y., Xu, Y., Xu, Y., Huang, Y., Li, Y., Zhao, Y., Sun, Y., Li, Y., Wang, Y., Yu, Y., Zheng, Y., Zhang, Y., Shi, Y., Xiong, Y., He, Y., Tang, Y., Piao, Y., Wang, Y., Tan, Y., Ma, Y., Liu, Y., Guo, Y., Wu, Y., Ou, Y., Zhu, Y., Wang, Y., Gong, Y., Zou, Y., He, Y., Zha, Y., Xiong, Y., Ma, Y., Yan, Y., Luo, Y., You, Y., Liu, Y., Zhou, Y., Wu, Z. F., Ren, Z. Z., Ren, Z., Sha, Z., Fu, Z., Xu, Z., Huang, Z., Zhang, Z., Xie, Z., Zhang, Z., Hao, Z., Gou, Z., Ma, Z., Yan, Z., Shao, Z., Xu, Z., Wu, Z., Zhang, Z., Li, Z., Gu, Z., Zhu, Z., Liu, Z., Li, Z., Xie, Z., Song, Z., Gao, Z., and Pan, Z. Deepseek-v3 technical report, 2025. URL 
+
+https://arxiv.org/abs/2412.19437 .DeepSeek-AI, Xu, A., Li, B., Lin, B., Xue, B., Xian, B., Xu, B., Wu, B., Zhang, B., Deng, B., Yu, C. C., Jin, C., Lin, C., Dong, C., Wang, C., Feng, C., Lu, C., Zhao, C., Deng, C., Zhang, C., Xu, C., Zhao, C., Shao, C., Wang, C., Zhang, C., Dai, D., Yang, D., Chen, D., Huang, D., Wu, D., Li, D., Li, E., Fu, E., Zhou, F., Zhou, F., Lin, F., Yuan, F., Xia, F., Dai, F., Hao, G., Li, G., Chen, G., Cao, G., Fan, G., Meng, G., Li, G., Zhang, H., Ma, H., Shen, H., Li, H., Yu, H., Zhang, H., Deng, H., Xu, H., Xu, H., Zhong, H., Guo, H., Jiang, H., Li, H., Qin, H., Wen, H., Liang, H., Huang, H., Liu, H., Zhang, H., Luo, H., Yang, H., Xu, H., Yuan, H., Huang, H., Luo, H., Cai, H., Chen, Dynamic Expert Sparsification for MoEs 
+
+H., Ji, H., Zhang, H., Wang, H., Wu, H., Ding, H., Tang, H., Wang, H., Cao, H., Gao, H., Qu, H., Zeng, H., Yang, J., Jin, J. H., Zhang, J. H., Zou, J. X., Yu, J., Zhou, J., Chen, J., Huang, J., Zhao, J., Tang, J., Zhou, J., Tong, J., Li, J., Zhu, J., Wang, J., Ye, J., Li, J., Xu, J., Ding, J., Lu, J., Hu, J., Yan, J., Zhai, J., Chen, J., Hu, J., Zhou, J., Xu, J., Xiang, J., Yun, J., Yuan, J., Cheng, J., Zhu, J., Wang, J., Chen, J., Hu, J., Yu, J., Guo, J., Pei, J., Sun, J., Jiang, J., Qiu, J., Zhou, J., Liu, J., Li, J., Li, J., Song, J., Guo, J., Dong, K., Chen, K., Gao, K., Guan, K., Yuan, K., Hong, K., Xu, K., Zhao, K., Ji, K., Zhang, K., Zhou, K., Yu, K., Zhang, L., Wang, L., Zhang, L., Wang, L., Gao, L., Zhao, L., Xu, L., Guo, L., Luo, L., Fu, L., Deng, L., Wang, L., Zhang, L., Chen, L., Chen, L., Huang, L., Ma, L., Wang, L., Di, M. S., Mei, M., Ye, M., Cui, M., Zhang, M., Zhang, M., Tang, M., Zhang, M., Wei, M., Chen, M., Liu, M., Zhou, M., Xu, M., Yang, M., Wang, M., Chen, M., Shentu, N., Wang, N., Ning, N., Huang, P., Cong, P., Wang, P., Xin, P., Ren, P., Yan, P., Zhang, P., Kang, Q., Tang, Q., Wang, Q., Li, Q., Zhu, Q., Li, Q., Chen, Q., Du, Q., Guo, Q., Xu, R., Ding, R., Hu, R., Tian, R., Yu, R., Zhu, R., Xu, R., Yang, R., Xia, R., Lu, R., Geng, R., Hong, R., Ge, R., Zhang, R., Sun, R., Pan, R., Wang, R., Chen, R., Xu, R., Tian, R., Shen, R., Zhang, R., X., R., Liu, S. H., Lu, S., Zhou, S., Chen, S., Cai, S., Nie, S., Chen, S., Hu, S., Lin, S., Ran, S., Liu, S., Jia, S., Bai, S., Feng, S., Xu, S., Liu, S., Hu, S., Ma, S., Wang, S., Feng, S., Gong, S., Lin, S., Yu, S., Zhou, S., Yang, S., Wang, S., Guo, S., Pan, S., Yu, S., Cao, S., Lin, S., Chen, S., Chen, S., Zhou, S., Ni, T., Yun, T., Jin, T., Pei, T., Ye, T., Lin, T., Ji, T., Cui, T., Yue, T., Yu, T., Xiong, T., Zeng, W., Liu, W., Zhang, W., Xu, W., Zeng, W., Zhao, W., Liu, W., Liang, W., Pang, W., Luo, W., Yao, W., Gao, W., Shao, W., Yang, W., Zhang, W., Wang, W., Huang, W., Yan, W., Zhang, W., Gao, X., He, X., Li, X., Li, X., Wang, X., Zhang, X., Wei, X., Bi, X., Liu, X., Wang, X., Qu, X., Chen, X., Zhang, X., Nie, X., Zou, X., Li, X., Guo, X., Chu, X., Cheng, X., Liu, X., Xie, X., Xu, X., Liu, X., Liu, X., Yu, X., Li, X., Yao, X., Chen, X., Jiang, X., Yang, X., Yang, X., Chen, X., Wang, X., Zhong, X., Su, X., Liu, X., Lin, X., Fan, X., Zhao, X., Fu, X., Yan, Y. C., Jiang, Y. H., Wu, Y. T., M., Y. W., Wang, Y. Z., Gao, Y., Yang, Y., Zhang, Y., Ma, Y., Huang, Y., Li, Y., Li, Y., Meng, Y., Zhao, Y., Sun, Y., Wang, Y., Ye, Y., Yin, Y., Wu, Y., Qian, Y., Tao, Y., Yu, Y., Zhang, Y., Jiang, Y., Wang, Y., Ding, Y., Shi, Y., Peng, Y., Zhai, Y., Wu, Y., Xiong, Y., Wang, Y., He, Y., Zhou, Y., Luo, Y., Zhong, Y., Wang, Y., Wang, Y., Zhang, Y., Chen, Y., Tan, Y., Wei, Y., Ma, Y., Yang, Y., Liu, Y., Cai, Y., Wei, Y., Wang, Y., Yang, Y., Zhuo, Y., Guo, Y., Wu, Y., Wu, Y., Zhang, Y., Bian, Y., Cheng, Y., Ou, Y., Sun, Y., Xu, Y., Sun, Y., Li, Y., Liu, Y., Yao, Y., Han, Y., Wang, Y., Wu, Y., Meng, Y., Zou, Y., Li, Y., Wang, Y., Xiao, Y., Xiong, Y., Chen, Y., Cao, Y., Wang, Y., Chen, Y., Zhang, Y., Lin, Y., Xiao, Y., Gu, Y., Chen, Y., Huang, Y., Luo, Y., You, Y., Chen, Y., Xiang, Y., Liu, Y., Zhou, Y., Zhou, Y., Guo, Y., Huang, Y., Bai, Y., Z., Z. Y., Ni, Z., Wang, Z., Zhao, Z., Ren, Z., Zhao, Z., Sha, Z., Wang, Z., Zhang, Z., Du, Z., Fu, Z., Xu, Z., Xie, Z., Liu, Z., Zhang, Z., Dong, Z., Hao, Z., Wang, Z., Gou, Z., Ma, Z., Li, Z., Shao, Z., Huang, Z., Li, Z., Lu, Z., Huang, Z., Chen, Z., Chen, Z., Pan, Z., Wu, Z., Ren, Z., He, Z., Li, Z., Zhang, Z., Xu, Z., Wang, Z., Gu, Z., Zhu, Z., Zhang, Z., Li, Z., Hou, Z., Lyu, Z., Wang, Z., Xie, Z., Zhang, Z., Gao, Z., Pan, Z., Li, Z., Yao, Z., Chen, Z., Wu, Z., Ling, C., Hou, C., Chen, C., Li, D., Qi, D., Ji, D., Wei, F., Xia, F., Xie, F., Tan, F., Guo, H., Zhai, H., Zhou, H., Tan, H., Li, H., Luo, J., Song, J., Cai, J., Liang, J., Zhou, J., Gao, J., Shao, J., Chen, J., Yang, J., Chen, J., Zhang, J., Zhou, J., Wang, J., Liu, J., Sun, J., Ling, J., Zheng, J., Yang, K., Xu, K., Su, L., Xia, L., Ding, L., Zhuo, L., Ma, L., Zhu, L., Cai, L., Yao, L., Zhang, M. K., Li, M., Lin, M., Wang, M., Zhang, M., Li, M., Wang, M., Yin, M., Han, M., Cao, N., Wang, N., Ma, N., Wang, P., Lin, P., Sun, P., Zhang, P., Ying, Q., Xiang, Q., Wang, Q., Mao, Q., Jiang, Q., Jin, R., Chen, R., Tao, S., Sun, S., Wu, S., Zou, S., Lei, S., Zhang, T., Sun, T., Yin, T., Xiao, W. L., An, W., Li, W., Wang, W., Lin, W., Hou, W., Lin, X., Meng, X., Huang, X., Peng, X., Li, X., Zhang, X., Sun, X., Wang, X., Ye, X., Zhang, X., Zhang, X., Cao, X., Chen, X., Zhou, Y., Xu, Y., Xia, Y., Xu, Y., Shao, Y., Zhang, Y., Ma, Y., Tang, Y., Lou, Y., Chen, Y., Piao, Y., Chen, Y., Xiong, Y., Xuan, Y., Yang, Y., Xu, Y., Zha, Y., Ma, Y., Lin, Y., Yan, Y., Xie, Y., Sheng, Y., Zhu, Y., Zhang, Z., Ju, Z., Lin, Z., Gao, Z., Sun, Z., Yan, Z., Wu, Z., Wang, Z., Qu, Z., Yan, Z., and Wan, Z. Deepseek-v4.1-flash: Pushing the limits of kv cache compression, 2026a. URL 
+
+https://arxiv.org/abs/2609.19969 .DeepSeek-AI, Xu, A., Lin, B., Xue, B., Wang, B., Xu, B., Wu, B., Zhang, B., Lin, C., Dong, C., Ling, C., Lu, C., Zhao, C., Deng, C., Hou, C., Xu, C., Shao, C., Ruan, C., Sun, C., Dai, D., Guo, D., Yang, D., Chen, D., Li, D., Ji, D., Li, E., Wei, F., Lin, F., Yuan, F., Xia, F., Dai, F., Hao, G., Chen, G., Cao, G., Meng, G., Li, G., Yu, H., Zhang, H., Xu, H., Li, H., Liang, H., Zhang, H., Luo, H., Wei, H., Yuan, H., Zhang, H., Luo, H., Chen, H., Ji, H., Zhang, H., Ding, H., Tang, H., Cao, H., Gao, H., Qu, H., Zeng, H., Yang, J., Zhu, J., Luo, J., Song, J., Yu, J., Huang, J., Cai, J., Liang, J., Zhou, J., Ye, J., Li, J., Xu, J., Hu, J., Yang, J., Chen, J., Yan, J., Chen, J., Zhou, J., Xiang, J., Yuan, J., Cheng, J., Zhou, J., Zhu, J., Yu, J., Sun, J., Ran, J., Jiang, J., Qiu, J., Li, J., Zheng, J., Song, J., Dong, K., Gao, K., Guan, K., Zhou, K., Huang, K., Yu, K., Wang, L., Zhang, L., Wang, L., Xia, L., Zhang, L., Zhao, L., Guo, L., Luo, L., Ma, L., Zhu, L., Wang, L., Cai, L., Zhang, L., Chen, L., Di, M., Xu, M., Mei, M., Wang, M., Zhang, M., Zhang, M., Tang, M., Li, M., Zhou, M., Han, M., Wang, N., Huang, P., Wang, P., Cong, P., Wang, P., Zhang, P., Dynamic Expert Sparsification for MoEs 
+
+Wang, Q., Zhu, Q., Li, Q., Chen, Q., Du, Q., Jiang, Q., Tian, R., Xu, R., Lu, R., Xu, R., Ge, R., Zhang, R., Pan, R., Wang, R., Chen, R., Yin, R., Xu, R., Shen, R., Zhang, R., Chen, R., Liu, S., Lu, S., Sun, S., Zhou, S., Chen, S., Cai, S., Nie, S., Wu, S., Chen, S., Hu, S., Liu, S., Hu, S., Ma, S., Wang, S., Yu, S., Zhou, S., Pan, S., Yu, S., Zhou, S., Ni, T., Yun, T., Jin, T., Pei, T., Ye, T., Lin, T., Ji, T., Cui, T., Yue, T., Yu, T., Wang, T., Zhang, W., Xiao, W., Zeng, W., An, W., Zhao, W., Liu, W., Liang, W., Pang, W., Luo, W., Yao, W., Gao, W., Yang, W., Huang, W., Hou, W., Zhang, W., Ma, W., Gao, X., He, X., Wang, X., Wang, X., Bi, X., Liu, X., Wang, X., Chen, X., Zhang, X., Nie, X., Sun, X., Wang, X., Cheng, X., Liu, X., Xie, X., Liu, X., Liu, X., Yu, X., Li, X., Yang, X., Zhang, X., Chen, X., Wang, X., Su, X., Chen, X., Lin, X., Fu, X., Yan, Y., Wang, Y., Ma, Y., Luo, Y., Zhang, Y., Xu, Y., Ma, Y., Huang, Y., Li, Y., Li, Y., Xu, Y., Zhao, Y., Sun, Y., Wang, Y., Qian, Y., Shao, Y., Yu, Y., Zhang, Y., Ding, Y., Shi, Y., Wu, Y., Xiong, Y., Ma, Y., He, Y., Tang, Y., Zhou, Y., Luo, Y., Zhong, Y., Piao, Y., Wang, Y., Zhang, Y., Chen, Y., Tan, Y., Wei, Y., Ma, Y., Liu, Y., Yang, Y., Guo, Y., Wu, Y., Wu, Y., Li, Y., Cheng, Y., Ou, Y., Xu, Y., Li, Y., Wang, Y., Yang, Y., Xu, Y., Wu, Y., Meng, Y., Zou, Y., Zha, Y., Xiong, Y., Chen, Y., Lin, Y., Cao, Y., Wang, Y., Zhang, Y., Yan, Y., Lin, Y., Gu, Y., Luo, Y., You, Y., Liu, Y., Zhou, Y., Zhou, Y., Huang, Y., Wu, Z., Wang, Z., Zhao, Z., Ren, Z., Zhang, Z., Sha, Z., Fu, Z., Ju, Z., Xu, Z., Xie, Z., Zhang, Z., Gao, Z., Hao, Z., Gou, Z., Ma, Z., Yan, Z., Shao, Z., Huang, Z., Chen, Z., Wu, Z., Ren, Z., Wu, Z., Li, Z., Zhang, Z., Xu, Z., Wang, Z., Qu, Z., Gu, Z., Zhu, Z., Li, Z., Zhang, Z., Xie, Z., Gao, Z., Wan, Z., Pan, Z., and Yao, Z. Deepseek-v4: Towards highly efficient million-token context intelligence, 2026b. URL 
+
+https://arxiv.org/abs/2606.19348 .Dettmers, T. Runtime dynamic compression of mixture of experts. https://timdettmers.com/papers/ runtime-dynamic-compression.pdf , 2026. Accessed: 2026-10-13. Dong, Z., Peng, H., Liu, P., Zhao, W. X., Wu, D., Xiao, F., and Wang, Z. Domain-specific pruning of large mixture-of-experts models with few-shot demonstrations, 2025. URL https://arxiv.org/abs/2504.06792 .Egiazarian, V., Panferov, A., Kuznedelev, D., Frantar, E., Babenko, A., and Alistarh, D. Extreme compression of large language models via additive quantization. arXiv preprint arXiv:2401.06118 , 2024. Frantar, E. and Alistarh, D. SparseGPT: Massive language models can be accurately pruned in one-shot. arXiv preprint arXiv:2301.00774 , 2023. Frantar, E., Ashkboos, S., Hoefler, T., and Alistarh, D. GPTQ: Accurate post-training quantization for generative pre-trained transformers. arXiv preprint arXiv:2210.17323 , 2022. Gao, L., Tow, J., Biderman, S., Black, S., DiPofi, A., Foster, C., Golding, L., Hsu, J., McDonell, K., Muennighoff, N., Phang, J., Reynolds, L., Tang, E., Thite, A., Wang, B., Wang, K., and Zou, A. A framework for few-shot lan-guage model evaluation, September 2021. URL https: //doi.org/10.5281/zenodo.5371628 .Gerganov, G. llama.cpp, September 2026. URL https: //github.com/ggml-org/llama.cpp .GLM-5-Team, Zeng, A., Lv, X., Hou, Z., Du, Z., Zheng, Q., Chen, B., Yin, D., Ge, C., Huang, C., Xie, C., Zhu, C., Yin, C., Wang, C., Pan, G., Zeng, H., Zhang, H., Wang, H., Chen, H., Zhang, J., Jiao, J., Guo, J., Wang, J., Du, J., Wu, J., Wang, K., Li, L., Fan, L., Zhong, L., Liu, M., Zhao, M., Du, P., Dong, Q., Lu, R., Shuang-Li, Cao, S., Liu, S., Jiang, T., Chen, X., Zhang, X., Huang, X., Dong, X., Xu, Y., Wei, Y., An, Y., Niu, Y., Zhu, Y., Wen, Y., Cen, Y., Bai, Y., Qiao, Z., Wang, Z., Wang, Z., Zhu, Z., Liu, Z., Li, Z., Wang, B., Wen, B., Huang, C., Cai, C., Yu, C., Li, C., Hu, C., Zhang, C., Zhang, D., Lin, D., Yang, D., Wang, D., Ai, D., Zhu, E., Yi, F., Chen, F., Wen, G., Sun, H., Zhao, H., Hu, H., Zhang, H., Liu, H., Zhang, H., Peng, H., Tai, H., Zhang, H., Liu, H., Wang, H., Yan, H., Ge, H., Liu, H., Chu, H., Zhao, J., Wang, J., Zhao, J., Ren, J., Wang, J., Zhang, J., Gui, J., Zhao, J., Li, J., An, J., Li, J., Yuan, J., Du, J., Liu, J., Zhi, J., Duan, J., Zhou, K., Wei, K., Wang, K., Luo, K., Zhang, L., Sha, L., Xu, L., Wu, L., Ding, L., Chen, L., Li, M., Lin, N., Ta, P., Zou, Q., Song, R., Yang, R., Tu, S., Yang, S., Wu, S., Zhang, S., Li, S., Li, S., Fan, S., Qin, W., Tian, W., Zhang, W., Yu, W., Liang, W., Kuang, X., Cheng, X., Li, X., Yan, X., Hu, X., Ling, X., Fan, X., Xia, X., Zhang, X., Zhang, X., Pan, X., Zou, X., Zhang, X., Liu, Y., Wu, Y., Li, Y., Wang, Y., Zhu, Y., Tan, Y., Zhou, Y., Pan, Y., Zhang, Y., Su, Y., Geng, Y., Yan, Y., Tan, Y., Bi, Y., Shen, Y., Yang, Y., Li, Y., Liu, Y., Wang, Y., Li, Y., Wu, Y., Zhang, Y., Duan, Y., Zhang, Y., Liu, Z., Jiang, Z., Yan, Z., Zhang, Z., Wei, Z., Chen, Z., Feng, Z., Yao, Z., Chai, Z., Wang, Z., Zhang, Z., Xu, B., Huang, M., Wang, H., Li, J., Dong, Y., and Tang, J. Glm-5: from vibe coding to agentic engineering, 2026. URL https://arxiv.org/abs/2602.15763 .Guha, E., Marten, R., Keh, S., Raoof, N., Smyrnis, G., Bansal, H., Nezhurina, M., Mercat, J., Vu, T., Sprague, Z., Suvarna, A., Feuer, B., Chen, L., Khan, Z., Frankel, E., Grover, S., Choi, C., Muennighoff, N., Su, S., Zhao, W., Yang, J., Pimpalgaonkar, S., Sharma, K., Ji, C. C.-J., Deng, Y., Pratt, S., Ramanujan, V., Saad-Falcon, J., Li, J., Dave, A., Albalak, A., Arora, K., Wulfe, B., Hegde, C., Durrett, G., Oh, S., Bansal, M., Gabriel, S., Grover, A., Chang, K.-W., Shankar, V., Gokaslan, A., Merrill, M. A., Hashimoto, T., Choi, Y., Jitsev, J., Heckel, R., Dynamic Expert Sparsification for MoEs 
+
+Sathiamoorthy, M., Dimakis, A. G., and Schmidt, L. Openthoughts: Data recipes for reasoning models, 2025. URL https://arxiv.org/abs/2506.04178 .Guo, D., Yang, D., Zhang, H., Song, J., Wang, P., Zhu, Q., Xu, R., Zhang, R., Ma, S., Bi, X., Zhang, X., Yu, X., Wu, Y., Wu, Z. F., Gou, Z., Shao, Z., Li, Z., Gao, Z., Liu, A., Xue, B., Wang, B., Wu, B., Feng, B., Lu, C., Zhao, C., Deng, C., Ruan, C., Dai, D., Chen, D., Ji, D., Li, E., Lin, F., Dai, F., Luo, F., Hao, G., Chen, G., Li, G., Zhang, H., Xu, H., Ding, H., Gao, H., Qu, H., Li, H., Guo, J., Li, J., Chen, J., Yuan, J., Tu, J., Qiu, J., Li, J., Cai, J. L., Ni, J., Liang, J., Chen, J., Dong, K., Hu, K., You, K., Gao, K., Guan, K., Huang, K., Yu, K., Wang, L., Zhang, L., Zhao, L., Wang, L., Zhang, L., Xu, L., Xia, L., Zhang, M., Zhang, M., Tang, M., Zhou, M., Li, M., Wang, M., Li, M., Tian, N., Huang, P., Zhang, P., Wang, Q., Chen, Q., Du, Q., Ge, R., Zhang, R., Pan, R., Wang, R., Chen, R. J., Jin, R. L., Chen, R., Lu, S., Zhou, S., Chen, S., Ye, S., Wang, S., Yu, S., Zhou, S., Pan, S., Li, S. S., Zhou, S., Wu, S., Yun, T., Pei, T., Sun, T., Wang, T., Zeng, W., Liu, W., Liang, W., Gao, W., Yu, W., Zhang, W., Xiao, W. L., An, W., Liu, X., Wang, X., Chen, X., Nie, X., Cheng, X., Liu, X., Xie, X., Liu, X., Yang, X., Li, X., Su, X., Lin, X., Li, X. Q., Jin, X., Shen, X., Chen, X., Sun, X., Wang, X., Song, X., Zhou, X., Wang, X., Shan, X., Li, Y. K., Wang, Y. Q., Wei, Y. X., Zhang, Y., Xu, Y., Li, Y., Zhao, Y., Sun, Y., Wang, Y., Yu, Y., Zhang, Y., Shi, Y., Xiong, Y., He, Y., Piao, Y., Wang, Y., Tan, Y., Ma, Y., Liu, Y., Guo, Y., Ou, Y., Wang, Y., Gong, Y., Zou, Y., He, Y., Xiong, Y., Luo, Y., You, Y., Liu, Y., Zhou, Y., Zhu, Y. X., Huang, Y., Li, Y., Zheng, Y., Zhu, Y., Ma, Y., Tang, Y., Zha, Y., Yan, Y., Ren, Z. Z., Ren, Z., Sha, Z., Fu, Z., Xu, Z., Xie, Z., Zhang, Z., Hao, Z., Ma, Z., Yan, Z., Wu, Z., Gu, Z., Zhu, Z., Liu, Z., Li, Z., Xie, Z., Song, Z., Pan, Z., Huang, Z., Xu, Z., Zhang, Z., and Zhang, Z. Deepseek-r1 incentivizes reasoning in llms through reinforcement learning. Nature , 645 (8081):633–638, 2025. ISSN 1476-4687. doi: 10.1038/ s41586-025-09422-z. URL http://dx.doi.org/ 10.1038/s41586-025-09422-z .Hendrycks, D., Burns, C., Kadavath, S., Arora, A., Basart, S., Tang, E., Song, D., and Steinhardt, J. Measuring math-ematical problem solving with the math dataset, 2021. URL https://arxiv.org/abs/2103.03874 .Hou, B., Chen, Q., Wang, J., Yin, G., Wang, C., Du, N., Pang, R., Chang, S., and Lei, T. Instruction-following pruning for large language models. In ICML , 2025. URL 
+
+https://arxiv.org/abs/2501.02086 .Jain, N., Han, K., Gu, A., Li, W.-D., Yan, F., Zhang, T., Wang, S., Solar-Lezama, A., Sen, K., and Stoica, I. Livecodebench: Holistic and contamination free eval-uation of large language models for code, 2024. URL 
+
+https://arxiv.org/abs/2403.07974 .Jiang, J., Wang, F., Shen, J., Kim, S., and Kim, S. Asurvey on large language models for code generation. 
+
+ACM Trans. Softw. Eng. Methodol. , 35(2), January 2026. ISSN 1049-331X. doi: 10.1145/3747588. URL https: //doi.org/10.1145/3747588 .Jimenez, C. E., Yang, J., Wettig, A., Yao, S., Pei, K., Press, O., and Narasimhan, K. R. SWE-bench: Can language models resolve real-world github issues? In The Twelfth International Conference on Learning Representations ,2024. URL https://openreview.net/forum? id=VTF8yNQM66 .Kimi Team, Bai, T., Bai, Y., Bao, Y., C., M., Cai, J., Cai, X., Cao, P., Cao, Y., Chai, Z., Charles, Y., Che, H. S., Chen, G., Chen, G., Chen, G., Chen, H., Chen, J., Chen, J., Chen, J., Chen, K., Chen, P., Chen, R., Chen, W., Chen, X., Chen, Y., Chen, Y., Chen, Y., Chen, Y., Chen, Y., Chen, Y., Chen, Y., Chen, Z., Cheng, D., Cheng, Y., Cui, J., Cui, J., Dai, A., Deng, J., Ding, H., Ding, R., Ding, S., Dong, M., Dong, M., Dong, Y., Dong, Y., Du, A., Du, C., Du, D., Du, J., Du, Y., Fan, Y., Feng, J., Feng, Q., Feng, Y., Fu, K., Fu, Q., Gao, F., Gao, H., Gao, J., Gao, T., Gao, W., Geng, S., Gong, J., Gong, L., Gong, S., Gong, X., Gu, Q., Gu, Y., Guan, S., Guo, H., Guo, S., Guo, X., Guo, Z., Hao, B., Hao, W., Hao, X., He, D., He, H., He, L., He, Q., He, W., He, X., He, X., He, Y., He, Y., Hong, C., Hong, T., Hu, H., Hu, J., Hu, R., Hu, W., Hu, Y., Hu, Z., Hua, L., Huang, J., Huang, K., Huang, R., Huang, S., Huang, W., Huang, Y., Huang, Z., Huang, Z., Hui, Y., Jia, C., Jiang, Y., Jiang, Z., Jiang, Z., Jin, W., Jin, X., Jing, Y., Kong, H., Lai, G., Li, A., Li, C., Li, C., Li, C., Li, F., Li, G., Li, H., Li, J., Li, J., Li, L., Li, L., Li, L., Li, W., Li, W., Li, X., Li, Y., Li, Y., Li, Y., Li, Y., Li, Z., Li, Z., Li, Z., Li, Z., Li, Z., Lin, J., Lin, X., Lin, Y., Lin, Z., Lin, Z., Liu, B., Liu, B., Liu, C., Liu, L., Liu, S., Liu, S., Liu, S., Liu, T., Liu, W., Liu, Y., Liu, Y., Liu, Y., Liu, Y., Liu, Z., Liu, Z., Lu, E., Lu, H., Lu, L., Lu, T., Lu, Z., Luo, A., Luo, G., Luo, J., Luo, Y., Lyu, B., Lyu, W., Mao, S., Mei, Y., Men, X., Ni, M., Niu, Y., Pan, S., Peng, S., Qi, Z., Qin, R., Qin, Z., Qin, Z., Qiu, H., Qiu, J., Qiu, J., Qu, B., Qu, Y., Shang, Z., Shao, Y., Shen, H., Shi, J., Shi, J., Shi, L., Shi, S., Siu, W., Song, P., Song, X., Su, J., Su, Y., Su, Z., Sui, L., Sun, J., Sun, J., Sun, S., Sun, S., Sun, T., Sun, Y., Tai, Y., Tang, C., Tang, H., Tang, S., Tang, Z., Tian, C., Tian, R., Tian, Y., Tu, W., Wang, C., Wang, C., Wang, C., Wang, D., Wang, F., Wang, H., Wang, H., Wang, H., Wang, H., Wang, H., Wang, H., Wang, J., Wang, J., Wang, J., Wang, J., Wang, L., Wang, S., Wang, S., Wang, S., Wang, S., Wang, S., Wang, T., Wang, W., Wang, X., Wang, X., Wang, X., Wang, X., Wang, Y., Wang, Y., Wang, Y., Wang, Y., Wang, Y., Wang, Dynamic Expert Sparsification for MoEs 
+
+Y., Wang, Y., Wang, Y., Wang, Z., Wang, Z., Wang, Z., Wang, Z., Wang, Z., Wang, Z., Wei, C., Wei, M., Wei, S., Wen, Z., Wu, F., Wu, H., Wu, R., Wu, W., Wu, X., Wu, Y., Wu, Y., Wu, Y., Wu, Z., Xian, X., Xiang, C., Xiang, Y., Xiao, B., Xiao, C., Xiao, X., Xie, J., Xie, X., Xie, Y., Xie, Z., Xing, B., Xiong, Y., Xu, B., Xu, B., Xu, J., Xu, J., Xu, J., Xu, J., Xu, L. H., Xu, Q., Xu, S., Xu, S., Xu, T., Xu, T., Xu, W., Xu, X., Xu, Y., Xu, Y., Xu, Y., Xu, Z., Xue, H., Yan, J., Yan, Y., Yang, F., Yang, G., Yang, H., Yang, J., Yang, R., Yang, W., Yang, X., Yang, X., Yang, Y., Yang, Y., Yang, Y., Yang, Y., Yang, Z., Yang, Z., Yang, Z., Yang, Z., Yao, H., Ye, D., Ye, H., Ye, W., Ye, Z., Yin, B., Yin, H., Yin, X., Yu, C., Yu, H., Yu, L., Yu, S., Yu, S., Yu, T., Yuan, E., Yuan, M., Yue, T., Yue, W., Yue, Y., Zha, D., Zhan, H., Zhang, B. H., Zhang, D., Zhang, F., Zhang, H., Zhang, H., Zhang, H., Zhang, J., Zhang, J., Zhang, J., Zhang, K., Zhang, M., Zhang, P., Zhang, Q., Zhang, R., Zhang, R., Zhang, S., Zhang, S., Zhang, X., Zhang, X., Zhang, Y., Zhang, Y., Zhang, Y., Zhang, Y., Zhang, Y., Zhang, Y., Zhang, Y., Zhang, Y., Zhang, Y., Zhang, Y., Zhang, Z., Zhang, Z., Zhao, B., Zhao, C., Zhao, F., Zhao, J., Zhao, J., Zhao, S., Zhao, W., Zhao, X., Zhao, X., Zhao, Y., Zhao, Z., Zheng, H., Zheng, H., Zheng, R., Zheng, S., Zheng, T., Zhong, H., Zhong, L., Zhong, L., Zhou, M., Zhou, Q., Zhou, R., Zhou, R., Zhou, X., Zhou, Y., Zhou, Z., Zhu, J., Zhu, L., Zhu, X., Zhu, Y., Zhu, Y., Zhu, Z., Zhuang, C., Zhuang, W., and Zu, X. Kimi k3: Open frontier intelligence, 2026a. URL 
+
+https://arxiv.org/abs/2607.24653 .Kimi Team, Bai, Y., Bao, Y., Charles, Y., Chen, C., Chen, G., Chen, H., Chen, H., Chen, J., Chen, N., Chen, R., Chen, Y., Chen, Y., Chen, Y., Chen, Z., Cui, J., Ding, H., Dong, M., Du, A., Du, C., Du, D., Du, Y., Fan, Y., Feng, Y., Fu, K., Gao, B., Gao, C., Gao, H., Gao, P., Gao, T., Ge, Y., Geng, S., Gu, Q., Gu, X., Guan, L., Guo, H., Guo, J., Hao, X., He, T., He, W., He, W., He, Y., Hong, C., Hu, H., Hu, Y., Hu, Z., Huang, W., Huang, Z., Huang, Z., Jiang, T., Jiang, Z., Jin, X., Kang, Y., Lai, G., Li, C., Li, F., Li, H., Li, M., Li, W., Li, Y., Li, Y., Li, Y., Li, Z., Li, Z., Lin, H., Lin, X., Lin, Z., Liu, C., Liu, C., Liu, H., Liu, J., Liu, J., Liu, L., Liu, S., Liu, T. Y., Liu, T., Liu, W., Liu, Y., Liu, Y., Liu, Y., Liu, Y., Liu, Z., Lu, E., Lu, H., Lu, L., Luo, Y., Ma, S., Ma, X., Ma, Y., Mao, S., Mei, J., Men, X., Miao, Y., Pan, S., Peng, Y., Qin, R., Qin, Z., Qu, B., Shang, Z., Shi, L., Shi, S., Song, F., Su, J., Su, Z., Sui, L., Sun, X., Sung, F., Tai, Y., Tang, H., Tao, J., Teng, Q., Tian, C., Wang, C., Wang, D., Wang, F., Wang, H., Wang, H., Wang, J., Wang, J., Wang, J., Wang, S., Wang, S., Wang, S., Wang, X., Wang, Y., Wang, Y., Wang, Y., Wang, Y., Wang, Y., Wang, Z., Wang, Z., Wang, Z., Wang, Z., Wei, C., Wei, Q., Wu, H., Wu, W., Wu, X., Wu, Y., Xiao, C., Xie, J., Xie, X., Xiong, W., Xu, B., Xu, J., Xu, L. H., Xu, L., Xu, S., Xu, W., Xu, X., Xu, Y., Xu, Z., Xu, J., Xu, J., Yan, J., Yan, Y., Yang, H., Yang, X., Yang, Y., Yang, Y., Yang, Z., Yang, Z., Yang, Z., Yao, H., Yao, X., Ye, W., Ye, Z., Yin, B., Yu, L., Yuan, E., Yuan, H., Yuan, M., Yuan, S., Zhan, H., Zhang, D., Zhang, H., Zhang, W., Zhang, X., Zhang, Y., Zhang, Y., Zhang, Y., Zhang, Y., Zhang, Y., Zhang, Y., Zhang, Y., Zhang, Y., Zhang, Z., Zhao, H., Zhao, Y., Zhao, Z., Zheng, H., Zheng, S., Zhong, L., Zhou, J., Zhou, X., Zhou, Z., Zhu, J., Zhu, Z., Zhuang, W., and Zu, X. Kimi k2: Open agentic intelligence, 2026b. URL https://arxiv.org/abs/2507.20534 .Koo, J., Abbasloo, S., Lee, S., and Ok, J. Dynamic expert pruning for multi-agent systems, 2026. URL https: //arxiv.org/abs/2610.02951 .Lambert, N., Morrison, J., Pyatkin, V., Huang, S., Ivison, H., Brahman, F., Miranda, L. J. V., Liu, A., Dziri, N., Lyu, X., Gu, Y., Malik, S., Graf, V., Hwang, J. D., Yang, J., Bras, R. L., Tafjord, O., Wilhelm, C., Soldaini, L., Smith, N. A., Wang, Y., Dasigi, P., and Hajishirzi, H. Tulu 3: Pushing frontiers in open language model post-training. In Second Conference on Language Modeling , 2025. URL https: //openreview.net/forum?id=i1uGbfHHpH .Lasby, M., Lazarevich, I., Sinnadurai, N., Lie, S., Ioannou, Y., and Thangarasa, V. REAP the experts: Why pruning prevails for one-shot moe compression. In The Fourteenth International Conference on Learning Representations ,2026. URL https://openreview.net/forum? id=ukGxWd2aDG .Lee, A. N., Hunter, C. J., and Ruiz, N. Platypus: Quick, cheap, and powerful refinement of llms. 2023. Lin, J., Tang, J., Tang, H., Yang, S., Chen, W.-M., Wang, W.-C., Xiao, G., Dang, X., Gan, C., and Han, S. Awq: Activation-aware weight quantization for on-device llm compression and acceleration. Proceedings of Machine Learning and Systems , 6:87–100, 2024. Liu, J., Xia, C. S., Wang, Y., and Zhang, L. Is your code generated by chatGPT really correct? rigorous evaluation of large language models for code generation. In Thirty-seventh Conference on Neural Information Processing Systems , 2023a. URL https://openreview.net/ forum?id=1qvx610Cu7 .Liu, Z., Wang, J., Dao, T., Zhou, T., Yuan, B., Song, Z., Shrivastava, A., Zhang, C., Tian, Y., R´ e, C., and Chen, B. Deja vu: Contextual sparsity for efficient LLMs at inference time. In International Conference on Machine Learning (ICML) , pp. 22137–22176, 2023b. Liu, Z., Hoang, T. Q., Zhang, J., Zhu, M., Lan, T., Kokane, S., Tan, J., Yao, W., Liu, Z., Feng, Y., N, R. R., Yang, L., Savarese, S., Niebles, J. C., Wang, H., Heinecke, S., Dynamic Expert Sparsification for MoEs 
+
+and Xiong, C. APIGen: Automated PIpeline for gen-erating verifiable and diverse function-calling datasets. In The Thirty-eight Conference on Neural Information Processing Systems Datasets and Benchmarks Track ,2024. URL https://openreview.net/forum? id=Jfg3vw2bjx .Liu, Z., Tang, S., Sun, B., Shen, Z., and Yuan, X. Evoesap: Non-uniform expert pruning for sparse moe, 2026. URL 
+
+https://arxiv.org/abs/2603.06003 .Lu, X., Liu, Q., Xu, Y., Zhou, A., Huang, S., Zhang, B., Yan, J., and Li, H. Not all experts are equal: Efficient expert pruning and skipping for mixture-of-experts large language models. In Ku, L.-W., Martins, A., and Sriku-mar, V. (eds.), Proceedings of the 62nd Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers) , pp. 6159–6172, Bangkok, Thailand, August 2024. Association for Computational Linguis-tics. doi: 10.18653/v1/2024.acl-long.334. URL https: //aclanthology.org/2024.acl-long.334/ .Luo, Z., Xu, C., Zhao, P., Sun, Q., Geng, X., Hu, W., Tao, C., Ma, J., Lin, Q., and Jiang, D. Wizardcoder: Empowering code large language models with evol-instruct. In The Twelfth International Conference on Learning Represen-tations , 2024. URL https://openreview.net/ forum?id=UnUwSIgK5W .Madan, V., Singhania, P., Bhatele, A., Goldstein, T., and Panda, A. Speculating experts accelerates inference for mixture-of-experts, 2026. URL https://arxiv. org/abs/2603.19289 .Mu, Y., Chen, F., Zhu, W., Zhao, M., Shen, Z., and Yu, D. DoMoE: Domain-aware semantic expert prediction for efficient MoE inference under expert offloading. In 
+
+Proceedings of the International Joint Conference on Artificial Intelligence (IJCAI) , pp. 5901–5909, 2026. doi: 10.24963/ijcai.2026/657. OpenAI. gpt-oss-120b & gpt-oss-20b model card, 2025. URL https://arxiv.org/abs/2508.10925 .Paech, S. J. Eq-bench creative writing bench-mark v3. https://github.com/EQ-bench/ creative-writing-bench , 2025. Panferov, A., Kleinegger, M., Priyadarshi, S., Blankevoort, T., and Alistarh, D. Disaggregated quantization: Spe-cializing llm prefill and decode, 2026. URL https: //arxiv.org/abs/2609.26333 .Park, G., Jeun, K., Oh, J., Shin, B., Park, B., and Rhu, M. Slimwise: Decoupling expert pruning across prefill and decode for efficient moe serving, 2026. URL https: //arxiv.org/abs/2609.34117 .Patil, S. G., Mao, H., Yan, F., Ji, C. C.-J., Suresh, V., Stoica, I., and Gonzalez, J. E. The berkeley function calling leaderboard (BFCL): From tool use to agentic evaluation of large language models. In Forty-second International Conference on Machine Learning , 2025. URL https: //openreview.net/forum?id=2GmDdhBdDk .Pei, Z., Zhang, Y., Zhen, H.-L., Yuan, T., Yu, X., Dong, Z., Pan, S. J., Yuan, M., and Yu, B. PreMoE: Proactive inference for efficient mixture-of-experts. In Conference on Language Modeling (COLM) , 2026. URL https: //arxiv.org/abs/2505.17639 .Penedo, G., Kydl´ ıˇ cek, H., allal, L. B., Lozhkov, A., Mitchell, M., Raffel, C., Werra, L. V., and Wolf, T. The fineweb datasets: Decanting the web for the finest text data at scale, 2024. URL https://arxiv.org/abs/ 2406.17557 .Penedo, G., Lozhkov, A., Kydl´ ıˇ cek, H., Allal, L. B., Beeching, E., Lajar´ ın, A. P., Gallou´ edec, Q., Habib, N., Tunstall, L., and von Werra, L. Codeforces cots. https://huggingface.co/datasets/ open-r1/codeforces-cots , 2025. Pritsker, J. WritingPrompts: Curated dataset. Hug-ging Face Datasets, December 2024. URL 
+
+https://huggingface.co/datasets/ euclaise/WritingPrompts_curated .Qiu, Z., Wang, Z., Li, X., Li, Y., Xu, Y., Wang, Y., Zhang, H., Men, R., Mao, B., Zhang, C., Zhou, F., Luo, H., Huang, H., Lian, H., Huang, H., Chen, H., Zhang, J., Xu, J., Wang, J., Chen, L., Wang, L., Jiang, L., Yuan, M., Sun, M., Jin, P., Zhang, S., Wang, S., Ren, X., Wang, Y., Zhang, Y., Dong, Y., Cao, Y., Ma, Y., Mao, Y., Zheng, B., and Liu, D. On the design of qwen3.8-next architecture: Evaluation, efficiency, and training stability, 2026. URL 
+
+https://arxiv.org/abs/2608.30320 .Qwen Team. Qwen3.6-35B-A3B: Agentic coding power, now open to all, April 2026a. URL https://qwen. ai/blog?id=qwen3.6-35b-a3b .Qwen Team. Qwen3.8-max: A new bar for coding and cowork, August 2026b. URL https://qwen.ai/ blog?id=qwen3.8 .Rein, D., Hou, B. L., Stickland, A. C., Petty, J., Pang, R. Y., Dirani, J., Michael, J., and Bowman, S. R. Gpqa: A graduate-level google-proof q&a benchmark. In First Conference on Language Modeling , 2024. Shazeer, N., Mirhoseini, A., Maziarz, K., Davis, A., Le, Q., Hinton, G., and Dean, J. Outrageously large neural net-works: The sparsely-gated mixture-of-experts layer, 2017. URL https://arxiv.org/abs/1701.06538 .Dynamic Expert Sparsification for MoEs 
+
+Sheng, Y., Zheng, L., Yuan, B., Li, Z., Ryabinin, M., Chen, B., Liang, P., R´ e, C., Stoica, I., and Zhang, C. Flexgen: high-throughput generative inference of large language models with a single gpu. In Proceedings of the 40th In-ternational Conference on Machine Learning , ICML’23. JMLR.org, 2023. Sieberling, O., Kuznedelev, D., Kurtic, E., and Alistarh, D. Evopress: Accurate dynamic model compression via evolutionary search. In Forty-second International Conference on Machine Learning , 2025. URL https: //openreview.net/forum?id=l7QzcZpjc5 .Sun, M., Liu, Z., Bair, A., and Kolter, J. Z. A simple and effective pruning approach for large language models, 2024. Tang, P., Liu, J., Hou, X., Pu, Y., Wang, J., Heng, P.-A., Li, C., and Guo, M. Hobbit: A mixed precision expert offloading system for fast moe inference, 2024. URL 
+
+https://arxiv.org/abs/2411.01433 .Tillet, P., Kung, H. T., and Cox, D. Triton: an inter-mediate language and compiler for tiled neural net-work computations. In Proceedings of the 3rd ACM SIGPLAN International Workshop on Machine Learn-ing and Programming Languages , MAPL 2019, pp. 10–19, New York, NY, USA, 2019. Association for Com-puting Machinery. ISBN 9781450367196. doi: 10. 1145/3315508.3329973. URL https://doi.org/ 10.1145/3315508.3329973 .Tseng, A., Chee, J., Sun, Q., Kuleshov, V., and Sa, C. D. Quip#: Even better llm quantization with hadamard in-coherence and lattice codebooks, 2024. URL https: //arxiv.org/abs/2402.04396 .Tseng, A., Sun, Q., Hou, D., and Sa, C. D. Qtip: Quanti-zation with trellises and incoherence processing, 2025. URL https://arxiv.org/abs/2406.11235 .Wang, C., He, H., Zhao, L., Deng, X., Duan, L., and Wan, S. CasMoE: A cascaded framework for efficient MoE inference on resource-constrained devices. In 
+
+Proceedings of the AAAI Conference on Artificial In-telligence , volume 40, pp. 26133–26141, 2026. doi: 10.1609/aaai.v40i31.39816. Wang, H., Zhou, Q., Hong, Z., and Guo, S. D 2moe: Dual routing and dynamic scheduling for efficient on-device moe-based llm serving. arXiv preprint arXiv:2504.15299 ,2025. Wang, Y., Ma, X., Zhang, G., Ni, Y., Chandra, A., Guo, S., Ren, W., Arulraj, A., He, X., Jiang, Z., Li, T., Ku, M., Wang, K., Zhuang, A., Fan, R., Yue, X., and Chen, W. Mmlu-pro: A more robust and challenging multi-task language understanding benchmark, 2024. URL 
+
+https://arxiv.org/abs/2406.01574 .Xuan, W., Yang, R., Qi, H., Zeng, Q., Xiao, Y., Feng, A., Liu, D., Xing, Y., Wang, J., Gao, F., Lu, J., Jiang, Y., Li, H., Li, X., Yu, K., Dong, R., Gu, S., Li, Y., Xie, X., Juefei-Xu, F., Khomh, F., Yoshie, O., Chen, Q., Teodoro, D., Liu, N., Goebel, R., Ma, L., Marrese-Taylor, E., Lu, S., Iwasawa, Y., Matsuo, Y., and Li, I. Mmlu-prox: A multilingual benchmark for advanced large language model evaluation, 2025. URL https: //arxiv.org/abs/2503.10497 .Xue, L., Fu, Y., Lu, Z., Mai, L., and Marina, M. Moe-infinity: Efficient moe inference on personal machines with sparsity-aware expert cache, 2025. URL https: //arxiv.org/abs/2401.14361 .Yang, J., Jimenez, C. E., Wettig, A., Lieret, K., Yao, S., Narasimhan, K. R., and Press, O. SWE-agent: Agent-computer interfaces enable automated software engi-neering. In The Thirty-eighth Annual Conference on Neural Information Processing Systems , 2024. URL 
+
+https://arxiv.org/abs/2405.15793 .Yang, J., Lieret, K., Jimenez, C. E., Wettig, A., Khandpur, K., Zhang, Y., Hui, B., Press, O., Schmidt, L., and Yang, D. SWE-smith: Scaling data for software engineering agents. In The Thirty-ninth Annual Conference on Neu-ral Information Processing Systems Datasets and Bench-marks Track , 2026a. URL https://openreview. net/forum?id=63iVrXc8cC .Yang, K., Gao, Y., Li, X., Luo, K., Zhang, S., Zhou, T., Liu, K., Lu, S., Chen, A., Meng, J., Gao, J., Li, D., You, X., Li, D., Xia, Z., Shi, Y., Liu, Y., Zeng, Y., and Feng, L. Moe-core: Coordinated expert offloading and residency for memory-constrained moe inference, 2026b. URL 
+
+https://arxiv.org/abs/2610.01950 .Yang, S., Fan, X., Pan, M., Xi, H., Wang, Z., Sun, S., Keutzer, K., Han, S., Zaharia, M., Xu, C., and Stoica, I. Freetoken: Efficient edge-native moe serving with bandwidth-adaptive execution, 2026c. URL https:// arxiv.org/abs/2608.16157 .Yang, Y., Zhao, Y., Yang, P., Wang, S., and Zhou, Z.-H. Zipmoe: Efficient on-device moe serving via lossless compression and cache-affinity scheduling, 2026d. URL 
+
+https://arxiv.org/abs/2601.21198 .Zhang, Y., Aggarwal, S., and Mitra, T. DAOP: Data-aware offloading and predictive pre-calculation for ef-ficient MoE inference. In Design, Automation & Test in Europe Conference (DATE) , pp. 1–7, 2025. doi: 10.23919/DATE64628.2025.10992741. Dynamic Expert Sparsification for MoEs 
+
+Zhou, Y., Li, Z., Zhang, J., Wang, J., Wang, Y., Xie, Z., Chen, K., and Shou, L. FloE: On-the-fly MoE inference on memory-constrained GPU. In International Confer-ence on Machine Learning (ICML) , pp. 78859–78882, 2025. 
+
+AI Usage Disclosure 
+
+In this work, we used generative AI tools, particularly Claude Code, to assist with prototyping and implementa-tion, including the serving engine, evaluation pipelines, and benchmarking code. Claude Code was also used to itera-tively improve source code and its quality. Furthermore, we used ChatGPT to improve the clarity and readability of manuscript text initially written by the authors. All AI-assisted code was reviewed, tested, and validated through experiments and evaluations. Numerical claims were checked against experimental results, and all AI-assisted text was reviewed and revised by the authors. We take full responsibility for the final content of this work, including all text, claims, code, and artifacts produced with the assistance of generative AI. Dynamic Expert Sparsification for MoEs 
+
+A LIMITATIONS & F UTURE WORK 
+
+Even though KEEP pushes beyond the 50% sparsity barrier, our system is still limited to single-request inference, and our evaluation to only a few models. Therefore, future work could explore context-aware batching, as important expert sets within similar domains often overlap, allowing requests to share experts. Furthermore, we only explored dynamic sparsification with a fixed expert set per request, which could instead be adapted during decoding. Lastly, we only generated up to 64k tokens, and longer generations could worsen our results, as they might gradually diverge from their original task, especially at high sparsity levels. Finally, an agentic system could combine context-aware batching with splitting long tasks into shorter, more focused requests, potentially improving efficiency and accuracy. 
+
+B EXPERT CONTRIBUTION , S ELECTION & P REDICTION ABLATION 0 25 50 75 100 experts per layer, top fi rst (%) 020 40 60 80 100 share of saliency (%) 
+
+Qwen3.6-35B-A3B      
+
+> 84% 96% 79% 94% 64% 88%
+> 025 50 75 100 experts per layer, top fi rst (%)
+
+Qwen3.8-Flash-Next      
+
+> 87% 97% 82% 96% 68% 90%
+> 025 50 75 100 experts per layer, top fi rst (%)
+
+DeepSeek-V4.1-Flash    
+
+> 94% 99% 91% 98% 82% 95%
+> per prompt per group all prompts
+
+Figure 8. Share of total saliency captured by the top-% highest-saliency experts of each MoE layer, across 24 prompts in 8 task groups (mean over layers). Experts are ranked by saliency per prompt (each prompt has its own ranking, mean over prompts), per group (one ranking shared across prompts within a group, mean over groups), or across all prompts (one ranking shared across all prompts). Dots mark the contribution of the top-25% and top-50% most important experts. Experts per layer: 256, 512, 384. 10 25 50 75 experts kept per layer (%) 020 40 60 80 100 response saliency kept (%) 
+
+Qwen3.6-35B-A3B    
+
+> 10 25 50 75 experts kept per layer (%)
+
+Qwen3.8-Flash-Next    
+
+> 10 25 50 75 experts kept per layer (%)
+
+DeepSeek-V4.1-Flash 
+
+> decode: oracle (frequency) decode: oracle (saliency) pre fi ll: frequency pre fi ll: saliency KEEP: frequency as input KEEP: saliency as input REAP
+
+Figure 9. Ablation of expert contribution: share of the response’s saliency captured by the top-% of experts per layer, selected from the prefill or the decode (hindsight) based on frequency or saliency. We compare them with REAP and KEEP, with either frequency or saliency as its input. 
+
+Setup. To evaluate expert contribution patters for expert selection and prediction, we compute this saliency score for Qwen3.6-35B-A3B (Qwen Team, 2026a), Qwen3.8-Flash-Next (Qiu et al., 2026) and DeepSeek-V4.1-Flash (DeepSeek-AI et al., 2026a) for a set of randomly picked prompts from random domains. We select randomly 3 prompts from Dynamic Expert Sparsification for MoEs 
+
+Math500 (Hendrycks et al., 2021), LiveCodeBench v6 (Jain et al., 2024), GPQA-Diamond (Rein et al., 2024), Creative Writing Bench (Paech, 2025), as well as 3 prompts from MMLU-Pro(X) (Wang et al., 2024; Xuan et al., 2025) for the languages English, German, Chinese and French. 
+
+Expert Contribution. Figure 8 provides a more detailed view of Figure 1(a), showing how the retained expert contribution decreases with increasing sparsity when experts are selected per prompt, per domain, or globally across domains. 
+
+Expert Selection. After our initial analysis of expert saliency concentration, we wanted to determine the best set of experts to use. For this, we used our generated responses and compared different sets of experts based on their overall contribution. This allowed us to efficiently establish an upper bound and evaluate how closely our method could approach it. In Figure 9, we can see that the best set of experts is obtained by considering the full decoding sequence in hindsight. We take this as our oracle, as it allows us to select experts based on information from the entire recorded sequence, which would not be available during actual decoding. This is our upper bound for expert selection on these traces and we evaluate how closely we can approach it. Therefore, we first observe that selecting experts based on saliency, either during prefill or in hindsight of decoding, provides a stronger candidate than a frequency-based selection. However, we can see that the expert set determined during prefill performs rather poorly, and we would instead need the set determined in hindsight of decoding. 
+
+Expert Prediction. If we compare against REAP, we can see that it either performs on par with the set determined during prefill or even worse, showcasing its limited generalization. However, if we use the set determined by KEEP, we essentially close the gap to the oracle and perform well. Furthermore, we see that using saliency as an input to KEEP does not improve its performance and potentially even hurts it slightly. For this reason, there is no need for this more expensive computation during prefill. 
+
+Limitation. We only consider the decoding expert set, as we establish that performing prefill with a pruned model leads to worse accuracy (see Appendix E), while the router outputs during prefill already provide the information needed to determine expert importance. We, also want to acknowledge that this study is based only on already computed traces. Therefore, our oracle represents an upper bound for expert selection on these traces, but not necessarily for downstream accuracy, as changing the expert set could also change the generated responses and subsequent expert activations. Evaluating this directly would require running all downstream tasks, recording and computing their saliency, and then rerunning each task with the best expert set determined by the first run. Since this would have been too expensive, we opted for this faster approximation to estimate how well the different expert selection methods could perform. 
+
+C EXPERIMENT DESIGN 
+
+C.1 Calibration Data 
+
+To calibrate KEEP and REAP, we use a mix of Open-Platypus (Lee et al., 2023), OpenThoughts-114k (Guha et al., 2025), evol-codealpaca (Luo et al., 2024), tulu-3-sft-personas-math (Lambert et al., 2025) and FineWeb-Edu (Penedo et al., 2024) for general and domain-specific calibration. For long coding tasks, we add codeforces-cots (Penedo et al., 2025), for tool calling and agentic coding, xlam-function-calling (Liu et al., 2024) and SWE-smith-trajectories (Yang et al., 2026a) respectively, and for creative writing, WritingPrompts curated (Pritsker, 2024). KEEP generated all the responses itself, while REAP used the given prompt-response pairs. The exact composition, generation budget and whether thinking was allow can be seen in Table 3. As we see, we try to cover, long and short generation aswell as thinking and non-thinking generation. For REAP (Lasby et al., 2026), we use the authors’ reference implementation and its default hyperparameters. The saliency, is computed on our general calibration mix with sequence length of 2,048 from the prompts of our general calibration mix together with the datasets’ reference answers, using default parameters. We also calculated it on the self-generated responses, but it performed worse, so we used their approach. 
+
+C.2 Hyperparameters 
+
+This section presents the hyperparameters used for evaluation. 
+
+Models. We use models from their original providers, with the exception of the NVFP4 models, for which we use the NVIDIA versions available on Hugging Face. We use the models’ default sampling settings, i.e., a temperature of 1.0 and a top-p of 0.95, as well as a top-k of 20 for the Qwen models. All models use thinking, with the reasoning effort set to xhigh 
+
+for Qwen3.8-Flash-Next and max for DeepSeek-V4.1-Flash. The exact model properties can be found in Table 4. Dynamic Expert Sparsification for MoEs                                                                            
+
+> Table 3. Calibration mix. Budget: maximum number of new tokens per response. Domain Source Prompts Budget Thinking General Open-Platypus 256 32k on OpenThoughts-114k 256 32k on evol-codealpaca-v1 256 32k on FineWeb-Edu 256 32k on Long reasoning OpenThoughts-114k (longest 15% by reference answer) 384 64k on Long code OpenThoughts-114k, code problems (longest 25%) 384 64k on Code OpenThoughts-114k, code problems (longest 25%) 384 64k off Competitive programming Codeforces-CoTs (longest 25%) 384 64k on Agentic coding SWE-smith trajectories 256 32k on Function calling xLAM function-calling-60k 256 32k on Creative writing WritingPrompts (curated) 256 32k on Math (personas) T¨ ulu-3 SFT personas math 256 32k on Total 3,584
+> Table 4. Comparison of MoE models included in our study. Model Routed Experts Shared Experts Top-k Sparsity Parameters (1e9) Active Params. (1e9) Qwen3.6-35B-A3B 256 1896.50% 34.7 3.5 Qwen3.8-Flash-Next-FP8 512 110 97.86% 176.9 7.3 DeepSeek-V4.1-Flash 384 1698.18% 748.9 17.2
+
+Benchmarks. We evaluate using lm-evaluation-harness (Gao et al., 2021), zero-shot with the chat template and on the full test sets: MATH-500 (Hendrycks et al., 2021) (500 problems, accuracy evaluated with math-verify), GPQA-Diamond (Rein et al., 2024) (198 questions), HumanEval+ (Chen et al., 2021; Liu et al., 2023a)., (164 problems), and MBPP+ (Austin et al., 2021; Liu et al., 2023a) (378 problems). For the latter two, we report pass@1. All four benchmarks run with thinking and at most 65,536 new tokens, while MMLU-Pro (Wang et al., 2024) (12,032 questions) runs without thinking and with at most 16,384 new tokens. Every benchmark runs with three seeds. For SWE-bench Verified (Jimenez et al., 2024), we use mini-swe-agent (Yang et al., 2024) with tool calling on all 500 instances. The agent has a limit of 250 steps and no cost limit, a context length of 163,840 tokens, at most 32,768 new tokens per call, and a timeout of 60 seconds per command. For BFCL-v4 (Patil et al., 2025), we use bfcl-eval on its 17 non-agentic categories with 4,441 test cases, with thinking and at most 8,192 new tokens per call, and report accuracy. We also run this benchmark with three seeds, even though the temperature is close to 1. 
+
+C.3 Hardware 
+
+Table 5 summarizes the hardware configurations used in our experiments, including measured PCIe transfer and disk read bandwidths. 
+
+C.4 End-to-end Benchmarks 
+
+We serve the respective models one request at a time with KEEP at 0%, 50% and 75% sparsity, FreeToken and llama.cpp. We measure time-to-first-token (TTFT) for prompts of 1k–16k tokens and decode throughput for outputs of 1k–16k tokens. Additionally, we run a four-part reasoning task turn by turn. Latency points are medians over four runs after a warm-up. 
+
+D DETAILED RESULTS 
+
+Table 6 presents detailed evaluation results of Qwen3.6-35B-A3B, Qwen3.8-Flash-Next and DeepSeek-V4.1-Flash with KEEP versus independently pruned REAP models and SlimWise approach. Dynamic Expert Sparsification for MoEs 
+
+Table 5. Test systems. BP is the measured host-to-device expert-transfer bandwidth over PCIe and BD is the measured disk read bandwidth using O DIRECT .
+
+System GPU VRAM (GB) BP (GB/s) CPU DRAM (GiB) BD (GB/s) 5090 desktop RTX 5090 32 27.9 i9-14900K (32 threads) 62 DDR5 6.7 3090 server RTX 3090 24 25.8 2 × EPYC 7502 (128 threads) 504 DDR4 6.9 B200 server 8× B200 180/GPU 53.7 2 × EPYC 9965 (768 threads) 3,022 DDR5 26.2 
+
+Table 6. Detailed accuracy over MATH-500, GPQA-Diamond, MMLU-Pro, HumanEval+ and MBPP+ at 50% and 75% sparsity, for KEEP, REAP and SlimWise. Results are the mean of three seeds with standard deviation right next to it. Reasoning Knowledge Code Model Sparsity Method MATH-500 GPQA-D MMLU-Pro HumanEval+ MBPP+ Mean Qwen3.6-35B-A3B 0% dense 88 .1±0.6 81 .6±1.2 83 .8±0.2 93 .7±0.4 83 .6±0.3 86 .2±0.2
+
+(BF16) 50% REAP 87 .7±1.6 61 .6±1.5 70 .8±0.2 92 .1±2.1 80 .6±1.1 78 .5±0.5
+
+SlimWise 87 .5±2.0 69 .0±2.0 78 .6±0.1 93 .7±0.7 81 .7±0.8 82 .1±0.7
+
+KEEP 86 .0±0.5 79 .3±3.1 83 .5±0.1 93 .3±0.6 83 .2±0.7 85 .1±0.8
+
+75% REAP 81 .5±0.9 29 .5±1.8 39 .4±0.4 77 .4±1.8 66 .0±1.5 58 .8±0.4
+
+SlimWise 86 .2±0.7 34 .0±5.6 63 .4±0.2 85 .4±1.6 70 .8±0.6 68 .0±0.9
+
+KEEP 81 .3±0.9 69 .9±1.2 78 .4±0.1 83 .3±3.1 75 .8±1.6 77 .7±0.9
+
+Qwen3.8-Flash-Next 0% dense 96 .6±0.2 82 .2±1.1 86 .0±0.1 95 .1±0.6 85 .4±0.4 89 .1±0.4
+
+(FP8) 50% REAP 96 .5±0.2 52 .0±2.2 74 .4±0.4 94 .1±0.7 83 .3±1.1 80 .1±0.6
+
+SlimWise 97 .3±0.2 63 .1±2.6 82 .7±0.3 94 .5±0.6 84 .4±0.5 84 .4±0.4
+
+KEEP 96 .3±0.1 81 .0±1.9 85 .8±0.1 94 .7±0.4 84 .6±1.0 88 .5±0.5
+
+75% REAP 90 .8±0.5 23 .6±0.8 24 .7±0.2 87 .6±0.9 77 .7±0.9 60 .9±0.2
+
+SlimWise 94 .2±0.2 27 .1±3.2 51 .9±0.6 91 .1±2.1 79 .8±1.8 68 .8±1.0
+
+KEEP 96 .1±0.5 80 .1±1.2 79 .4±0.2 92 .7±0.6 82 .8±2.0 86 .2±0.6
+
+DeepSeek-V4.1-Flash 0% dense 95 .4±0.4 88 .6±0.8 84 .7±0.0 95 .1±0.0 86 .1±0.4 90 .0±0.1
+
+(MXFP4) 50% REAP 95 .7±0.3 66 .7±1.0 80 .3±0.2 92 .9±0.9 84 .3±0.4 84 .0±0.3
+
+SlimWise 96 .1±1.0 70 .5±0.3 83 .8±0.2 92 .9±0.4 85 .5±0.6 85 .8±0.3
+
+KEEP 96 .5±0.5 88 .7±1.3 84 .9±0.2 94 .3±0.4 85 .5±0.4 90 .0±0.3
+
+75% REAP 79 .5±0.9 31 .3±0.9 53 .7±0.4 50 .0±3.0 50 .3±3.7 53 .0±1.0
+
+SlimWise 80 .1±1.5 38 .9±4.6 70 .2±0.4 43 .9±3.7 49 .7±1.4 56 .6±1.3
+
+KEEP 95 .6±0.4 86 .9±1.8 84 .2±0.1 88 .2±1.9 81 .7±0.5 87 .3±0.5
+
+D.1 Transferability across Quantization Schemes 
+
+Since, we ran into memory limitations for our end-to-end experiments, we used more heavily quantized versions of our models. Therefore, we evaluated how well the transfer matrix T , generated using a higher-precision model, transfers to the same model at lower precision. The results in Table 2 show that T remains effective at lower precision. We believe this holds as long as quantization does not substantially change the routing behavior. However, for real-world deployments, we still recommend generating T using the same model representation that will be deployed. 
+
+E PRUNED PREFILL 
+
+To establish a point of comparison against DEP (Koo et al., 2026), we evaluated our method in the following settings: Instead of performing prefill with the full model, 1) we perform prefill only with the experts selected by our prediction, 2) we perform prefill on a static model with a restricted router, and 3) we perform prefill on a static model with an unrestricted router, where expert activations are tracked across all experts but execution remains masked to the static expert set. The difference between 2 and 3 is therefore whether the expert activation rate is tracked only within the pruned model or across all experts, while prefill itself remains restricted to the static expert set. We test this on Qwen3.6-35B-A3B, and the results can be found in Table 9. We see that prefill with the full model performs Dynamic Expert Sparsification for MoEs 
+
+Table 7. Transfer across quantization formats. The predictor T , trained on BF16 (Qwen3.6) or FP8 (Qwen3.8), is applied unchanged to NVFP4. Recovery differs by at most 1.2 percentage points across both models and sparsity levels. Accuracy (%) is reported as mean and standard deviation over three seeds; ∆Rec. denotes the difference in recovery relative to the original precision.                                                                                                     
+
+> Reasoning Knowledge Code Model Weights TSparsity MATH-500 GPQA-D MMLU-Pro HumanEval+ MBPP+ Mean ∆Rec. Qwen3.6-35B-A3B BF16 fitted 0% 88 .1±0.681 .6±1.283 .8±0.293 .7±0.483 .6±0.386 .2±0.2–50% 86 .0±0.579 .3±3.183 .5±0.193 .3±0.683 .2±0.785 .1±0.8–75% 81 .3±0.969 .9±1.278 .4±0.183 .3±3.175 .8±1.677 .7±0.9–NVFP4 from BF16 0% 89 .3±1.279 .1±0.383 .1±0.294 .3±0.481 .1±1.385 .4±0.2–50% 86 .5±1.079 .1±1.383 .0±0.294 .3±0.482 .0±0.585 .0±0.2+0 .8
+> 75% 81 .9±1.269 .2±1.877 .1±0.081 .7±1.173 .5±1.276 .7±0.1−0.4
+> Qwen3.8-Flash-Next FP8 fitted 0% 96 .6±0.282 .2±1.186 .0±0.195 .1±0.685 .4±0.489 .1±0.4–50% 96 .3±0.181 .0±1.985 .8±0.194 .7±0.484 .6±1.088 .5±0.5–75% 96 .1±0.580 .1±1.279 .4±0.292 .7±0.682 .8±2.086 .2±0.6–NVFP4 from FP8 0% 95 .7±0.983 .0±1.185 .8±0.195 .1±0.684 .6±0.488 .9±0.2–50% 96 .3±0.681 .1±1.585 .5±0.294 .7±1.385 .0±0.688 .5±0.2+0 .3
+> 75% 96 .6±0.873 .7±2.779 .3±0.192 .9±2.082 .3±0.385 .0±0.8−1.2
+
+Table 8. Table 9. Prefill ablation for KEEP on Qwen3.6-35B-A3B: the prompt is prefilled densely ( dense ), again among the experts KEEP selected (selected ), or among the REAP checkpoint’s experts ( static , unmasked r): KEEP’s input router weights come from a pass over all experts). Accuracy (%) on the full test sets. Mean over three seeds with standard deviation is reported. ∆ is the gap to KEEP with a dense prefill at the same sparsity.                                                                                     
+
+> Reasoning Knowledge Code Sparsity Method Prefill MATH-500 GPQA-D MMLU-Pro HumanEval+ MBPP+ Mean ∆
+> 0% dense dense 89 .3±1.279 .1±0.383 .1±0.294 .3±0.481 .1±1.385 .4±0.2–50% KEEP dense 86 .5±1.079 .1±1.383 .0±0.294 .3±0.482 .0±0.585 .0±0.2–KEEP selected 88 .1±0.977 .8±2.781 .7±0.193 .7±0.982 .4±0.484 .7±0.5−0.3
+> KEEP static (restricted) 88 .7±0.158 .2±1.369 .1±0.393 .7±2.080 .6±0.678 .1±0.4−6.9
+> KEEP static (un-restricted, masked) 87 .7±0.472 .9±1.877 .0±0.193 .3±1.882 .0±1.282 .6±0.7−2.4
+> 75% KEEP dense 81 .9±1.269 .2±1.877 .1±0.081 .7±1.173 .5±1.276 .7±0.1–KEEP selected 78 .8±0.462 .0±3.473 .8±0.383 .5±3.271 .0±1.073 .8±0.4−2.9
+> KEEP static (restricted) 74 .6±0.325 .6±5.328 .6±0.573 .4±1.860 .9±0.952 .6±1.3−24 .1
+> KEEP static (un-restricted, masked) 79 .2±2.949 .5±2.747 .1±0.377 .0±3.668 .7±1.364 .3±1.6−12 .4
+
+best, while using the same set of experts for decoding and prefill comes second. Using a static model based on an expert ranking across all calibration data performs substantially worse, dropping by 12.4–24.1 points at 75% sparsity. The model tracking activations across all experts performs better than the one tracking only the restricted set. However, both fall short of the setup where experts for prefill are selected based on the input. Therefore, we expect systems like DEP, where all experts for prefill and decoding are determined based on features of the prompt, to suffer from accuracy degradation compared to performing full prefill, even if they manage to predict the best experts. Furthermore, they face a harder prediction task, as they need to select experts for both prefill and decoding based only on the prompt, without observing the expert activation patterns during full prefill. This could explain their drops in accuracy, especially at higher sparsity levels. 
+
+Full Prefill Economics. However, the big dilemma is that only the two static pruning setups, with either a restricted router or an unrestricted router with masked execution, would really improve the memory situation by allowing us to run models that would otherwise exceed available memory. For the setup where we perform prefill and decoding on the same dynamically selected expert set, we would still need access to the full model to load the selected experts for each request. For models that exceed our memory capacity, this would again require reading experts from disk during prefill. Therefore, our prefill would still be bound by the speed of reading from disk, while introducing an additional accuracy trade-off. Consequently, we conclude that the accuracy degradation of pruned prefill does not justify its potential savings and choose to perform prefill on the full model. 
+
+F ADDITIONAL END -T O-E ND RESULTS 
+
+Using the results from our RTX 5090 run, we analyse how expensive our I/O ring is. We compare within the KEEP engine whether reading the disk layers with direct I/O or through the page cache is faster for prefill. In Figure 10, we see that for 50–75% sparsity direct I/O was the right design choice, reducing TTFT by 8–16%. Without pruning, the results are mixed Dynamic Expert Sparsification for MoEs 
+
+Table 10. Expert cache miss rates and routing behavior during decoding. Outside-S denotes the fraction of original router selections excluded by the retained expert set. Model Configuration Miss rate (%) Misses per layer-step Outside-S
+
+(%) Qwen3.6-35B (FP8) KEEP (75% sparsity) 0.002 0.0001 43.2 KEEP (50% sparsity) 0.001 0.0001 19.9 KEEP (0% sparsity) 0.676 0.0543 –FreeToken 0.676 0.0543 –Qwen3.8-Flash (NVFP4) KEEP (75% sparsity) 0.003 0.0003 33.8 KEEP (50% sparsity) 5.834 0.5834 12.9 KEEP (0% sparsity) 4.985 0.4985 –FreeToken (did not fit) – – –
+
+and show no clear winner. We attribute this to free host memory: without a kept set, disk layers need no pinned pools, so the page cache can hold part of the disk layers between prefills. 1k 2k 4k 8k 16k prompt tokens 0.0 2.5 5.0 7.5 10.0 12.5 15.0 17.5 20.0 TTFT (s)         
+
+> 2.8 2.8 5.7 8.7 14.8 3.0 3.1 6.3 9.6 16.3
+> lower is better
+> Qwen3.8-Flash (NVFP4) KEEP (75% sparsity)
+> direct I/O page cache
+> 1k 2k 4k 8k 16k prompt tokens 0510 15 20 25 30
+> 3.9 3.9 8.0 12.0 20.0 4.5 4.5 9.2 13.9 23.3
+> lower is better
+> Qwen3.8-Flash (NVFP4) KEEP (50% sparsity)
+> direct I/O page cache
+> 1k 2k 4k 8k 16k prompt tokens 0510 15 20
+> 3.5 3.4 7.1 11.0 18.7 3.0 3.4 5.7 11.0 15.8
+> lower is better
+> Qwen3.8-Flash (NVFP4) KEEP (0% sparsity)
+> direct I/O page cache
+
+Figure 10. TTFT of Qwen3.8-Flash-Next (NVFP4) on the RTX 5090 with disk layers read through direct I/O or the page cache. Bars are medians over four runs after a warm-up. 
+
+We further examine the LRU cache miss rate in Table 10. At 75% sparsity, the retained expert sets of both models fit almost entirely on the GPU, depending on the KV cache size, resulting in near-zero miss rates. For Qwen3.6, this already holds at 50% sparsity. Interestingly, Qwen3.8-Flash-Next exhibits a slightly higher miss rate at 50% sparsity than at 0%. This is due to the different expert placement: at 0% sparsity, layers whose experts reside on disk are executed on the CPU and therefore do not contribute to GPU cache misses. The remaining GPU-executed layers share the expert pool, leaving more cache slots available per layer. Lastly, we perform additional experiments on an RTX 3090 with enough host memory to fit both Qwen3.6-35B-A3B and Qwen3.8-Flash-Next in GPU+host memory. In Figure 11, we see that prefill overhead is negligible for both models and decreases with prompt length. Therefore, TTFT is on par with FreeToken or slightly worse, while always outperforming llama.cpp. Again, decoding benefits from sparsification, achieving up to 3 × speedups over FreeToken and llama.cpp when the retained experts fit fully on GPU (Qwen3.6-35B-A3B), and up to 1.3 × for Qwen3.8-Flash-Next, where only a small fraction of experts fits on GPU. Without sparsification, KEEP performs as well as FreeToken, showing no performance regression. Overall, these results show that KEEP improves decoding performance across different hardware and memory configurations while introducing negligible overhead. Dynamic Expert Sparsification for MoEs 1k 2k 4k 8k 16k multi-turn prompt tokens | multi-turn: per turn 12510 20 50 TTFT (s) 
+
+> 2.3 2.3 4.3 6.4 10.8 2.3 2.3 2.3 4.3 6.4 10.7 2.2 2.1 2.3 4.2 6.3 10.5 2.1 2.1 2.1 4.2 6.3 10.5 2.1 5.1 5.8 8.2 13.0 23.3 4.1
+
+lower is better ↓
+
+Qwen3.6-35B-A3B (BF16) 
+
+1k 2k 4k 8k 16k multi-turn prompt tokens | multi-turn: per turn 510 20 50 100 200 
+
+> 4.9 4.9 9.5 14.2 23.6 5.2 4.9 4.9 9.5 14.2 23.6 4.8 4.7 4.7 9.4 14.1 23.5 4.7 4.7 4.7 9.3 13.9 23.1 4.7 26.6 26.3 39.2 42.0 65.8 8.3
+
+lower is better ↓
+
+Qwen3.8-Flash-Next (FP8) 
+
+1k 2k 4k 8k 16k multi-turn output tokens (hard task, thinking on) | multi-turn 020 40 60 80 100 120 Decode (tok/s) 
+
+> 103 103 102 102 100 102 52.7 51.1 50.5 49.6 48.6 45.6 36.3 37.1 36.3 35.8 34.2 30.9 36.6 36.1 35.6 34.9 35.4 30.9 32.9 30.7 31.3 30.1 30.2 30.4
+
+higher is better ↑
+
+1k 2k 4k 8k 16k multi-turn output tokens (hard task, thinking on) | multi-turn 0510 15 20 25 30 
+
+> 22.7 22.9 22.3 22.8 22.7 22.9 18.2 19.0 18.7 18.5 18.1 17.4 17.6 17.9 18.1 17.5 16.7 15.9 17.8 18.0 17.9 17.2 16.7 15.8 10.7 11.5 12.1 12.2 15.5 16.1
+
+higher is better ↑
+
+KEEP (75% sparsity) KEEP (50% sparsity) KEEP (0% sparsity) FreeToken llama.cpp 
+
+Figure 11. End-to-end evaluation on a server RTX 3090. TTFT by prompt length (top) and decode throughput by output length (bottom), and the multi-turn task as the last groups. Bars are medians over four runs after a warm-up. × means the model does not fit within our GPU+host memory.

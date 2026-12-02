@@ -1,0 +1,1247 @@
+Title: Collaboration through Diversity and Specialization via Orthogonality for Improved LoRA-based MoE
+
+URL Source: https://arxiv.org/pdf/2611.36481v1
+
+Published Time: Mon, 30 Nov 2026 03:36:58 GMT
+
+Number of Pages: 35
+
+Markdown Content:
+# Collaboration through Diversity and Specialization via Orthogonality for Improved LoRA-based MoE 
+
+## Fuli Qiao Mehrdad Mahdavi The Pennsylvania State University 
+
+## {fvq5015,mzm616}@psu.edu 
+
+Abstract 
+
+Combining the Mixture-of-Experts (MoE) paradigm with Low-Rank Adaptation (LoRA) enables parameter-efficient adaptation of large language models (LLMs) to downstream tasks. However, existing LoRA-based MoE approaches often suffer from expert interference and weak specialization, where experts produce correlated outputs, leading to overlapping representations and reduced effective capacity. A key challenge is to balance collaboration and specialization: experts jointly capture task-specific knowledge while reducing redundancy and conflicts across experts. To address this challenge, we propose a principled framework that characterizes expert interactions in a data-dependent manner. We show that redundancy arises from correlated expert outputs and propose an explicit regularization objective that encourages orthogonality, promoting effective specialization and mitigating interference. Furthermore, built on an asymmetric LoRA framework with shared low-rank projections, we introduce a complementary regularization that encourages diversity in the shared representations. Our experiments across diverse benchmarks demonstrate that our method encourages representational specialization and improves task performance while maintaining the efficiency of parameter-efficient fine-tuning. 
+
+# 1 Introduction 
+
+Large Language Models (LLMs) have been powerful in multiple realistic scenarios [Touvron et al., 2023, Achiam et al., 2023, Grattafiori et al., 2024], but high fine-tuning costs make adapting these models to resource-constrained devices for downstream tasks impractical [Hu et al., 2022, Zhao et al., 2024]. Low-Rank Adaptation (LoRA) has become a popular technique to solve the challenges when insufficient resources cannot support full fine-tuning (FFT) [Hu et al., 2022]. However, the restricted update parameterization can limit adaptation, motivating efforts to improve its capacity and optimization [Wang et al., 2025]. Combining LoRA with Mixture-of-Experts (MoE) framework offers a promising direction , which uses multiple low-rank experts provide alternative updates and an input-dependent router determines how to combine them [Zadouri et al., 2024, Liu and Luo, 2024, Tian et al., 2024, Fan et al., 2025]. However, more experts do not necessarily give the router more meaningful choices. Different expert parameters can produce similar responses on the data, allowing different routing weights to yield nearly identical updates. Prior work has identified insufficient expert specialization and expert overlap as challenges in LoRA-based MoE [Guo et al., 2025, Su and Liu, 2026]. Routing determines how expert outputs are combined, but does not directly ensure that those outputs are distinguishable [Fan et al., 2025]. Similarly, balanced expert utilization does not by itself establish that experts contribute different functions [Guo et al., 2025]. Understanding a LoRA mixture therefore requires examining the expert responses that the router actually combines. Moreover, the LoRA factorization reveals a second source of redundancy. In a LoRA update ∆W = BA ,
+
+A projects inputs into a low-dimensional space and B maps these features back to the output space. Recent work [Tian et al., 2024] leverages this structure to share one projection A matrix across multiple expert-specific reconstruction matrices Bi for each expert i, effectively reducing parameter redundancy. But even distinct 1arXiv:2611.36481v1 [cs.LG] 26 Nov 2026 reconstruction matrices can produce similar outputs when the shared features contain little variation along the directions in which those matrices differ. Preserving these directions is also insufficient to ensure distinguishable mixtures, since different combinations of distinct expert outputs can still produce the same residual. These perspectives shift the focus from expert multiplicity to the geometry of expert contributions and motivates our central question: How can we encourage distinguishable expert contributions while preserving informative shared features in a parameter-efficient LoRA mixture? 
+
+We address this question through two theoretical results that establish when expert-output decorrelation yields distinguishable mixtures and quantitative routing-recovery bounds, and when a shared projection preserves differences between expert reconstruction matrices in their outputs. Our first result connects expert-output decorrelation to the distinguishability of routing weights. For fixed expert responses, we show that sufficiently decorrelated expert outputs with nonvanishing magnitudes make changes in routing weights observable in the combined residual. Specifically, we derive a lower bound on mixture-output separation in terms of routing-weight separation, which strengthens as correlations decrease while the output-norm bounds remain fixed. This bound establishes a unique oracle mixture for the quadratic residual objective and ensures that small excess residual loss implies small routing-weight error. This result motivates penalizing correlations among expert responses on activations. Our second result explains why output differentiation must be considered alongside the shared representation. We show that controlling the scale and determinant of the shared projection preserves reconstruction differences in mean-square output, provided the input distribution has sufficient variation in the retained directions. Together, these two results motivate reducing output redundancy while preserving informative shared directions. They provide conditional design principles rather than guarantees of training convergence or task-level specialization. Building on these principles, we propose OD-MoLE (Orthogonality and Diversity for Mixture-of-LoRA 
+
+Experts), a simple yet effective framework that promotes both specialization and collaboration. Built on the shared-projection architecture, OD-MoLE combines two complementary regularizers. An output-space orthogonality penalty reduces squared cosine similarities between expert responses on input activations. A shared-projection diversity penalty uses a sampled log determinant to encourage diversity within the shared low-rank representation. The first acts on the responses that the router combines, while the second acts on the features from which those responses are constructed. Our contribution is to connect these regularization targets to distinct properties of LoRA mixtures and evaluate their combined effect, rather than to introduce orthogonality or log-determinant regularization themselves. Experiments compare OD-MoLE with existing methods under both all-expert composition and selective routing, with ablations examining the contribution of each regularizer. 
+
+Contributions. This paper makes the following main contributions: • We establish sufficient conditions under which expert-output decorrelation makes routing weights distin-guishable and controls oracle routing-weight error through excess quadratic residual loss (Theorem 1). We also show how scale-controlled shared-projection diversity preserves existing reconstruction differences in mean-square output (Theorem 2). • Based on this analysis, we propose OD-MoLE, a novel asymmetric LoRA mixture that couples output orthogonality with projection diversity to address output redundancy and shared-feature collapse, respectively. • Extensive experiments demonstrate that OD-MoLE effectively achieves specialization and improves perfor-mance across diverse benchmarks while maintaining parameter efficiency. 
+
+# 2 Related Work 
+
+Parameter-Efficient Fine-tuning Parameter-efficient fine-tuning (PEFT) has emerged to improve performance of LLMs under resource-constrained settings. LoRA [Hu et al., 2022] has been a successful method and has various variants, which fundamentally introduce new low-rank trainable parameters within the existing model layer while keeping original parameters frozen. AdaLoRA [Zhang et al., 2023] dynamically allocates rank across layers based on weight importance score, DoRA [Liu et al., 2024] decomposes LoRA updates into magnitude and direction to 2improve stability during optimization, LoRA+ [Hayou et al., 2024] improves LoRA by setting different learning rates for LoRA adapter matrices, PiSSA [Meng et al., 2024] utilizes SVD to initialize LoRA weights with principal components of the pre-trained weight for preserving knowledge, and LoRA-Pro [Wang et al., 2025] aligns LoRA’s updates with full fine-tuning gradients. Despite these advances, a noticeable performance gap remains between LoRA-based PEFT and full fine-tuning. 
+
+Integration of MoE and LoRA The integration of Mixture-of-Experts (MoE) and LoRA is a notable trend in recent advancements aimed at enhancing the performance of LLMs [Wu et al., 2024]. MoLoRA [Wu et al., 2024] proposes to integrate the MoE layer with LoRA modules, demonstrating that LoRA experts enhance specialization. AdaMoLE [Liu and Luo, 2024] extends this idea by introducing learnable thresholds for dynamic expert selection. HydraLoRA [Tian et al., 2024] adopts an asymmetric LoRA MoE framework where shared matrix 
+
+A is combined with multiple expert-specific matrices B, effectively reducing the number of expert parameters. GOAT [Fan et al., 2025] introduces an SVD-based MoE framework that adaptively integrates relevant priors and addresses weight misalignment and gradient dynamics through a theoretical scaling strategy. Guo et al. [2025] introduce complementary orthogonality and variance losses to encourage distinct expert token assignments and more discriminative routing decisions. FlyLoRA [Zou et al., 2025] is an implicit LoRA MoE that enables rank-wise experts in matrix B and a fixed sparse random projection for matrix A as an implicit router to reduce parameter interference. 
+
+# 3 Preliminaries 
+
+In this section, we introduce the notations and briefly review the Mixture-of-Experts (MoE) formulation and its low-rank adaptation parameterization. 
+
+Problem Definition. In standard MoE architecture, the output f (x) ∈ Rd for an input x ∈ Rk is formulated as the weighted combination of N specialized networks {fi}Ni=1 :
+
+f (x) = XNi=1 gi(x) fi(x), (1) where fi(x) is expert i output, and gi(x) is a nonnegative gating coefficient for expert i. We assume that the router produces a probability vector g(x) ∈ ∆N = {g ∈ RN : gi ≥ 0, 1⊤g = 1 }. A common parameterization uses learnable scoring functions {ϕi}Ni=1 , often parameterized as: 
+
+gi(x) = exp (ϕi(x)) / XNj=1 exp (ϕj (x)) (2) 
+
+LoRA MoE. In LoRA MoE framework, we leverage the efficiency of LoRA to parameterize individual experts within the mixture. Given a frozen pretrained model weight W0 ∈ Rd×k, each expert i is defined by a modular additive update. Decompose update ∆Wi into two low-rank matrices Bi ∈ Rd×r , Ai ∈ Rr×k, where r ≪ min( d, k ).The effective weight for expert i becomes 
+
+Wi = W0 + ∆ Wi = W0 + γr BiAi, (3) where scaling factor γ scales update and we define c = γ/r as the residual scaling factor. By applying this to input x, the expert-specific transformation fi(x) becomes fi(x) = Wix = W0x + γ/r BiAix. Here, W0 remains frozen during training, while only {Ai, Bi} are updated. Substituting this into the global MoE aggregation formula, and noting that the frozen term W0x is independent of expert index i, we can simplify by factoring out the shared linear transformation: 
+
+fMoE (x) = W0x + c XNi=1 gi(x) ( BiAix) . (4) 3This parameterization effectively reduces per-expert training overhead to {Ai, Bi}, significantly enhancing parameter efficiency of MoE layer while maintaining the expressive capacity afforded by gating-dependent low-rank residuals. However, the integration of LoRA into mixture paradigms introduces distinct challenges. Specifically, we need to evaluate whether this architecture successfully partitions latent space among experts or if it inadvertently promotes redundant, correlated behaviors. 
+
+# 4 Theoretical Analysis and Design Principles 
+
+We now analyze the shared-projection LoRA MoE through (1) when different routing weights produce distinguish-able mixtures, and (2) when the shared projection preserves differences between experts. The insights from this analysis motivate the design of our proposed method in Section 5. For a model input x, let h = hm(x) denote the input activation to module m. Suppressing the module index, we define the unscaled expert residual output of expert i as zi(h) = BiAh , and collects all expert residuals as columns of Z(h) = [ z1(h), . . . , zN (h)] . The adapted layer output is W0h + cZ(h)g(h). For fixed h and fixed expert parameters, consider 
+
+Qh(g) = 12 ∥cZ(h)g − th∥22, g ∈ ∆N (5) where th ∈ Rd is a fixed target residual. For squared-error prediction with target y, th = y − W0h makes Qh the prediction loss. For hidden-layer adaptation, it is an analytical surrogate. 
+
+Expert-output Decorrelation and Router Recovery. We first examine whether different routing vectors produce distinguishable mixtures at a fixed input activation h. The Hessian of Qh (Eq. 5) with respect to routing weights is c2Z(h)⊤Z(h), Thus, expert-output alignment determines the curvature of the routing objective. To quantify directional alignment, assume N ≥ 2 and zi(h)̸ = 0 for every expert, and define average squared cosine similarity 
+
+ω(h) = 1
+
+N (N − 1) 
+
+X
+
+> i̸=j
+
+ zi(h)⊤zj (h)
+
+∥zi(h)∥2∥zj (h)∥2
+
+2
+
+, δ(h) = pN (N − 1) ω(h) (6) Here quantity ω(h) measures average squared similarity between expert residuals, treating positive and negative alignment symmetrically. The quantity δ(h) measures how far the normalized output Gram matrix is from the identity in Frobenius norm, giving the following sufficient condition with proof provided in Appendix A.1. 
+
+Theorem 1 (Output decorrelation and routing recovery) . Fix input activation h, the expert parameters, the target residual th, and the scaling factor c > 0. Suppose that 0 < z ≤ ∥ zi(h)∥2 ≤ z for every expert i and that 
+
+δ(h) < 1. Then, for any g, bg ∈ ∆N ,
+
+∥cZ(h)( g − bg)∥22 ≥ c2z2(1 − δ(h)) ∥g − bg∥22. (7) 
+
+Moreover, Qh has a unique minimizer g∗(h) on ∆N , and each g ∈ ∆N satisfies 
+
+∥g − g∗(h)∥22 ≤ 2[ Qh(g) − Qh(g∗(h))] 
+
+c2z2(1 − δ(h)) . (8) Theorem 1 contains two statements of different scope. Eq. 7 bounds mixture-output separation at fixed input and expert outputs, independently of the downstream loss. Eq. 8 shows a recovery guarantee for the quadratic residual objective Qh only. To extend the separation bound to selective routing, let N ≥ 2, 1 ≤ K ≤ N , and define 
+
+∆KN = g ∈ ∆N : | supp( g)| ≤ K . (9) The difference between two vectors in ∆KN is supported on at most κ = min {2K, N } experts. Let RT be the normalized Gram matrix of the outputs indexed by T , with entries Rij = z⊤ 
+
+> i
+
+zj /(∥zi∥2∥zj ∥2). Define 
+
+δT (h) = ∥RT − I∥F, δ2K (h) = max  
+
+> T ⊆ [N]1≤|T |≤ κ
+
+δT (h), (10) 4and 
+
+mK 
+
+> ∆
+
+(h) = inf  
+
+> g,bg∈∆KN
+> g̸=bg
+
+∥Z(h)( g − bg)∥22
+
+∥g − bg∥22
+
+. (11) The following corollary accounts for sparsity through δ2K (h) and relates separation across alternative supports to the all-pairs orthogonality penalty. 
+
+Corollary 1 (Output decorrelation and top-K routing separation) . Fix h, the expert parameters, and the scaling factor c > 0. Suppose that 0 < z ≤ ∥ zi(h)∥2 ≤ z for every expert i.(i) If δ2K (h) < 1, then for any g, bg ∈ ∆KN ,
+
+∥cZ(h)( g − bg)∥22 ≥ c2z2 1 − δ2K (h)∥g − bg∥22, (12) 
+
+thus mK 
+
+> ∆
+
+(h) ≥ z2 1 − δ2K (h).(ii) For every pair of experts i̸ = j,
+
+mK 
+
+> ∆
+
+(h) ≤ 12 ∥zi(h) − zj (h)∥22. (13) 
+
+If K < N , the ratio in Eq. 11 takes this value for two routing vectors that each have exactly K positive entries and neither of which selects i and j together. (iii) The threshold quantity satisfies 
+
+2 max  
+
+> i̸=j
+
+Rij (h)2 ≤ δ2K (h)2 ≤ min 
+
+n
+
+κ(κ − 1) max  
+
+> i̸=j
+
+Rij (h)2, N (N − 1) ω(h)
+
+o
+
+. (14) 
+
+In particular, δ2K (h) ≤ δ(h), with equality when 2K ≥ N .
+
+Since δ2K (h) ≤ δ(h), the top-K separation bound requires a weaker sufficient condition. Part (ii) shows that separation across alternative supports still depends on every pair of expert outputs, while part (iii) relates the sufficient condition to the all-pairs orthogonality penalty. Appendix A.2 provides the proof and extends the quadratic recovery guarantee to a fixed support and, for realizable targets, across supports. The norm lower bound controls output scale, even orthogonal outputs provide weak separation if their magnitudes approach zero. This bound is an assumption that the training objective does not enforce, so both statements are conditional on it. Appendix B.11 verifies that near-zero expert outputs do not occur on the evaluated activations in Tab. 17. The condition δ(h) < 1 requires ω(h) < 1/[N (N − 1)] and is sufficient rather than necessary for distinguishable mixtures, as opposite expert outputs can still uniquely determine routing weights (see Appendix, Example 1). Under the theorem’s assumptions, small excess residual loss implies proximity to the best mixture weights for Qh, motivating penalizing expert-output alignment directly on input activations, since even orthogonal residuals can yield identical predictive distributions under different routing weights (Appendix, Example 2). The oracle need not represent a semantic task assignment, and the result does not guarantee that joint training achieves a small loss gap. We therefore test routing distinguishability directly on models trained with cross-entropy in Tab. 4. 
+
+Shared-projection diversity and expert distinguishability. We next examine whether differences between expert matrices remain visible after applying the shared projection. Even substantially different matrices Bi and 
+
+Bj can produce identical outputs if their differences act only on latent directions that the input distribution does not activate. Assume E∥h∥22 < ∞, and define Σh = E hh ⊤ and KA = AΣhA⊤. The smallest eigenvalue of 
+
+KA measures the least expected squared activation along a unit latent direction. In particular, 
+
+Eh∥zi(h) − zj (h)∥22 ≥ λmin (KA)∥Bi − Bj ∥2F. (15) The following result bounds this eigenvalue using the shared projection and the input distribution. 5Theorem 2 (Shared diversity preserves expert differences) . Suppose r > 1, tr (AA ⊤) = r, and log det( AA ⊤) ≥ − η,where η ≥ 0. Assume u⊤Σhu ≥ ν∥u∥22 for every u ∈ row (A), with ν > 0. Then 
+
+λmin (KA) ≥ νe −η
+
+ r − 1
+
+r
+
+r−1
+
+. (16) The trace fixes the total squared singular-value scale, and the determinant prevents individual directions from collapsing at that scale. The input assumption ensures nonzero second-moment energy in the directions retained by 
+
+A. The trace condition is a normalization and can be removed, which makes the role of scale explicit. Corollary 3 in Appendix A.6 removes it and factors the bound into a scale term and a shape term that depends only on the normalized matrix. Our penalty is applied to the raw matrix as a practical surrogate, and Tab. 5 verifies that it improves scale-invariant statistics of the spectrum. Together with Eq. 15, Theorem 2 shows that these controls preserve existing expert differences in mean square. But they do not create differences between identical experts or imply the pointwise routing condition. For example, one expert can equal the average of two others while all pairs retain positive mean-square output differences, allowing distinct routing weights to produce identical mixtures (Appendix, Example 3). Thus, the two results motivate complementary regularizers as output decorrelation discourages redundant mixtures and shared-projection diversity helps preserve the directions through which experts differ. Proofs are provided in Appendix A, and the connection to the sampled log-determinant penalty is detailed in Appendix A.7. 
+
+# 5 OD-MoLE: Orthogonality and Diversity for LoRA-based MoE 
+
+Building on Section 4, we introduce OD-MoLE, which combines two regularizers in a shared-projection LoRA mixture. Output-space orthogonality discourages redundant expert responses, while shared-projection diversity encourages the projection to retain distinct latent directions. These objectives are motivated by the routing-recovery and expert-difference preservation results, respectively. We first describe the architecture and then define the two regularizers. 
+
+Asymmetric LoRA MoE Formulation. We adopt an asymmetric LoRA MoE architecture motivated by the distinct functional roles of LoRA components to navigate the trade-off between expert specialization and collaborative diversity. In LoRA, A projects inputs into a low-rank feature space and B reconstructs this representation into the output space. Prior work has shown their asymmetric roles that optimizing B is particularly important for capturing task-specific variations [Zhu et al., 2024]. This observation motivates an MoE with a shared A and multiple expert-specific Bi matrices. For an input activation h ∈ Rk, the effective weight update is 
+
+∆W = c
+
+> N
+
+X
+
+> i=1
+
+gi(h)BiA, (17) where A ∈ Rr×k, Bi ∈ Rd×r, and c = γ/r . Sharing A reduces parameter redundancy, while the expert-specific matrices Bi provide different mappings from shared features to output residuals. This structure also separates the two regularization targets: output orthogonality acts on BiAh , while projection diversity acts on A. We next describe how these regularizers address output redundancy and shared-feature collapse. 
+
+## 5.1 Specialization via Output Orthogonality 
+
+Theorem 1 connects expert-output correlations to the distinguishability of routing weights. For fixed expert outputs, the Hessian of the quadratic residual objective is c2Z(h)⊤Z(h). Under the theorem’s output-norm assumptions, sufficiently small correlations provide a positive curvature bound and control routing-weight error through excess residual loss. Corollary 1 extends the output-separation bound to selective routing. For a fixed input activation, two alternative top-K routing assignments can select different experts, with at most 2K experts in the union of their 6supports. Their mixture-output difference therefore depends on correlations among experts in that union. The all-pairs squared-cosine penalty controls the corresponding correlation quantity through δ2K (h)2 ≤ N (N − 1) ω(h).This motivates penalizing output alignment across all expert pairs, including pairs outside the current selection. Specifically, recalling zi(h) = BiAh , we define the output-orthogonality loss as the average squared cosine similarity among expert responses: 
+
+Lorth = Eh
+
+ 1
+
+N (N − 1) 
+
+X
+
+> i̸=j
+
+ zi(h)⊤zj (h)
+
+∥zi(h)∥2∥zj (h)∥2
+
+2
+
+ . (18) For nonzero expert outputs, normalization makes the penalty invariant to rescaling each output by a nonzero scalar, while squaring penalizes both positive and negative alignment. Evaluating the penalty on activation targets correlations between expert responses to observed inputs. It encourages output decorrelation, while the output-norm lower bound and the pointwise correlation conditions remain assumptions of Theorem 1. The theorem motivates this regularization target, and we assess task-specific specialization empirically. 
+
+## 5.2 Collaboration via Shared-Projection Diversity 
+
+Output decorrelation addresses similarities between expert responses, but those responses also depend on the shared features Ah . Differences between reconstruction matrices can remain unexpressed if the shared features contain little energy in the corresponding latent directions. Theorem 2 shows that controlling the projection’s scale and determinant preserves these differences in mean-square output, provided the input distribution has sufficient variation in the retained directions. Motivated by this result, we encourage projection diversity through a sampled log-determinant penalty. In LoRA module m, for A ∈ Rr×k with r ≤ k, sample a set S of r columns uniformly. Let AS ∈ Rr×r denote the submatrix formed by these columns. We define 
+
+Ldiv = − log det  A⊤S AS + ϵI , ϵ > 0 (19) where I is r × r identity matrix, serving as a stabilization term keeping the logarithm well-defined even when the sampled columns are linearly dependent. The determinant measures the squared volume spanned by the sampled columns before stabilization. At a controlled scale, larger volume discourages nearly dependent directions. The scale assumption is essential to this interpretation. Rescaling A 7 → sA and Bi 7 → Bi/s for any scalar s > 1
+
+preserves expert outputs but can decrease the diversity penalty. Consequently, the penalty alone does not enforce the assumptions of Theorem 2 or guarantee good conditioning. The theorem provides conditional motivation for preserving shared directions through which existing expert differences can affect the output. We note that this objective is closely related to determinantal point processes (DPPs) [Derezinski and Mahoney, 2021], which favor diverse and non-redundant subsets by maximizing the determinant of a kernel matrix. In our setting, the determinant of A⊤S AS equals the squared volume spanned by the sampled columns. We use this quantity as a regularization objective to encourage diversity in the shared projection. We also note that our approach is aligned with prior research [Huang et al., 2025, Albert et al., 2025, Shen, 2025, Xu et al., 2026]. 
+
+## 5.3 Overall Training Objective 
+
+We optimize OD-MoLE by augmenting the task loss with two complementary regularization terms that promote expert specialization and collaborative expressiveness. Let D = {(x, y)} denote the training dataset. We use m to index all LoRA MoE modules M across layers and submodules (e.g., query, key, value, and output projections), and let hm(x) denote the input hidden representation to module m induced by x. We define the output-space orthogonality loss: 
+
+Lorth (x) = 1
+
+|M| 
+
+X
+
+> m∈M
+
+1
+
+N (N − 1) 
+
+X
+
+> i̸=j
+
+ ⟨Bm,i Amhm(x), Bm,j Amhm(x)⟩∥Bm,i Amhm(x)∥2 ∥Bm,j Amhm(x)∥2
+
+2
+
+, (20) 7Algorithm 1 OD-MoLE 
+
+Require: Dataset D, frozen W0, LoRA modules M, N experts, top-K routing, λorth , λ div  
+
+> 1:
+
+Initialize {Am, Bm,i }, routers ϕm for each module m ∈ M  
+
+> 2:
+
+for each minibatch (x, y) ∼ D do  
+
+> 3:
+
+For each module m, gm ← TopKSoftmax (ϕm(hm), K ) 
+
+> 4:
+
+Compute zm,i = Bm,i Amhm for each expert i, and routed residual c P 
+
+> i
+
+gm,i zm,i  
+
+> 5:
+
+Randomly select a module m∗ and columns Sm∗ of Am∗ and compute Ldiv via Eq. 19  
+
+> 6:
+
+Compute output-space orthogonality loss Lorth via Eq. 20  
+
+> 7:
+
+Compute L = Ltask + λorth Lorth + λdiv Ldiv  
+
+> 8:
+
+Update {Am, Bm,i , ϕ m} by backpropagation while keeping W0 frozen  
+
+> 9:
+
+end for 
+
+Table 1: Comparison of PEFT methods on commonsense reasoning tasks using Llama-2-7B. LoRA MoE methods are grouped into (i) all-expert composition and (ii) selective routing, including both adaptive routing (AdaMoLE) and top-k selection. Task scores are mean accuracies (%) across three seeds {0, 1, 2}. Avg. reports the mean ±
+
+sample standard deviation of the per-seed average accuracy across eight tasks. Bold and underlined indicate the best and second-best results within each group.                                                                                                                                                         
+
+> Method ComQA CosQA SIQA PIQA ScQA BoolQ ARC-C OBQA Avg
+> Single-LoRA baselines
+> LoRA ( r:8)73.31 81.71 78.33 82.97 88.15 76.80 58.45 83.60 77 .92 ±1.96
+> LoRA ( r:16 )73.23 81.68 77.97 83.11 88.85 77.40 59.25 84.80 78 .29 ±1.97
+> LoRA ( r:32 )73.06 82.78 78.04 83.23 88.46 75.20 58.14 85.00 77 .99 ±1.91
+> PiSSA 72.60 81.15 77.45 81.85 87.18 74.80 57.97 81.40 76 .80 ±1.32
+> Compose all experts
+> HydraLoRA 75.76 82.78 78.25 82.92 88.62 80.40 58.70 86.60 79 .25 ±1.31
+> MoLoRA 74.86 84.19 78.66 83.35 89.32 78.60 59.98 87.20 79 .52 ±1.35
+> GOAT 73.96 82.74 77.83 84.01 87.37 82.20 59.53 86.20 79 .23 ±1.56
+> OD-MoLE 76.41 83.45 78.20 83.03 89.18 81.21 61.26 87.60 80.04 ±1.19
+> Route to selective experts
+> HydraLoRA 78.21 84.05 78.86 82.56 90.11 82.20 61.69 89.40 80 .89 ±1.43
+> MoLoRA 77.31 84.02 77.99 81.18 90.16 81.60 59.64 87.20 79 .89 ±1.38
+> AdaMoLE 74.46 83.08 78.13 84.12 89.03 80.80 60.87 86.40 79 .61 ±1.22
+> GOAT 76.63 83.75 78.36 81.47 90.32 82.80 61.88 88.40 80 .45 ±1.67
+> OD-MoLE 78.79 84.25 78.51 83.03 89.74 83.60 62.37 88.80 81.14 ±1.07
+
+which penalizes squared cosine similarity between expert outputs. OD-MoLE training objective is: 
+
+LOD -MoLE = E(x,y)∼D 
+
+h
+
+ℓ(fW0+∆ WMoE (x), y) + λorth Lorth (x)
+
+i
+
+− λdiv 
+
+|M| 
+
+X
+
+> m∈M
+
+ESm
+
+log det  A⊤ 
+
+> m, Sm
+
+Am, Sm + ϵI .
+
+(21) Here, ℓ(·) denotes the task loss, while the two regularizers encourage less redundant expert outputs and more diverse shared projection directions. The coefficients λorth and λdiv control their contributions to training. Their effects on task performance are evaluated empirically in Tab. 3. 
+
+Efficient approximation. Direct computation of the regularization terms over all tokens and modules can be expensive in Eq. 21. In practice, we adopt stochastic approximations: the orthogonality loss is estimated using a randomly sampled subset of token-level activations, while the diversity regularizer is computed on a randomly selected LoRA module m∗ and a subset S of its columns, then compute Ldiv via Eq. 19 at each training step. These sampling procedures reduce regularization overhead. The completed algorithm is in Algorithm 1. 8Table 2: Comparison of OD-MoLE and HydraLoRA on commonsense reasoning tasks using Qwen2.5-7B in all-expert composition and selective top-k routing. Task scores are mean accuracies (%) across seeds {0, 1, 2}. Avg. reports mean ± sample standard deviation of per-seed average accuracy across eight tasks. Bold indicates the highest mean average within each routing group.                                              
+
+> Method ComQA CosQA SIQA PIQA ScQA BoolQ ARC-C OBQA Avg.
+> Compose all experts
+> HydraLoRA 85.42 84.35 80.14 87.65 92.49 83.20 83.36 92.80 86 .18 ±1.25
+> OD-MoLE 85.50 84.85 79.63 87.65 92.58 83.80 83.96 94.80 86 .60 ±0.92
+> Route to selective experts
+> HydraLoRA 85.01 84.57 81.24 87.25 93.32 84.10 84.73 93.20 86 .68 ±1.37
+> OD-MoLE 85.09 84.93 81.35 87.84 93.11 84.50 84.73 94.80 87 .04 ±0.95
+
+# 6 Experiments 
+
+We first describe the experimental setup, followed by the main results, then present ablation studies and additional analyses to provide deeper insights into our method. Additional experimental results are shown in Appendix B. 
+
+Baselines. We evaluate OD-MoLE against both single-LoRA fine-tuning and existing LoRA MoE approaches. For single-LoRA baselines, we consider LoRA [Hu et al., 2022] with ranks r ∈ { 8, 16 , 32 } and PiSSA [Meng et al., 2024]. For LoRA MoE methods, we compare with HydraLoRA [Tian et al., 2024], GOAT [Fan et al., 2025], AdaMoLE [Liu and Luo, 2024], and MoLoRA [Zadouri et al., 2024]. 
+
+Model and Datasets. We conduct experiments on two pre-trained models, Llama-2-7B and Qwen2.5-7B [Yang et al., 2024]. We consider a diverse set of commonsense reasoning benchmarks, including CommonsenseQA (ComQA) [Talmor et al., 2019], CosmosQA (CosQA) [Huang et al., 2019], SocialIQA (SIQA) [Sap et al., 2019], PhysicalIQA (PIQA) [Bisk et al., 2020], ScienceQA (ScQA) [Lu et al., 2022], BoolQ [Clark et al., 2019], ARC-Challenge (ARC-C) [Clark et al., 2018], and OpenBookQA (OBQA) [Mihaylov et al., 2018]. 
+
+Experimental Setup. For all LoRA MoE methods, we assign LoRA experts to four attention projection submodules ( Wq , Wk, Wv , Wo) in every Transformer layer and fix the total effective expert rank at 32, excluding gating-related parameters. We consider two configurations: (i) expert composition , with 2 experts per submodule, all active; and (ii) selective routing , with 8 experts per submodule and top-2 gating. Single-LoRA baselines use ranks r ∈ { 8, 16 , 32 }. Following [Liu and Luo, 2024], we truncate input sequences to a maximum length of 256 tokens. We use a total batch size of 16 and a learning rate of 10 −4, with λorth = λdiv = 10 −3. The number of training epochs for each dataset is selected based on validation performance and is reported in Appendix Tab. 7. To promote balanced expert utilization, we include a load-balancing loss [Fedus et al., 2022] with coefficient 10 −3.All experiments use Hugging Face Transformers [Wolf et al., 2019] and PEFT on a single NVIDIA A100 GPU. 
+
+## 6.1 Overall Performance 
+
+Tab. 1 reports the performance of OD-MoLE and baseline methods on commonsense reasoning benchmarks using Llama-2-7B. We group LoRA MoE methods into (i) expert composition and (ii) selective routing to enable a systematic comparison under different routing strategies. Under all expert compositions, OD-MoLE outperforms baselines on average performance, attaining the best results on ComQA, ARC-C, and OBQA, and remains competitive on other tasks. Under selective routing, OD-MoLE further improves the average performance, outperforming HydraLoRA, GOAT, and AdaMoLE. It achieves the best results on ComQA, CosQA, BoolQ, and ARC-C, and ranks among top performers on most other tasks. Tab. 2 compares OD-MoLE with HydraLoRA on Qwen2.5-7B. OD-MoLE outperforms HydraLoRA under both expert composition and top-k routing, achieving higher average accuracy in both settings. The improvements are consistent across most tasks, with notable gains 9HydraLoRA ( q-proj) OD-MoLE ( q-proj) HydraLoRA ( k-proj) OD-MoLE ( k-proj) 
+
+Figure 1: t-SNE visualization of expert output representations BiAh for q- and k-projection modules at layer 0. From left to right: HydraLoRA ( q), OD-MoLE ( q), HydraLoRA ( k), and OD-MoLE ( k). OD-MoLE exhibits clearer separation between expert outputs, improving specialization. Table 3: Regularizer ablation on Qwen2.5-7B in selective routing with top-2 over 8 experts. Orth. and Div. denote output orthogonality and shared-projection diversity. ✓† computes the orthogonality loss over the router-selected expert pair only. Task scores are mean accuracies (%) with standard deviation as subscript across seeds {40 , 41 , 42 }.Avg. is mean and standard deviation of per-seed average accuracy across eight tasks. Bold marks the highest mean in each column.                                                             
+
+> Orth. Div. ComQA CosQA SIQA PIQA ScQA BoolQ ARC-C OBQA Avg.
+> ××84 .58 ±0.21 85 .72 ±1.70 79 .38 ±0.14 89 .28 ±0.76 91 .75 ±0.52 87 .35 ±0.26 88 .25 ±0.42 95 .20 ±0.20 87 .69 ±0.28
+> ×✓84 .63 ±0.54 87 .16 ±0.54 79.87 ±0.39 89 .63 ±0.77 92 .21 ±0.54 87 .68 ±0.38 88 .60 ±0.18 95 .33 ±0.23 88 .14 ±0.10
+> ✓†×84 .50 ±0.60 87.53 ±1.08 79 .58 ±0.53 89 .30 ±0.56 92 .52 ±0.40 87 .97 ±0.64 88 .31 ±0.76 95 .80 ±0.40 88 .19 ±0.19
+> ✓×84 .77 ±0.64 86 .65 ±0.40 79 .75 ±0.30 89 .59 ±0.27 92 .37 ±0.03 88 .12 ±0.10 88 .05 ±0.23 96.27 ±0.46 88 .20 ±0.10
+> ✓✓84.85 ±0.29 86 .43 ±1.20 79 .75 ±0.58 89.90 ±0.52 92.90 ±0.68 88.21 ±0.29 88.68 ±0.27 95 .87 ±0.50 88.32 ±0.26
+
+on CosQA, BoolQ, and OBQA. These results demonstrate that enforcing output-level orthogonality and diversity leads to more effective and robust expert representations. 
+
+## 6.2 Ablation Study 
+
+Expert Output Representation Analysis. To better understand how different methods affect expert specialization, we visualize expert output representations BiAh using t-SNE [Van der Maaten and Hinton, 2008]. Fig. 1 compares HydraLoRA and OD-MoLE on the q- and k-projection modules at layer 0 under expert composition, using Llama-2-7B on ARC-C. We observe that HydraLoRA produces heavily overlapping clusters between expert outputs, indicating that different experts tend to learn similar transformations and exhibit limited specialization. In contrast, OD-MoLE yields clearly separated clusters for different experts across both q- and 
+
+k-projection modules. It suggests that OD-MoLE encourages experts to capture more diverse and distinct output representations. 
+
+Impact of Each Regularizer. Tab. 3 compares output orthogonality and shared-projection diversity under selective routing with top-2 routing over 8 experts. Each regularizer improves macro-average over HydraLoRA in all three seeds. The mean gains are 0.51 percentage points (pp) for only orthogonality and 0.45 pp for only diversity. Combining both regularizers achieves the highest macro-average, a gain of 0.63 pp over HydraLoRA, and the highest mean accuracy on 5 of 8 tasks. We also test a setting with diversity disabled, where computing orthogonality over selected pairs or all pairs yields nearly identical macro-averages, and it shows that computing every pair of experts, including those experts that are not selected by the router, does not get in the way of what each expert is trying to learn, since we make routed output spaces orthogonal but do not destroy their learning space. Appendix B.10 (Tabs. 13–15) reports the per-seed results and paired comparisons underlying Tab. 3. 10 Table 4: Routing distinguishability under selective routing with top-2 routing over eight experts using λdiv = 0 .Orth. indicates whether the output orthogonality penalty is enabled. S measures the response to a 0.05 routing-weight transfer within the selected pair. The cosine rows report 100 times the mean squared cosine similarity between the selected expert outputs.                                               
+
+> Metric Orth. ComQA CosQA SIQA PIQA ScQA BoolQ ARC-C OBQA Median S↑×0.610 3.444 1.758 2.578 3.230 1.393 1.396 1.786
+> ✓0.673 3.560 1.802 2.705 3.246 1.463 1.412 1.805
+> 100 cos 2↓×4.57 1.95 3.74 2.92 2.08 2.45 4.75 3.61
+> ✓3.78 1.64 3.21 2.42 1.93 2.33 4.30 3.17
+
+Table 5: Shared-projection spectrum and conditioning on PIQA under all-expert composition. Orth. and Div. denote output orthogonality and shared-projection diversity ( λdiv = 0 .001 ). Init. is the shared initialization of both. The other rows are measured at the end of training. Effective and stable ranks are means over 112 shared projection matrices. Median and p90 summarize the per-matrix spectral condition number κ2(A).                     
+
+> Orth. Div. Eff. rank Stable rank Median κ2p90 κ2
+> Init. 15.96 14.34 1.12 1.13
+> ××12.19 4.21 2.83 3.19
+> ×✓12.92 4.63 2.54 2.87
+
+Mechanisms of the Orthogonality and Diversity Regularizers. To test local routing distinguishability, we hold the two selected experts fixed at each evaluated token and attention projection and transfer 0.05 routing weight from the higher-weight expert to its partner. We measure the resulting change in the mixture output r using 
+
+S = ∥∆r∥2/∥∆g∥2, where ∆g is the routing-weight perturbation. With diversity disabled, output orthogonality increases median S by 0.5–10 .4% and decreases mean squared cosine similarity by 4.9–17 .3% across the eight tasks, shown in Tab. 4. The fifth percentile of S increases on five tasks and decreases on three. The sensitivity results show that the same weight transfer typically produces a larger change in the mixture output. The cosine results show that the selected expert outputs are less aligned on average. Appendix B.11 provides additional analyses of routing sensitivity, expert-output norms, routing distributions, and predictive contributions under expert interventions. For shared-projection diversity, we compare only applying diversity loss with HydraLoRA on PIQA under all-expert composition in Tab. 5. Effective rank and stable rank decline in both settings. Only applying diversity loss reduces the decline, retaining higher mean effective rank and stable rank at the end epoch. Both the median and p90 condition numbers are about 10% lower with only applying diversity loss at the final epoch. These metrics are invariant to uniform rescaling, so the observed differences reflect changes in the relative singular values of A. Appendix B.12 reports additional spectral diagnostics and comparisons of raw and scale-normalized log-determinant regularization. 
+
+Effect of the Number of Experts. We vary N ∈ { 8, 16 , 32 } while fixing the total expert rank N r i = 32 
+
+and routing ratio K/N = 1 /4, keeping the active expert rank at Kr i = 8 , where ri is rank of each expert i.Using Qwen2.5-7B, OD-MoLE achieves average accuracies of 87.04%, 86.23%, and 86.53%, exceeding HydraLoRA by 0.36, 0.18, and 0.54 percentage points, respectively. Increasing expert count while reducing per-expert rank therefore does not consistently improve performance. Full results are reported in Appendix Tab. 9. 
+
+Computation Analysis. Tab. 6 compares the computational cost and performance of different LoRA MoE methods under identical experimental settings. We evaluate both peak memory usage and per-epoch training time on a single NVIDIA A100 GPU. OD-MoLE achieves consistently better performance than HydraLoRA across both routing strategies, with only a modest increase in computational cost. In compose-all-experts setting, OD-MoLE improves accuracy while incurring a negligible increase in memory and a small increase in training time. 11 Table 6: Comparison of OD-MoLE and HydraLoRA in peak memory usage, training time per epoch, and performance on CommonsenseQA using Llama-2-7B and Qwen2.5-7B. Both methods are evaluated under identical settings on a single NVIDIA A100 GPU.                                
+
+> Llama-2-7B Qwen2.5-7B Method Peak Mem Time/Epoch Accuracy(%) Peak Mem Time/Epoch Accuracy(%)
+> Compose all experts
+> HydraLoRA 37.30GB 34.0min 75.76 33.07GB 37.0min 85.42 OD-MoLE 37.18GB 40.0min 76.41 34.77GB 42.5min 85.50
+> Route to selective experts
+> HydraLoRA 39.10GB 48.5min 78.21 35.35GB 52.5min 85.01 OD-MoLE 39.33GB 56.5min 78.79 36.85GB 59.0min 85.09
+
+In selective routing setting, OD-MoLE again outperforms HydraLoRA, but with a more noticeable increase in training time. We attribute this overhead to the additional computations required for enforcing output diversity and orthogonality among experts. Despite this increase, the memory usage remains comparable, indicating that our method does not introduce significant additional parameters. These results highlight a favorable trade-off: OD-MoLE consistently improves model performance while maintaining similar memory consumption and only moderately increasing training time. 
+
+# 7 Conclusion 
+
+In this work, we have presented OD-MoLE, which combines expert-output orthogonality and shared-projection diversity in an asymmetric LoRA mixture. Our analysis establishes sufficient conditions under which output decorrelation makes routing weights distinguishable and shared-projection diversity preserves existing expert differences in mean-square output. These results motivate the two regularization targets while making their assumptions explicit. Experiments on Llama-2-7B and Qwen2.5-7B show OD-MoLE performs well under both all-expert composition and selective routing. Complementarily, the results support the usefulness of the combined regularization, establishing task-specific expert functions requires further evaluation beyond output separation. 
+
+# Acknowledgments 
+
+This material is based upon work supported by the National Science Foundation (NSF) under Grant Number 2318101. Any opinions, findings, conclusions, or recommendations expressed in this material are those of the author(s) and do not necessarily reflect the views of the National Science Foundation. 
+
+# References 
+
+Hugo Touvron, Louis Martin, Kevin Stone, Peter Albert, Amjad Almahairi, Yasmine Babaei, Nikolay Bashlykov, Soumya Batra, Prajjwal Bhargava, Shruti Bhosale, et al. Llama 2: Open foundation and fine-tuned chat models. 
+
+arXiv preprint arXiv:2307.09288 , 2023. 1 Josh Achiam, Steven Adler, Sandhini Agarwal, Lama Ahmad, Ilge Akkaya, Florencia Leoni Aleman, Diogo Almeida, Janko Altenschmidt, Sam Altman, Shyamal Anadkat, et al. Gpt-4 technical report. arXiv preprint arXiv:2303.08774 , 2023. 1 Aaron Grattafiori, Abhimanyu Dubey, Abhinav Jauhri, Abhinav Pandey, Abhishek Kadian, Ahmad Al-Dahle, Aiesha Letman, Akhil Mathur, Alan Schelten, Alex Vaughan, et al. The llama 3 herd of models. arXiv preprint arXiv:2407.21783 , 2024. 1 12 Edward J Hu, yelong shen, Phillip Wallis, Zeyuan Allen-Zhu, Yuanzhi Li, Shean Wang, Lu Wang, and Weizhu Chen. LoRA: Low-rank adaptation of large language models. In International Conference on Learning Representations ,2022. URL https://openreview.net/forum?id=nZeVKeeFYf9 . 1, 2, 9, 24 Jiawei Zhao, Zhenyu Zhang, Beidi Chen, Zhangyang Wang, Anima Anandkumar, and Yuandong Tian. Galore: Memory-efficient LLM training by gradient low-rank projection. In Forty-first International Conference on Machine Learning , 2024. URL https://openreview.net/forum?id=hYHsrKDiX7 . 1 Zhengbo Wang, Jian Liang, Ran He, Zilei Wang, and Tieniu Tan. LoRA-pro: Are low-rank adapters properly optimized? In The Thirteenth International Conference on Learning Representations , 2025. URL https: //openreview.net/forum?id=gTwRMU3lJ5 . 1, 3 Ted Zadouri, Ahmet Üstün, Arash Ahmadian, Beyza Ermis, Acyr Locatelli, and Sara Hooker. Pushing mixture of experts to the limit: Extremely parameter efficient moe for instruction tuning. In The Twelfth International Conference on Learning Representations , 2024. URL https://openreview.net/forum?id=EvDeiLv7qc . 1, 9, 24 Zefang Liu and Jiahua Luo. AdamoLE: Fine-tuning large language models with adaptive mixture of low-rank adaptation experts. In First Conference on Language Modeling , 2024. URL https://openreview.net/forum? id=ndY9qFf9Sa . 1, 3, 9, 24 Chunlin Tian, Zhan Shi, Zhijiang Guo, Li Li, and Cheng zhong Xu. HydraloRA: An asymmetric loRA architecture for efficient fine-tuning. In The Thirty-eighth Annual Conference on Neural Information Processing Systems ,2024. URL https://openreview.net/forum?id=qEpi8uWX3N . 1, 3, 9, 24 Chenghao Fan, Zhenyi Lu, Sichen Liu, Chengfeng Gu, Xiaoye Qu, Wei Wei, and Yu Cheng. Make loRA great again: Boosting loRA with adaptive singular values and mixture-of-experts optimization alignment. In Forty-second International Conference on Machine Learning , 2025. URL https://openreview.net/forum?id=SUxq4HeIAd .1, 3, 9, 24 Hongcan Guo, Haolang Lu, Guoshun Nan, Bolun Chu, Jialin Zhuang, Yuan Yang, Wenhao Che, Xinye Cao, Sicong Leng, Qimei Cui, and Xudong Jiang. Advancing expert specialization for better moe. In The Thirty-ninth Annual Conference on Neural Information Processing Systems , 2025. URL https://openreview.net/forum? id=iydmH9boLb . 1, 3, 27, 28 Ye Su and Yong Liu. Variational inference, entropy, and orthogonality: A unified theory of mixture-of-experts. 
+
+arXiv preprint arXiv:2601.03577 , 2026. 1 Qingru Zhang, Minshuo Chen, Alexander Bukharin, Pengcheng He, Yu Cheng, Weizhu Chen, and Tuo Zhao. Adaptive budget allocation for parameter-efficient fine-tuning. In The Eleventh International Conference on Learning Representations , 2023. URL https://openreview.net/forum?id=lq62uWRJjiY . 2 Shih-Yang Liu, Chien-Yi Wang, Hongxu Yin, Pavlo Molchanov, Yu-Chiang Frank Wang, Kwang-Ting Cheng, and Min-Hung Chen. Dora: Weight-decomposed low-rank adaptation. In Forty-first International Conference on Machine Learning , 2024. 2 Soufiane Hayou, Nikhil Ghosh, and Bin Yu. LoRA+: Efficient low rank adaptation of large models. In Forty-first International Conference on Machine Learning , 2024. URL https://openreview.net/forum?id=NEv8YqBROO .3Fanxu Meng, Zhaohui Wang, and Muhan Zhang. PiSSA: Principal singular values and singular vectors adaptation of large language models. In The Thirty-eighth Annual Conference on Neural Information Processing Systems ,2024. URL https://openreview.net/forum?id=6ZBHIEtdP4 . 3, 9, 24 Xun Wu, Shaohan Huang, and Furu Wei. Mixture of loRA experts. In The Twelfth International Conference on Learning Representations , 2024. URL https://openreview.net/forum?id=uWvKBCYh4S . 3 13 Heming Zou, Yunliang Zang, Wutong Xu, Yao Zhu, and Xiangyang Ji. FlyloRA: Boosting task decoupling and parameter efficiency via implicit rank-wise mixture-of-experts. In The Thirty-ninth Annual Conference on Neural Information Processing Systems , 2025. URL https://openreview.net/forum?id=nGQLYn13Xf . 3 Jiacheng Zhu, Kristjan Greenewald, Kimia Nadjahi, Haitz Sáez de Ocáriz Borde, Rickard Brüel Gabrielsson, Leshem Choshen, Marzyeh Ghassemi, Mikhail Yurochkin, and Justin Solomon. Asymmetry in low-rank adapters of foundation models. In Forty-first International Conference on Machine Learning , 2024. URL 
+
+https://openreview.net/forum?id=txRZBD8tBV . 6 Michał Derezinski and Michael W Mahoney. Determinantal point processes in randomized numerical linear algebra. 
+
+Notices of the American Mathematical Society , 68(1):34–45, 2021. 7 Qiushi Huang, Tom Ko, Zhan Zhuang, Lilian Tang, and Yu Zhang. Hira: Parameter-efficient hadamard high-rank adaptation for large language models. In The Thirteenth International Conference on Learning Representations ,2025. 7 Paul Albert, Frederic Z Zhang, Hemanth Saratchandran, Cristian Rodriguez-Opazo, Anton van den Hengel, and Ehsan Abbasnejad. Randlora: Full-rank parameter-efficient fine-tuning of large models. arXiv preprint arXiv:2502.00987 , 2025. 7 Yixin Shen. Kron-lora: Hybrid kronecker-lora adapters for scalable, sustainable fine-tuning. arXiv preprint arXiv:2508.01961 , 2025. 7 Yixing Xu, Guanchen Li, Chao Li, Xuanwu Yin, Dong Li, Spandan Tiwari, Ashish Sirasao, and Emad Barsoum. Low kruskal-rank adaptation. In Forty-third International Conference on Machine Learning , 2026. URL 
+
+https://openreview.net/forum?id=UcnpfSsXtu . 7 An Yang, Baosong Yang, Beichen Zhang, Binyuan Hui, Bo Zheng, Bowen Yu, Chengyuan Li, Dayiheng Liu, Fei Huang, Haoran Wei, et al. Qwen2. 5 technical report. arXiv preprint arXiv:2412.15115 , 2024. 9 Alon Talmor, Jonathan Herzig, Nicholas Lourie, and Jonathan Berant. CommonsenseQA: A question answering challenge targeting commonsense knowledge. In Jill Burstein, Christy Doran, and Thamar Solorio, editors, 
+
+Proceedings of the 2019 Conference of the North American Chapter of the Association for Computational Linguistics: Human Language Technologies, Volume 1 (Long and Short Papers) , pages 4149–4158, Minneapolis, Minnesota, June 2019. Association for Computational Linguistics. doi: 10.18653/v1/N19-1421. URL https: //aclanthology.org/N19-1421/ . 9, 24 Lifu Huang, Ronan Le Bras, Chandra Bhagavatula, and Yejin Choi. Cosmos QA: Machine reading comprehen-sion with contextual commonsense reasoning. In Kentaro Inui, Jing Jiang, Vincent Ng, and Xiaojun Wan, editors, Proceedings of the 2019 Conference on Empirical Methods in Natural Language Processing and the 9th International Joint Conference on Natural Language Processing (EMNLP-IJCNLP) , pages 2391–2401, Hong Kong, China, November 2019. Association for Computational Linguistics. doi: 10.18653/v1/D19-1243. URL 
+
+https://aclanthology.org/D19-1243/ . 9, 24 Maarten Sap, Hannah Rashkin, Derek Chen, Ronan Le Bras, and Yejin Choi. Social IQa: Commonsense reasoning about social interactions. In Kentaro Inui, Jing Jiang, Vincent Ng, and Xiaojun Wan, editors, Proceedings of the 2019 Conference on Empirical Methods in Natural Language Processing and the 9th International Joint Conference on Natural Language Processing (EMNLP-IJCNLP) , pages 4463–4473, Hong Kong, China, November 2019. Association for Computational Linguistics. doi: 10.18653/v1/D19-1454. URL https://aclanthology. org/D19-1454/ . 9, 24 Yonatan Bisk, Rowan Zellers, Jianfeng Gao, Yejin Choi, et al. Piqa: Reasoning about physical commonsense in natural language. In Proceedings of the AAAI conference on artificial intelligence , volume 34, pages 7432–7439, 2020. 9, 24 14 Pan Lu, Swaroop Mishra, Tony Xia, Liang Qiu, Kai-Wei Chang, Song-Chun Zhu, Oyvind Tafjord, Peter Clark, and Ashwin Kalyan. Learn to explain: Multimodal reasoning via thought chains for science question answering. In Alice H. Oh, Alekh Agarwal, Danielle Belgrave, and Kyunghyun Cho, editors, Advances in Neural Information Processing Systems , 2022. URL https://openreview.net/forum?id=HjwK-Tc_Bc . 9, 24 Christopher Clark, Kenton Lee, Ming-Wei Chang, Tom Kwiatkowski, Michael Collins, and Kristina Toutanova. BoolQ: Exploring the surprising difficulty of natural yes/no questions. In Jill Burstein, Christy Doran, and Thamar Solorio, editors, Proceedings of the 2019 Conference of the North American Chapter of the Association for Computational Linguistics: Human Language Technologies, Volume 1 (Long and Short Papers) , pages 2924–2936, Minneapolis, Minnesota, June 2019. Association for Computational Linguistics. doi: 10.18653/v1/N19-1300. URL https://aclanthology.org/N19-1300/ . 9, 24 Peter Clark, Isaac Cowhey, Oren Etzioni, Tushar Khot, Ashish Sabharwal, Carissa Schoenick, and Oyvind Tafjord. Think you have solved question answering? try arc, the ai2 reasoning challenge. arXiv preprint arXiv:1803.05457 ,2018. 9, 24 Todor Mihaylov, Peter Clark, Tushar Khot, and Ashish Sabharwal. Can a suit of armor conduct electricity? a new dataset for open book question answering. In Ellen Riloff, David Chiang, Julia Hockenmaier, and Jun’ichi Tsujii, editors, Proceedings of the 2018 Conference on Empirical Methods in Natural Language Processing ,pages 2381–2391, Brussels, Belgium, October-November 2018. Association for Computational Linguistics. doi: 10.18653/v1/D18-1260. URL https://aclanthology.org/D18-1260/ . 9, 24 William Fedus, Barret Zoph, and Noam Shazeer. Switch transformers: Scaling to trillion parameter models with simple and efficient sparsity. Journal of Machine Learning Research , 23(120):1–39, 2022. 9 Thomas Wolf, Lysandre Debut, Victor Sanh, Julien Chaumond, Clement Delangue, Anthony Moi, Pierric Cistac, Tim Rault, Rémi Louf, Morgan Funtowicz, et al. Huggingface’s transformers: State-of-the-art natural language processing. arXiv preprint arXiv:1910.03771 , 2019. 9 Laurens Van der Maaten and Geoffrey Hinton. Visualizing data using t-sne. Journal of machine learning research ,9(11), 2008. 10 Melissa Roemmele, Cosmin Adrian Bejan, and Andrew S Gordon. Choice of plausible alternatives: An evaluation of commonsense causal reasoning. In AAAI spring symposium: logical formalizations of commonsense reasoning ,pages 90–95, 2011. 24 15 Appendix 
+
+The appendix is organized as follows: • Appendix A provides proofs and supporting theoretical analysis. 
+
+– Proof of the routing-recovery theorem (Section A.1). 
+
+– Output decorrelation and routing recovery in top-K routing (Section A.2). 
+
+– Task-weighted extension and gradient outer products (Section A.3). 
+
+– Population guarantees for output decorrelation (Section A.4). 
+
+– Proof of the expert-output difference bound (Section A.5). 
+
+– Proof of the shared-diversity theorem (Section A.6). 
+
+– Sampled determinants and the implemented regularizer (Section A.7). • Appendix B provides experimental details and additional analyses. 
+
+– Datasets (Section B.1). 
+
+– Baselines (Section B.2). 
+
+– Dataset-specific training schedules (Section B.3). 
+
+– Sensitivity to regularization coefficients (Section B.4). 
+
+– Expert-output similarity analysis (Section B.5). 
+
+– Effect of the number of experts (Section B.6). 
+
+– Multi-task learning with task-assigned experts (Section B.7). 
+
+– Comparison with alternative specialization objectives (Section B.8). 
+
+– Statistical significance of the comparison with HydraLoRA (Section B.9). 
+
+– Per-seed results of the regularizer ablation (Section B.10). 
+
+– Analysis of output orthogonality (Section B.11). 
+
+– Analysis of shared-projection diversity (Section B.12). 
+
+– Mathematical reasoning and code generation (Section B.13). 
+
+– Inference latency (Section B.14). • Appendix C compares the parameter counts of OD-MoLE and the baselines. 
+
+# A Proofs and Details of the Theoretical Analysis 
+
+In this section, we follow the notation of Sections 3 and 4. Recall, the unscaled expert residual is zi(h) = BiAh ,and the full output is W0h + c PNi=1 gi(h)zi(h), where c = γ/r > 0. The routing analysis fixes h and expert parameters, whereas the diversity analysis takes expectations over a fixed activation distribution with finite second moments. We first prove routing recovery and clarify its scope, then establish the shared-projection bound and its connection to the regularizer. 16 A.1 Proof of output decorrelation and routing recovery (Theorem 1) 
+
+Proof. Fix an input activation h, the expert parameters, and the target th. Assume c > 0, 0 < z ≤ ∥ zi(h)∥2 ≤
+
+z < ∞ for every expert i, and δ(h) < 1.Define 
+
+D = diag (∥z1∥2, . . . , ∥zN ∥2), V = ZD −1, R = V ⊤V . (22) The positive norm lower bound makes D invertible. The columns of V are normalized expert outputs, so R has unit diagonal and pairwise cosine similarities off the diagonal. Hence, 
+
+∥R − I∥2F = N (N − 1) ω(h) = δ(h)2. (23) Since the operator norm is bounded by the Frobenius norm, we have ∥R − I∥op ≤ δ(h). Every eigenvalue of R
+
+therefore lies between 1 − δ(h) and 1 + δ(h), giving 
+
+(1 − δ(h)) I ⪯ R ⪯ (1 + δ(h)) I. (24) Define the routing Gram matrix G = c2Z⊤Z. The Z⊤Z = DRD and the output-norm bounds imply 
+
+c2z2(1 − δ(h)) I ≤ G ≤ c2z2(1 + δ(h)) I, G = c2Z⊤Z. (25) For any g, bg ∈ ∆N , we have 
+
+∥cZ(g − bg)∥22 = ( g − bg)⊤G(g − bg) ≥ c2z2(1 − δ(h)) ∥g − bg∥22. (26) This proves Eq. 7. Since ∆N is compact and Qh is continuous, a minimizer g∗ exists. Its Hessian with respect to routing weights is G ≻ 0 by δ(h) < 1 and c > 0, so this minimizer g∗ is unique. At this constrained minimizer, 
+
+∇Qh(g∗)⊤(g − g∗) ≥ 0, g ∈ ∆N . (27) Since the simplex is convex, moving from g∗ toward any feasible g remains feasible. Therefore, the optimality of 
+
+g∗ requires the directional derivative along g − g∗ to be nonnegative. For v = g − g∗, the exact quadratic expansion gives 
+
+Qh(g) − Qh(g∗) = ∇Qh(g∗)⊤v + 12 v⊤Gv ≥ c2z2(1 − δ(h)) 2 ∥g − g∗∥22. (28) Rearranging the above proves Eq. 8. Eq. 28 also proves uniqueness, since the distance between two minimizers must be zero. The proof also applies when some optimal routing weights are zero. The output orthogonality regularizer of OD-MoLE targets ω(h) on input activations. The theorem explains when the norm assumptions hold and δ(h) < 1, differences in routing weights cannot diminish in the mixture output. Consequently, a small excess residual loss implies proximity to the oracle mixture weights for the fixed target th.
+
+Role and scope of the assumptions. The positive norm lower bound matters because directional separation alone does not control the magnitude of output changes. For example, outputs of the form zi = ϵei are mutually orthogonal, but satisfy 
+
+∥cZ(g − bg)∥2 = cε ∥g − bg∥2. (29) As ϵ approaches zero, distinct routing vectors become difficult to distinguish from their outputs even though their normalized directions remain perfectly separated. The condition δ(h) < 1, equivalently ω(h) < 1/[N (N − 1)] , ensures positive definiteness of the normalized Gram matrix. It is a sufficient rather than necessary condition for routing identifiability. In particular, it implies that Z has full column rank and hence N ≤ d.Theorem 1 imposes these conditions at the activation being analyzed. If Ah = 0 , every expert residual vanishes. More generally, for any scalar s > 0, because zi(sh) = szi(h), a uniform positive lower bound cannot hold on an input set containing arbitrary small scalings of a nonzero activation. 17 Example 1 (routing recovery without decorrelation). The following example shows that routing weights can be recovered uniquely and stably even when expert outputs point in opposite directions, so the correlation condition is sufficient but not necessary for recovery. Fix a nonzero vector v ∈ Rd and let z1 = v and z2 = −v.Their squared cosine similarity is one, so ω(h) = 1 and δ(h) = √2 > 1. Nevertheless, for g = ( a, 1 − a)⊤ with 
+
+a ∈ [0 , 1] ,
+
+cZg = c(2 a − 1) v. (30) This output uniquely determines a. More precisely, for bg = ( b, 1 − b)⊤,
+
+∥cZ(g − bg)∥22 = 2 c2∥v∥22∥g − bg∥22. (31) Thus, squared-cosine regularization can penalize configurations that already distinguish routing weights. The theorem assumes nonzero expert outputs so that cosine similarities are well-defined, but this assumption is not necessary for routing weights to be uniquely recoverable. 
+
+The relevant routing directions. Example 1 above is possible because routing differences satisfy 1⊤(g − bg) = 0 .For N ≥ 2, define 
+
+m∆(h) = min 
+
+> 1⊤v=0
+> ∥v∥2=1
+
+∥Z(h)v∥22. (32) Different routing vectors in ∆N produce different mixture outputs if and only if m∆(h) > 0. Equivalently, the expert outputs are affinely independent, so each mixture has a unique representation by routing weights. If the minimum is zero, there exists a nonzero vector v satisfying 1⊤v = 0 and Z(h)v = 0. For sufficiently small s > 0,both routing vectors g0 = 1 
+
+> N
+
+1 and g0 + sv belong to ∆N and produce the same mixture output. Conversely, a positive minimum gives 
+
+∥Z(h)( g − bg)∥22 ≥ m∆(h)∥g − bg∥22, (33) so distinct routing vectors produce distinct outputs. We use the same reasoning as in the previous proof, where the routing weights must remain in the simplex. Then we have 
+
+∥g − g∗∥22 ≤ 2[ Qh(g) − Qh(g∗)] 
+
+c2m∆(h) . (34) Theorem 1 provides a convenient lower bound m∆(h) ≥ z2(1 − δ(h)) . Unique routing recovery can hold with more experts than the theorem’s sufficient condition permits. There are two different requirements. First, affine independence only requires that different routing weights summing to one give different outputs. In Rd, up to d + 1 
+
+expert outputs can satisfy this. Second, full column rank requires all N output vectors to be linearly independent, a stronger condition that permits at most d vectors in Rd. Thus, δ(h) < 1 is sufficient for routing recovery but excludes some configurations where recovery is still possible. 
+
+## A.2 Output decorrelation and routing recovery in top-K routing 
+
+We prove Corollary 1 using the definitions in Eqs. 9–11, then establish recovery guarantees for the quadratic objective Qh.Fix h. Let D and R be the diagonal matrix of output norms and the normalized Gram matrix from Eq. 22. For a nonempty T ⊆ [N ], let DT and RT denote the corresponding principal submatrices, and let ZT collect the corresponding expert outputs. Every routing difference has zero sum, so mK 
+
+> ∆
+
+(h) ≥ m∆(h) by Eq. 32. 
+
+Proof. Suppress h. For any nonempty T with δT < 1, the operator norm bound ∥RT − I∥op ≤ δT gives RT ⪰
+
+(1 − δT )I. As in the proof of Eq. 25, this yields 
+
+gT = c2DT RT DT ⪰ c2(1 − δT )D2 
+
+> T
+
+⪰ c2z2(1 − δT )I. (35) 18 Part (i). Let g, bg ∈ ∆KN , v = g − bg, and T = supp( g) ∪ supp( bg). Since 1⊤g = 1 , T is nonempty. Hence 1 ≤ |T | ≤ κ
+
+and δT ≤ δ2K < 1. Since vi = 0 for i / ∈ T , we have v⊤gv = v⊤T gT vT and ∥v∥2 = ∥vT ∥2. By Eq. 35, we have 
+
+∥cZ(g − bg)∥22 = v⊤T gT vT ≥ c2z2(1 − δT )∥v∥22 ≥ c2z2(1 − δ2K )∥g − bg∥22. (36) leading the the bound in Eq. 12. Dividing by c2∥g − bg∥22 and taking the infimum gives the bound on mK 
+
+> ∆
+
+as desired. 
+
+Part (ii). Fix i̸ = j. Since N − 2 ≥ K − 1, choose W ⊆ [N ] \ { i, j } with |W| = K − 1. If K = 1 , set g = ei and 
+
+bg = ej . If K ≥ 2, fix a ∈ (0 , 1) and set 
+
+g = a ei + 1 − aK − 1
+
+X
+
+> k∈W
+
+ek, bg = a ej + 1 − aK − 1
+
+X
+
+> k∈W
+
+ek. (37) Both vectors are nonnegative, satisfy 1⊤g = 1⊤ bg = 1 , and have exactly K positive entries, so g, bg ∈ ∆KN . Moreover, 
+
+j / ∈ supp( g) and i / ∈ supp( bg). In both cases g − bg = a(ei − ej ) with a ∈ (0 , 1] , so 
+
+∥Z(g − bg)∥22
+
+∥g − bg∥22
+
+= a2∥zi − zj ∥22
+
+2a2 = 12 ∥zi − zj ∥22, (38) and mK 
+
+> ∆
+
+is at most this value. The second expression in Eq. 13 follows by expanding ∥zi − zj ∥22 and using 
+
+z⊤ 
+
+> i
+
+zj = ∥zi∥2∥zj ∥2Rij , where Rij is the cosine similarity between the two outputs. 
+
+Part (iii). Since K ≥ 1 and N ≥ 2, every pair T = {i, j } satisfies |T | = 2 ≤ κ, and δ2 
+
+> {i,j }
+
+= 2 R2 
+
+> ij
+
+,maximizing over pairs gives the lower bound. For any admissible T , δ2 
+
+> T
+
+= P 
+
+> i̸=j∈T
+
+R2 
+
+> ij
+
+≤ |T | (|T | − 1) max i̸=j R2 
+
+> ij
+
+≤
+
+κ(κ − 1) max i̸=j R2 
+
+> ij
+
+. Moreover, RT − I is a principal submatrix of R − I, so by Eq. 23, δ2 
+
+> T
+
+≤ ∥ R − I∥2F =
+
+N (N − 1) ω(h) = δ(h)2. Maximizing over admissible T gives the upper bound and δ2K ≤ δ(h). When 2K ≥ N ,
+
+T = [ N ] is admissible, so equality holds. 
+
+Corollary 2 (Routing recovery under top-K routing) . Under the assumptions of Corollary 1, fix a target residual 
+
+th and let Qh be the objective of Eq. 5. (i) If δ2K (h) < 1 and th = cZ(h)g◦ for some g◦ ∈ ∆KN , then g◦ is the unique minimizer of Qh on ∆KN , and each g ∈ ∆KN satisfies 
+
+∥g − g◦∥22 ≤ 2Qh(g)
+
+c2z2 1 − δ2K (h) . (39) 
+
+(ii) Let T ⊆ [N ] be nonempty with δT (h) < 1, and let ∆T = {g ∈ ∆N : supp( g) ⊆ T } . Then Qh has a unique minimizer g∗T (h) on ∆T , and each g ∈ ∆T satisfies 
+
+∥g − g∗T (h)∥22 ≤ 2[ Qh(g) − Qh(g∗T (h))] 
+
+c2z2 1 − δT (h) . (40) 
+
+Proof. Part (i). For g ∈ ∆KN , Eq. 12 gives Qh(g) = 12 ∥cZ(g − g◦)∥22 ≥ 12 c2z2(1 − δ2K )∥g − g◦∥22. Since 
+
+Qh(g◦) = 0 ≤ Qh(g), g◦ is a minimizer. The inequality forces any other minimizer to equal g◦, and rearranging gives Eq. 39. 
+
+Part (ii). ∆T is a nonempty, compact, convex face of ∆N and Qh is continuous, so a minimizer g∗T exists. For 
+
+g ∈ ∆T , let v = g − g∗T . Then supp( v) ⊆ T , so Eq. 35 gives v⊤gv = v⊤T gT vT ≥ c2z2(1 − δT )∥v∥22. Since ∆T
+
+is convex, moving from g∗T toward g remains feasible, so, as in Eq. 27, ∇Qh(g∗T )⊤v ≥ 0. The exact quadratic expansion of Eq. 28 then gives 
+
+Qh(g) − Qh(g∗T ) = ∇Qh(g∗T )⊤v + 12 v⊤gv ≥ c2z2(1 − δT )2 ∥g − g∗T ∥22. (41) Rearranging proves Eq. 40, and applying it to a second minimizer proves uniqueness. 19 Non-uniqueness across supports. Theorem 1 and Corollary 2(ii) use convexity of the feasible set. For 
+
+K < N , ∆KN is a union of faces of ∆N and is not convex, so Eq. 8 does not extend across supports without further assumptions. Uniqueness can fail even for orthogonal expert outputs: take N = 2 , K = 1 , c = 1 , z1 = e1, z2 = e2,and th = 12 (e1 + e2). Then δ2K (h) = δ(h) = 0 , yet ∆12 = {e1, e2} and Qh(e1) = Qh(e2) = 14 , so Qh has two minimizers on ∆12 at distance √2. Across supports, the statements that transfer are separation in Eq. 12 and recovery of realizable targets in Corollary 2(i). 
+
+Relation to Theorem 1. Since mK 
+
+> ∆
+
+(h) ≥ m∆(h) ≥ z2(1 − δ(h)) when δ(h) < 1, the bound of Theorem 1 remains valid under top-K routing, and Corollary 1(i) improves it to z2(1 − δ2K (h)) under a weaker condition. By Eq. 14, δ(h) < 1 is guaranteed when max i̸=j Rij (h)2 < 1/[N (N − 1)] , whereas δ2K (h) < 1 is guaranteed when 
+
+max i̸=j Rij (h)2 < 1/[κ(κ − 1)] , a threshold that depends on K and not on N . The top-K condition also relaxes the dimension requirement: δ(h) < 1 forces Z(h) to have full column rank and hence N ≤ d, whereas δ2K (h) < 1
+
+requires only that every κ expert outputs are linearly independent, which is compatible with N > d .
+
+Connection to the regularizer. The all-pairs orthogonality loss controls the cross-support separation bound of Corollary 1(i) through δ2K (h)2 ≤ N (N − 1) ω(h). The selected-support loss penalizes the correlations that enter the fixed-support recovery bound in Eq. 40. Eq. 13 explains why cross-support comparisons also depend on pairs that are never selected together. In particular, a zero mean squared output difference for any pair implies 
+
+mK 
+
+> ∆
+
+(h) = 0 almost surely. This connects top-K separation to the pairwise output differences in Eq. 15. 
+
+Connection to the experiments. The routing-sensitivity experiment in Tab. 4 holds the selected pair fixed and measures the response to a weight transfer within that pair, so it probes the within-support quantity of Corollary 2(ii). The ablation in Tab. 15 compares the two training losses under top-2 routing with diversity disabled. The selected-pair and all-pairs losses reach eight-task average accuracies of 88 .19% and 88 .20% over three seeds. Both losses control the within-support correlation, and the mean paired difference (selected-pair minus all-pairs) across three seeds is −0.007 pp, with a 95% confidence interval of [−0.477 , 0.463] .
+
+## A.3 Extension to task-weighted routing objectives 
+
+Theorem 1 measures residual differences in Euclidean distance. We now consider a weighted quadratic objective to account for different sensitivities along output directions. Fix the input h, expert parameters, target th, and a symmetric matrix Ch ≻ 0. Define 
+
+QC 
+
+> h
+
+(g) = 12 (cZg − th)⊤Ch(cZg − th), g ∈ ∆N , (42) where c > 0 and Z = Z(h). The Euclidean objective corresponds to Ch = I.Assume the hypotheses of Theorem 1. Suppose further that 
+
+c−∥u∥22 ≤ u⊤Chu ≤ c+∥u∥22, 0 < c − ≤ c+ < ∞, (43) for every u in the span of the expert outputs. Writing G = c2Z⊤Z, the Hessian of the weighted objective satisfies 
+
+c−G ⪯ GC := c2Z⊤ChZ ⪯ c+G. (44) Thus, with μh = c2z2(1 − δ(h)) > 0, the weighted objective has curvature at least c−μh. Applying the same constrained-optimality argument gives a unique minimizer g∗ 
+
+> C
+
+on ∆N and 
+
+∥g − g∗ 
+
+> C
+
+∥22 ≤ 2[ QC 
+
+> h
+
+(g) − QC 
+
+> h
+
+(g∗ 
+
+> C
+
+)] 
+
+c−μh
+
+. (45) The lower comparison bound ensures that the weighted objective remains sensitive to changes in the expert mixture. The upper bound controls smoothness but is not needed for recovery. If Ch represents a local approximation to task curvature, this result applies to the quadratic surrogate. Extending it to the task loss itself requires additional control of curvature and approximation error. 20 Example 2 (separated residuals with identical task predictions). The following example highlights a key limitation of residual-space separation showing that even orthogonal expert residuals can produce identical predictive distributions, leaving the routing weights unidentifiable from the task loss. Consider two-class logit residuals with c = 1 , zero base logits, and 
+
+z1 =
+
+10
+
+
+
+, z2 =
+
+ 0
+
+−1
+
+
+
+. (46) Both have unit norm and are orthogonal, so ω(h) = δ(h) = 0 . For g = ( a, 1 − a)⊤, however, 
+
+Zg =
+
+ aa − 1
+
+
+
+, softmax( Zg ) = 
+
+> ee+1 1
+> e+1
+
+!
+
+. (47) Different values of a produce different logits, but their probabilities remain unchanged because softmax is invariant to adding the same constant to every logit. And cross-entropy loss for any fixed label is constant in a and cannot distinguish the routing weights. There is no contradiction with Theorem 1, which concerns the Euclidean residual objective. The cross-entropy Hessian has zero curvature along this routing-induced direction and therefore fails the positive-curvature assumption needed to transfer the recovery argument to the task loss. 
+
+## A.4 Population guarantees for output decorrelation 
+
+The routing theorem applies at a fixed input, whereas OD-MoLE averages its output penalty over sampled activations. To connect these settings, fix expert parameters and consider an activation distribution under which all expert outputs are nonzero with probability one, so the cosine similarities are well-defined. Then ω(h) is defined, and Markov’s inequality gives, for 0 < ζ < 1,
+
+Pr  
+
+> h
+
+[δ(h) > ζ ] = Pr  
+
+> h
+
+[ω(h) > ζ 2/(N (N − 1))] ≤ N (N − 1) Eh [ω(h)] 
+
+ζ2 . (48) Therefore, a small expected penalty limits the probability of violating the correlation threshold. On inputs satisfying both δ(h) ≤ ζ and min i ∥zi(h)∥2 ≥ z > 0, the recovery constant is at least c2z2(1 − ζ). The expected penalty alone does not enforce the output-norm condition. 
+
+## A.5 Proof of Eq. 15 
+
+Proof. We next examine how the shared representation affects differences between expert outputs. Let Dij =
+
+Bi − Bj . By linearity of expectation and the trace identity, we have 
+
+Eh∥zi(h) − zj (h)∥22 = Eh∥Dij Ah ∥22 = tr( Dij KAD⊤ 
+
+> ij
+
+)
+
+≥ λmin (KA) tr( Dij D⊤ 
+
+> ij
+
+) = λmin (KA)∥Bi − Bj ∥2F. (49) The inequality follows from KA ⪰ λmin (KA)I.Thus, a positive lower bound on λmin (KA) ensures that every nonzero reconstruction difference remains observable in mean-square output. The next theorem provides such a bound. For scaled expert residuals czi(h),the corresponding lower bound includes an additional factor c2.
+
+## A.6 Proof of Theorem 2 
+
+Proof. Let P = AA ⊤ with eigenvalues 0 < λ 1 ≤ · · · ≤ λr. The trace and log-determinant assumptions imply P 
+
+> j
+
+λj = r and Q 
+
+> j
+
+λj ≥ e−η . By the arithmetic–geometric mean inequality, 
+
+e−η ≤ λ1
+
+> r
+
+Y
+
+> j=2
+
+λj ≤ λ1
+
+ r − λ1
+
+r − 1
+
+r−1
+
+≤ λ1
+
+ rr − 1
+
+r−1
+
+. (50) 21 Therefore, 
+
+λmin (P ) ≥ e−η
+
+ r − 1
+
+r
+
+r−1
+
+. (51) For any w ∈ Rr , A⊤w belongs to the row space of A. Applying the activation assumption gives 
+
+w⊤KAw = ( A⊤w)⊤Σh(A⊤w) ≥ ν∥A⊤w∥22 = νw⊤P w . (52) Hence KA ⪰ νP , which proves Eq. 16. This highlights how projection diversity plays a supporting role by maintaining the output behavior of the original reconstructions whenever inputs activate those primary directions. 
+
+Role of the assumptions. The trace controls the sum of squared singular values of A, while the determinant controls their product. Eigenvalues (ε, ε −1) have determinant one, whereas (ε, 2 − ε) have trace two, but both have a vanishing minimum as ε → 0. The log-determinant assumption also requires full row rank, hence r ≤ k.The input assumption is needed only on the row space of A. It ensures nonzero second-moment energy in the retained directions. Conditioning A cannot supply signal absent from the data. When A changes during training, the condition must be checked for its resulting row space. At η = 0 , trace normalization forces P = I, giving the sharper bound λmin (KA) ≥ ν. The same conclusion holds for r = 1 under trace normalization. 
+
+Example 3 (pairwise expert differences with an ambiguous mixture). We provide a simple example that demonstrates while two routing assignments can yield identical mixture outputs, pairwise expert separation alone is insufficient to guarantee unique routing recovery. Suppose the assumptions of Theorem 2 hold. Choose 
+
+B1̸ = B2 and set 
+
+B3 = 12 (B1 + B2). (53) All three matrices are pairwise different. Eq. 15 and the positive lower bound on λmin (KA) therefore imply positive mean-square output differences for every pair. Yet linearity gives, for every activation, 
+
+z3(h) = 12 z1(h) + 12 z2(h). (54) Consequently, the distinct routing vectors g = ( 12 , 12 , 0) ⊤ and bg = (0 , 0, 1) ⊤ satisfy cZ(h)g = cZ(h)bg. This illustrates why preserving pairwise expert differences does not ensure routing recovery. The shared-projection result preserves existing differences in mean square, while routing recovery requires separation of all nonzero zero-sum combinations of expert outputs. Theorem 2 assumes tr (AA ⊤) = ∥A∥2F = r. In our experiments with the raw log-determinant penalty, the learned projection A is unconstrained in scale. The following corollary extends the bound to full-row-rank projections of arbitrary scale and separates the contributions of scale and spectral shape. 
+
+Corollary 3 (Arbitrary-scale form of Theorem 2) . Suppose r > 1 and A has full row rank, and let the input assumption of Theorem 2 hold. Define ¯A = √r A/∥A∥F and ¯η = − log det( ¯A ¯A⊤) ≥ 0. Then 
+
+λmin (KA) ≥ ν det( AA ⊤)
+
+ r − 1
+
+∥A∥2F
+
+r−1
+
+= ν ∥A∥2F
+
+r e−¯η
+
+ r − 1
+
+r
+
+r−1
+
+. (55) 
+
+Proof. Let μ1 ≤ · · · ≤ μr be the eigenvalues of AA ⊤, which are positive since A has full row rank. As in the proof of Theorem 2, the input assumption gives λmin (KA) ≥ νμ 1. By the AM–GM inequality, Qri=2 μi ≤
+
+  1
+
+> r−1
+
+Pri=2 μi
+
+r−1 ≤  ∥A∥2F/(r −1) r−1, so μ1 = det( AA ⊤)/ Qri=2 μi ≥ det( AA ⊤) (r −1) /∥A∥2F
+
+r−1. The second form follows from det( AA ⊤) = ( ∥A∥2F/r )r det( ¯A ¯A⊤), and ¯η ≥ 0 because tr ( ¯A ¯A⊤) = r implies det( ¯A ¯A⊤) ≤ 1 by the AM–GM inequality. 22 The bound factors into a scale term ∥A∥2F/r and a shape term that depends only on the normalized matrix ¯A,and it reduces to Eq. 16 when ∥A∥2F = r. The raw log-determinant can therefore increase through either term, but only the shape term reflects how evenly A spreads its energy across directions, since a uniform rescaling of A can be absorbed by the expert matrices. 
+
+## A.7 Connection to the sampled diversity regularizer 
+
+Theorem 2 uses the determinant of the full projection Gram matrix, whereas the regularizer uses sampled columns. We now relate this condition to the penalty evaluated on sampled columns of A, keeping the projection fixed during the sampling analysis. 
+
+Sampled determinants. Assume r ≤ k, and let S be sampled uniformly from all sets of exactly r columns. Then AS ∈ Rr×r, and the Cauchy–Binet formula gives 
+
+det( AA ⊤) = X
+
+> |S| =r
+
+det( AS )2 = X
+
+> |S| =r
+
+det( A⊤S AS ). (56) Under uniform sampling of r columns, this equals  kr
+
+ES
+
+det( A⊤S AS ). Taking logarithms and applying Jensen’s inequality gives 
+
+log det( AA ⊤) ≥ log 
+
+kr
+
+
+
++ ES
+
+log det( A⊤S AS ) . (57) We note that if any sampled matrix has a determinant of zero, the expected log determinant is −∞ under uniform sampling, and the inequality has no finite lower bound. 
+
+Finite-ϵ regularization. For the implemented penalty, define its expectation over column sampling as 
+
+Dϵ = −ES
+
+log det( A⊤S AS + ϵI) , ϵ > 0 (58) Since AA ⊤ ⪰ AS A⊤S and AS is square, we have 
+
+log det( AA ⊤ + ϵI) ≥ − Dϵ. (59) If tr( AA ⊤) ≤ TA and r > 1, we have 
+
+λmin (AA ⊤) ≥
+
+"
+
+e−Dϵ
+
+ r − 1
+
+TA + ( r − 1) ϵ
+
+r−1
+
+− ϵ
+
+#
+
+> +
+
+, (60) where [x]+ = max( x, 0) . Under the activation assumption of Theorem 2, λmin (KA) ≥ νλ min (AA ⊤). Thus, multiplying λmin (AA ⊤) by ν gives a lower bound on λmin (KA).
+
+Scale control. For s > 0, the transformation A 7 → sA and Bi 7 → Bi/s keep every expert output unchanged. If a sampled submatrix has positive singular values σ1, . . . , σ q , with q > 0, its negative log determinant becomes 
+
+−
+
+> q
+
+X
+
+> j=1
+
+log( s2σ2 
+
+> j
+
++ ϵ) − (r − q) log ϵ −→ −∞ as s → ∞ . (61) Thus, the diversity penalty can decrease through rescaling without changing the expert output. A scale constraint or suitable norm control is therefore needed to connect the penalty to preservation of latent directions. Theorem 2 provides this connection under its stated scale and input assumptions, minimizing the log-determinant penalty alone does not enforce them. 23 B Experiment Details 
+
+## B.1 Datasets 
+
+We summarize the details of the used datasets as follows: • CommonsenseQA (ComQA) [Talmor et al., 2019]: it challenges the model’s grasp of everyday knowledge. • CosmosQA (CosQA) [Huang et al., 2019]: it tests inferential reasoning through narrative comprehension. • SocialIQA (SIQA) [Sap et al., 2019]: it examines the model’s understanding of social interactions by asking questions about motivations, reactions, or outcomes in social contexts. • PhysicalIQA (PIQA) [Bisk et al., 2020]: it examines the model’s understanding of physical phenomena to select the most plausible solution to a given problem. • ScienceQA (ScQA) [Lu et al., 2022]: it examines the model’s understanding of scientific principles. • BoolQ [Clark et al., 2019]: it’s a QA task where each example consists of a short passage and a yes/no question about the passage, which is to assess the model’s ability to evaluate the veracity of statements. • ARC-Challenge (ARC-C) [Clark et al., 2018]: it’s a more difficult subset of ARC, containing questions that require advanced reasoning and knowledge. • OpenBookQA (OBQA) [Mihaylov et al., 2018]: it’s a question-answering task requiring reasoning and knowledge from a small "open book" of science facts. • COPA [Roemmele et al., 2011]: it’s a causal reasoning task where a system is given a premise sentence and must determine either the cause or the effect of the premise from two possible choices. 
+
+## B.2 Baselines 
+
+• LoRA [Hu et al., 2022]: it utilizes trainable low-rank matrices for parameter-efficient fine-tuning. We change the rank from 8 to 32. • PiSSA [Meng et al., 2024]: it initializes LoRA matrices with the principal components of the pre-trained weights. • HydraLoRA [Tian et al., 2024]: it proposes an asymmetric LoRA framework that improves parameter efficiency and performance by addressing training inefficiencies. • MoLoRA [Zadouri et al., 2024]: it combines MoE architecture with lightweight experts, enabling extremely parameter-efficient fine-tuning by updating less than 1% of model parameters. • AdaMoLE [Liu and Luo, 2024]: it uses adaptive mechanisms to optimize the selection of experts. • GOAT [Fan et al., 2025]: it adaptively integrates pre-trained knowledge using an SVD-structured MoE framework, addressing the limitations of non-informative or static priors. 
+
+## B.3 Dataset-Specific Training Schedules 
+
+Different commonsense reasoning datasets exhibit varying levels of complexity and convergence behavior. To ensure stable and fair evaluation, we adopt dataset-specific training schedules rather than using a fixed number of epochs across all tasks. Tab. 7 summarizes the number of training epochs used for each dataset. Importantly, we select the training epochs based on validation performance to avoid underfitting or overfitting across tasks. This design ensures that all compared methods are evaluated under comparable convergence conditions, allowing for a fair assessment of model capability rather than training duration. We note that using a uniform training schedule across datasets leads to suboptimal performance for harder tasks and premature convergence for easier ones, highlighting the importance of task-aware training budgets in multi-dataset evaluation. 24 Table 7: Dataset-specific training schedules used in our experiments. 
+
+Dataset #Epochs 
+
+ComQA 2CosQA 2SIQA 2PIQA 3ScQA 5BoolQ 2OBQA 2ARC-C 3Table 8: Sensitivity of OD-MoLE to λorth and λdiv coefficients on COPA using Qwen2.5-7B. Results are reported as accuracy under different coefficient combinations in the expert composition setting (2 experts per submodule).             
+
+> λorth \λdiv 10 −510 −410 −3
+> 10 −50.95 0.94 0.94
+> 10 −40.95 0.95 0.95
+> 10 −30.96 0.96 0.96
+
+## B.4 Sensitivity to Regularization Coefficients 
+
+We analyze the sensitivity of OD-MoLE to the orthogonality and diversity coefficients, λorth and λdiv . We vary one coefficient while fixing the other to 10 −3 and report the results using Qwen2.5-7B on the COPA dataset in Tab. 8. We use two experts per submodule and compose their outputs during training. As the coefficients increase from 10 −5 to 10 −3, performance improves, suggesting that moderate regularization effectively encourages expert diversity and reduces interference. Overall, the results show that OD-MoLE is robust to a reasonable range of coefficient values, with 10 −3 providing a good balance between promoting diversity and preserving model capacity. 
+
+## B.5 Expert Output Similarity Analysis 
+
+To quantitatively assess expert specialization, we analyze the pairwise cosine similarity between expert output representations BiAh . Figs 2 and 3 present the similarity heatmaps across four attention projection modules ( q,
+
+k, v, and o) at both early (layer 0) and deeper (layer 31) layers of Llama-2-7B. We use two experts per submodule and compose their outputs during training. We observe that HydraLoRA consistently exhibits high off-diagonal similarity values across all projection modules, indicating that different experts produce highly correlated outputs and thus learn redundant transformations. In contrast, OD-MoLE substantially reduces off-diagonal cosine similarities, particularly in the q- and k-projection modules, where the off-diagonal entries approach zero. This indicates that expert outputs become nearly orthogonal, demonstrating that our method effectively encourages diverse and complementary representations. The improvement is consistent across both shallow and deep layers, showing that OD-MoLE promotes specialization throughout the network. Interestingly, both methods exhibit relatively high similarity in the v- and o-projection modules. Overall, these results provide strong quantitative evidence that OD-MoLE reduces output-level interference and improves expert specialization by enforcing diversity in the representation space, which aligns with the qualitative observations from t-SNE visualizations and the improvements in downstream task performance. 
+
+## B.6 Effect of the number of experts 
+
+We vary N ∈ { 8, 16 , 32 } while fixing the total expert rank N r i = 32 and routing ratio K/N = 1 /4, keeping the active expert rank at Kr i = 8 , where ri is rank of each expert i. Tab. 9 shows that OD-MoLE outperforms 25 HydraLoRA q-proj HydraLoRA k-proj HydraLoRA v-proj HydraLoRA o-proj        
+
+> OD-MoLE q-proj OD-MoLE k-proj OD-MoLE v-proj OD-MoLE o-proj
+
+Figure 2: Heatmap of expert output representations BiAh from four attention projection modules at layer 0. The first row shows HydraLoRA, while the second row shows OD-MoLE. Compared with HydraLoRA, OD-MoLE exhibits clearer separation between expert output distributions, indicating improved expert specialization and reduced output-level interference. Table 9: Effect of expert count on Qwen2.5-7B across eight commonsense reasoning tasks. The total expert rank 
+
+N r i = 32 and routing ratio K/N = 1 /4 are fixed, giving an active expert rank of Kr i = 8 , where ri is the rank of each expert. Bold indicates the higher accuracy within each setting.                            
+
+> Experts NTop-KRank riActive rank Kr iHydraLoRA OD-MoLE Gain 824886.68 87.04 +0.36 16 42886.05 86.23 +0.18 32 81885.99 86.53 +0.54
+
+HydraLoRA in all three configurations on Qwen2.5-7B and achieves its highest accuracy at N = 8 . Increasing expert count while reducing per-expert rank therefore does not consistently improve performance. 
+
+## B.7 Multi-Task Learning with Task-Assigned Experts 
+
+Experimental setup. We evaluate OD-MoLE and HydraLoRA in a multi-task setting using Qwen2.5-7B and all eight commonsense reasoning benchmarks. We use 1,000 training examples per task, eight experts with rank four per expert, and five training epochs. Each task i is assigned to one expert-specific reconstruction matrix 
+
+Bi, and all tokens from that task are routed to the assigned expert, bypassing the learned router. The task loss for task i therefore updates Bi and the shared projection A. This restriction concerns task-loss gradients and regularization may additionally couple the experts. 
+
+Results and discussion. Tab. 10 shows that OD-MoLE achieves an average accuracy of 84.30, exceeding HydraLoRA by 0.34 percentage points and improving five of eight tasks. These results suggest that OD-MoLE’s benefits extend to explicit task-to-expert assignment, although improvements are not uniform across tasks. Task assignment does not eliminate cross-task interaction, since all tasks update the shared projection A. The 26 HydraLoRA q-proj HydraLoRA k-proj HydraLoRA v-proj HydraLoRA o-proj        
+
+> OD-MoLE q-proj OD-MoLE k-proj OD-MoLE v-proj OD-MoLE o-proj
+
+Figure 3: Heatmap of expert output representations BiAh from four attention projection modules at layer 31. The first row shows HydraLoRA, while the second row shows OD-MoLE. Compared with HydraLoRA, OD-MoLE exhibits clearer separation between expert output distributions, indicating improved expert specialization and reduced output-level interference. Table 10: Multi-task results on Qwen2.5-7B with one expert assigned to each task. Difference denotes OD-MoLE minus HydraLoRA in percentage points. Bold indicates the higher accuracy in each column. 
+
+## Method ComQA CosQA SIQA PIQA ScQA BoolQ ARC-C OBQA Avg. HydraLoRA 84.68 79.77 74.77 85.50 84.84 85.29 85.24 91.60 83.96 OD-MoLE 84.11 80.74 74.72 84.90 85.40 85.57 85.75 93.20 84.30 
+
+## Difference −0.57 +0 .97 −0.05 −0.60 +0 .56 +0 .28 +0 .51 +1 .60 +0 .34 
+
+experiment therefore evaluates task-specific reconstruction mappings within a jointly trained shared representation. It requires task identity at inference and does not measure learned-router quality. 
+
+## B.8 Comparison with Alternative Specialization Objectives 
+
+We compare OD-MoLE with the specialization objectives proposed by Guo et al. [2025]. We implement their objectives within the same LoRA MoE framework and evaluate both methods using Qwen2.5-7B, the same datasets and LoRA rank, and two experts per submodule with both experts active. This comparison evaluates the objectives within our experimental setting. Tab. 11 shows that OD-MoLE outperforms Guo et al. [2025] on average. The adapted objectives achieve higher scores on PIQA and OBQA. Guo et al. [2025] regularizes selected dense-expert representations and routing-score dispersion in a general MoE, while OD-MoLE is designed in the asymmetric LoRA framework. We regularize data-dependent residuals BiAh to reduce redundancy among expert-specific mappings while separately preserving the capacity of shared low-rank projection A. These results support the effectiveness of OD-MoLE’s regularization design in the evaluated LoRA MoE setting. 27 Table 11: Comparison with the objectives of Guo et al. [2025] implemented in the same LoRA MoE framework. Both methods use Qwen2.5-7B with all-expert composition. Bold indicates the higher score in each column. 
+
+Method ComQA CosQA SIQA PIQA ScQA BoolQ ARC-C OBQA Avg. Guo et al. (adapted) 83.46 76.25 76.41 87.87 78.13 80.90 82.76 95.20 82.62 OD-MoLE 85.50 84.85 79.63 87.65 92.58 83.80 83.96 94.80 86.60 
+
+Table 12: Paired per-seed comparison with HydraLoRA under selective routing. Each seed cell reports HydraLoRA / OD-MoLE accuracy. ∆ is OD-MoLE minus HydraLoRA in percentage points. Intervals are paired t intervals across the five seed differences. Avg. first averages the eight tasks within each seed.                                                                                 
+
+> Task Seed 40 Seed 41 Seed 42 Seed 43 Seed 44 Mean ∆95% CI ComQA 84.77 / 85.18 84.60 / 84.68 84.36 / 84.68 85.67 / 86.00 85.09 / 84.85 +0 .180 [−0.149 ,+0 .509]
+> CosQA 87.67 / 87.81 84.57 / 85.76 84.93 / 85.71 84.03 / 84.14 83.89 / 84.53 +0 .572 [+0 .006 ,+1 .138]
+> SIQA 79.43 / 79.12 79.48 / 79.89 79.22 / 80.25 79.12 / 80.19 78.35 / 79.48 +0 .666 [−0.102 ,+1 .434]
+> PIQA 89.72 / 89.99 88.41 / 89.34 89.72 / 90.37 89.66 / 88.85 89.83 / 90.37 +0 .316 [−0.519 ,+1 .151]
+> ScQA 92.30 / 93.61 91.70 / 92.82 91.26 / 92.26 92.96 / 92.96 91.98 / 91.93 +0 .676 [−0.131 ,+1 .483]
+> BoolQ 87.06 / 88.20 87.40 / 87.92 87.58 / 88.50 87.86 / 86.21 88.01 / 87.89 +0 .162 [−1.229 ,+1 .553]
+> ARC-C 87.97 / 88.57 88.74 / 88.99 88.05 / 88.48 87.54 / 88.05 87.97 / 88.31 +0 .426 [+0 .255 ,+0 .597]
+> OBQA 95.20 / 96.40 95.00 / 95.40 95.40 / 95.80 95.20 / 95.20 96.20 / 96.20 +0 .400 [−0.208 ,+1 .008]
+> Avg. 88.015 / 88.610 87.4875 / 88.100 87.565 / 88.25625 87.755 / 87.700 87.665 / 87.945 +0 .425 [+0 .039 ,+0 .811]
+
+## B.9 Statistical Significance of the Comparison with HydraLoRA 
+
+Tab. 12 compares OD-MoLE with HydraLoRA under selective routing with top-2 over 8 experts on five paired seeds using Qwen2.5-7B. OD-MoLE improves the eight-task average in 4 of 5 seeds, with a mean paired gain of 
+
+0.425 percentage points and a 95% confidence interval of [0 .039 , 0.811] that excludes zero. The mean difference is positive on all eight tasks. Thus, OD-MoLE improves the performance on average. 
+
+## B.10 Regularizer Ablation in Per-Seed Results 
+
+Tabs. 13–15 give the per-seed results behind Tab. 3, all under selective routing on seeds {40 , 41 , 42 }. Output orthogonality alone (ortho, no div) improves the average accuracy over (no ortho, no div) in all three seeds, by 
+
+0.506 points on average with a 95% interval of [0 .038 , 0.974] . Shared-projection diversity alone (no ortho, div) also improves the average in all three seeds, although its interval [−0.071 , 0.970] includes zero. Restricting the orthogonality loss to the router-selected expert pair gives the nearly identical average accuracy as computing it over all pairs, which indicates that penalizing the unselected experts does not interfere with what the selected experts learn. 
+
+## B.11 Analysis of Output Orthogonality 
+
+All analyses in this subsection use selective routing and compare (no ortho, no div) with applying only orthogonality (ortho, no div), where λorth = 0 .001 and λdiv = 0 .
+
+Routing sensitivity. Tab. 4 reports the median of the routing sensitivity S. Tab. 16 adds its fifth percentile, which describes the least sensitive tokens. The fifth percentile increases on five tasks and decreases on three, so the orthogonality penalty improves typical routing distinguishability. 
+
+Nonvanishing expert outputs. Theorem 1 assumes a positive lower bound on the expert output norms, which the training objective does not enforce. To check whether near-zero outputs occur in practice, we compute, for 28 Table 13: Comparison of output orthogonality only (ortho, no div) and (no ortho, no div). Each seed cell reports (no ortho, no div) / (ortho, no div) accuracy. ∆ is (ortho, no div) minus (no ortho, no div), with paired t 95% intervals across seeds.                                                             
+
+> Task Seed 40 Seed 41 Seed 42 Mean ∆95% CI ComQA 84.77 / 85.18 84.60 / 84.03 84.36 / 85.09 +0 .190 [−1.493 ,+1 .873]
+> CosQA 87.67 / 86.34 84.57 / 86.50 84.93 / 87.10 +0 .923 [−3.933 ,+5 .780]
+> SIQA 79.43 / 79.63 79.48 / 80.09 79.22 / 79.53 +0 .373 [−0.154 ,+0 .900]
+> PIQA 89.72 / 89.88 88.41 / 89.55 89.72 / 89.34 +0 .307 [−1.607 ,+2 .221]
+> ScQA 92.30 / 92.40 91.70 / 92.35 91.26 / 92.35 +0 .613 [−0.619 ,+1 .846]
+> BoolQ 87.06 / 88.23 87.40 / 88.04 87.58 / 88.10 +0 .777 [−0.083 ,+1 .636]
+> ARC-C 87.97 / 87.97 88.74 / 88.31 88.05 / 87.88 −0.200 [−0.738 ,+0 .338]
+> OBQA 95.20 / 96.80 95.00 / 96.00 95.40 / 96.00 +1 .067 [−0.184 ,+2 .317]
+> Avg. 88.02 / 88.30 87.49 / 88.11 87.57 / 88.17 +0 .506 [+0 .038 ,+0 .974]
+
+Table 14: Comparison of shared-projection diversity only (no ortho, div) and (no ortho, no div). Each seed cell reports (no ortho, no div) / (no ortho, div) accuracy. ∆ is (no ortho, div) minus (no ortho, no div), with paired t
+
+95% intervals across seeds.                                                             
+
+> Task Seed 40 Seed 41 Seed 42 Mean ∆95% CI ComQA 84.77 / 85.26 84.60 / 84.28 84.36 / 84.36 +0 .057 [−0.957 ,+1 .070]
+> CosQA 87.67 / 87.14 84.57 / 86.63 84.93 / 87.71 +1 .437 [−2.888 ,+5 .761]
+> SIQA 79.43 / 79.43 79.48 / 80.19 79.22 / 79.99 +0 .493 [−0.571 ,+1 .557]
+> PIQA 89.72 / 89.99 88.41 / 90.15 89.72 / 88.74 +0 .343 [−3.039 ,+3 .725]
+> ScQA 92.30 / 92.82 91.70 / 91.79 91.26 / 92.02 +0 .457 [−0.387 ,+1 .300]
+> BoolQ 87.06 / 87.28 87.40 / 88.04 87.58 / 87.71 +0 .330 [−0.346 ,+1 .006]
+> ARC-C 87.97 / 88.40 88.74 / 88.74 88.05 / 88.65 +0 .343 [−0.425 ,+1 .112]
+> OBQA 95.20 / 95.60 95.00 / 95.20 95.40 / 95.20 +0 .133 [−0.626 ,+0 .892]
+> Avg. 88.02 / 88.24 87.49 / 88.13 87.57 / 88.05 +0 .449 [−0.071 ,+0 .970]
+
+each evaluated token and projection, the minimum expert output norm before multiplication by its routing weight, over all eight experts and over the two selected experts in Tab. 17. The fraction of minimum norms below 10 −8 is 
+
+0% on all eight tasks in both models and for both sets of experts. With orthogonality, the median minimum norm increases on 7 of 8 tasks in both cases. These measurements support the nonvanishing-output assumption on the evaluated activations, and the routing-recovery guarantee remains conditional on it. 
+
+Routing distributions. Tab. 18 reports the most frequently selected expert and the most frequently co-selected expert pair in each attention projection at layers 7, 14 and 21 for BoolQ. In both models, the most selected expert is chosen for 27 –31% of tokens and the most frequent pair for 4.5–7.7% , close to the values of 25% and 3.6% that uniform top-2 routing over 8 experts would give. Routing therefore does not collapse onto a few experts with or without the orthogonality penalty. 
+
+Expert removal and replacement. To test whether the two selected experts make complementary contributions, we intervene on BoolQ at one layer at a time, jointly across the four attention projections. We either remove the contribution of the higher- or lower-weight selected expert, or replace it with the response of its co-selected partner, rescaled to the original response norm and applied at the original routing weight in Tab. 19. For OD-MoLE, removal lowers accuracy in 4 of 6 conditions and replacement in 5 of 6 conditions. For HydraLoRA, each intervention lowers accuracy in only 1 of 6 conditions, and accuracy slightly increases on average. The consistent direction suggests that the experts selected by OD-MoLE are less redundant than those of HydraLoRA. 29 Table 15: Comparison of orthogonality loss over all expert pairs and the router-selected pair only, with λdiv = 0 .Each seed cell reports all pairs / selected pair accuracy. ∆ is selected pair minus all pairs, with paired t 95% intervals across seeds.                                                             
+
+> Task Seed 40 Seed 41 Seed 42 Mean ∆95% CI ComQA 85.18 / 85.18 84.03 / 84.03 85.09 / 84.28 −0.270 [−1.432 ,+0 .892]
+> CosQA 86.34 / 87.94 86.50 / 86.30 87.10 / 88.34 +0 .880 [−1.486 ,+3 .246]
+> SIQA 79.63 / 79.32 80.09 / 79.22 79.53 / 80.19 −0.173 [−2.096 ,+1 .750]
+> PIQA 89.88 / 89.93 89.55 / 89.12 89.34 / 88.85 −0.290 [−1.025 ,+0 .445]
+> ScQA 92.40 / 92.91 92.35 / 92.54 92.35 / 92.12 +0 .157 [−0.765 ,+1 .079]
+> BoolQ 88.23 / 87.28 88.04 / 88.10 88.10 / 88.53 −0.153 [−1.928 ,+1 .621]
+> ARC-C 87.97 / 87.46 88.31 / 88.91 87.88 / 88.57 +0 .260 [−1.400 ,+1 .920]
+> OBQA 96.80 / 95.40 96.00 / 95.80 96.00 / 96.20 −0.467 [−2.535 ,+1 .602]
+> Avg. 88.30 / 88.18 88.11 / 88.00 88.17 / 88.39 −0.007 [−0.477 ,+0 .463]
+
+Table 16: Fifth percentile of the routing sensitivity S under the setting of Tab. 4. Orth. and Div. denote output orthogonality and shared-projection diversity.                            
+
+> Orth. Div. ComQA CosQA SIQA PIQA ScQA BoolQ ARC-C OBQA
+> ××0.176 0.853 0.408 0.673 0.832 0.346 0.309 0.197
+> ✓×0.186 0.843 0.415 0.677 0.718 0.328 0.319 0.260
+
+## B.12 Analysis of Shared-Projection Diversity 
+
+The spectrum analyses in this subsection use all-expert composition with output orthogonality disabled, and summarize the 112 shared projection matrices of each run. 
+
+Spectrum during training. Tab. 20 tracks the shared projection A at initialization and at the end of each epoch, without and with the diversity regularizer ( λdiv = 0 .001 ). On both tasks, the Frobenius norm grows during training and ends slightly higher with the regularizer, so part of its effect is on scale. Effective rank, stable rank, and the normalized spectrum are invariant to uniform rescaling of A. Effective and stable rank decline in both runs but more slowly with the regularizer, and the mean of the normalized median spectrum is also higher at every epoch. The regularizer therefore changes the shape of the spectrum and not only its scale, which is the shape term in Corollary 3. 
+
+Condition number. Tab. 21 reports the spectral condition number κ2(A) on PIQA. The condition number grows during training in both runs. With the regularizer, both its median and its 90th percentile are lower after every training epoch, and the gap widens over training to about 10% at the final epoch. 
+
+Sensitivity to λdiv . Tab. 22 varies λdiv and reports the spectrum at the end of training. The mean stable rank increases monotonically with λdiv on both tasks, so a stronger penalty retains more spectral energy outside the leading singular direction. Accuracy varies by a few tenths of a point across λdiv . A better-conditioned shared projection is thus not sufficient by itself for higher accuracy, and the other experiments in this appendix use 
+
+λdiv = 0 .001 .
+
+Normalized log-determinant penalty. Tab. 23 compares the raw log-determinant penalty with a variant computed on the normalized matrix ¯A = √r A/ max( ∥A∥F, 10 −12 ), which satisfies the scale condition of Theorem 2 by construction. The full matrix is normalized before its columns are sampled, and both variants use λdiv = 0 .001 
+
+and λorth = 0 .001 . The two variants reach comparable average accuracy in both routing settings, so enforcing the scale condition does not change the empirical conclusions. 30 Table 17: Minimum expert output norm per evaluated token and projection, over all eight experts and over the two router-selected experts. Median and p05 are the median and fifth percentile across tokens and projections. No minimum norm falls below 10 −8 in any setting. 
+
+Experts Statistic Orth. ComQA CosQA SIQA PIQA ScQA BoolQ ARC-C OBQA All 8 Median × 0.533 3.036 1.415 2.024 2.669 1.213 1.181 1.563 
+
+✓ 0.566 3.112 1.457 2.167 2.730 1.255 1.219 1.457 p05 × 0.145 0.688 0.358 0.373 0.534 0.262 0.221 0.145 
+
+✓ 0.158 0.696 0.337 0.382 0.600 0.246 0.211 0.201 Selected 2 Median × 0.622 3.450 1.710 2.540 3.174 1.386 1.385 1.804 
+
+✓ 0.681 3.550 1.781 2.596 3.180 1.475 1.401 1.791 p05 × 0.178 0.816 0.409 0.624 0.815 0.310 0.300 0.188 
+
+✓ 0.187 0.830 0.397 0.647 0.676 0.326 0.303 0.250 
+
+Table 18: Routing distributions on BoolQ under selective routing. For each layer and attention projection, we report the most frequently selected expert and the most frequently co-selected expert pair, with their selection frequencies, without ( ×) and with ( ✓) output orthogonality.                                                                  
+
+> Layer Projection Top expert ( ×)Top expert ( ✓)Top pair ( ×)Top pair ( ✓)7q_proj E4 (29.1%) E1 (28.2%) E0–E1 (6.7%) E3–E4 (6.6%) 7k_proj E1 (28.2%) E6 (27.8%) E1–E7 (5.0%) E4–E6 (6.2%) 7v_proj E1 (28.2%) E3 (29.6%) E1–E4 (6.5%) E0–E3 (5.1%) 7o_proj E2 (29.7%) E7 (31.2%) E3–E7 (6.1%) E5–E7 (6.2%) 14 q_proj E1 (30.2%) E6 (27.6%) E3–E6 (6.0%) E4–E5 (6.5%) 14 k_proj E4 (28.4%) E2 (28.7%) E2–E4 (5.9%) E4–E5 (5.4%) 14 v_proj E0 (27.0%) E4 (26.8%) E1–E3 (5.0%) E1–E3 (6.4%) 14 o_proj E6 (29.4%) E7 (29.3%) E0–E2 (7.7%) E0–E6 (6.3%) 21 q_proj E5 (31.1%) E5 (26.9%) E3–E7 (5.5%) E5–E6 (4.8%) 21 k_proj E1 (28.5%) E7 (29.3%) E1–E5 (5.3%) E4–E7 (5.5%) 21 v_proj E7 (28.8%) E0 (29.9%) E2–E7 (4.8%) E1–E7 (5.4%) 21 o_proj E6 (28.0%) E5 (27.1%) E3–E6 (5.8%) E3–E5 (4.5%)
+
+## B.13 Mathematical Reasoning and Code Generation 
+
+To evaluate beyond the commonsense benchmarks, we train on MetaMathQA and report exact-match accuracy on GSM8K, and we report pass@1 on HumanEval in Tab. 24. For GSM8K, OD-MoLE improves over HydraLoRA in both routing settings, by 0.68 points in all-expert composition and 1.90 points in selective routing. For HumanEval, OD-MoLE is higher by 0.61 points in both settings. 
+
+## B.14 Inference Latency 
+
+Both regularizers are applied only during training, so OD-MoLE and HydraLoRA perform the same computation at inference. Tab. 25 reports synchronized wall-clock latency per request on the eight benchmarks with batch size 1, using the same 128 held-out prompts for all configurations after five warm-up requests each. The median latency of OD-MoLE is within 2.3% of that of HydraLoRA in 15 of the 16 tasks and routing combinations. Tab. 26 reports generation latency on GSM8K and HumanEval, where the two methods are again close. In our implementation, selective routing has higher latency than all-expert composition for both methods. 31 Table 19: Expert removal and norm-matched partner replacement on BoolQ under selective routing. Slot is the routing slot of the targeted expert (higher or lower routing weight). Accuracy drop is the original accuracy minus the accuracy after intervention, in percentage points, where positive accuracy drops and positive NLL increases indicate worse predictions after the intervention. 
+
+Layer Slot Intervention HydraLoRA acc. drop OD-MoLE acc. drop HydraLoRA ∆NLL OD-MoLE ∆NLL 7 Higher Removal −0.3364 +0 .0917 +0 .0020 +0 .0065 
+
+7 Higher Replacement −0.2141 +0 .2752 +0 .0068 +0 .0075 
+
+7 Lower Removal −0.3058 0.0000 −0.0010 −0.0014 
+
+7 Lower Replacement −0.3976 −0.0612 −0.0033 −0.0033 
+
+14 Higher Removal −0.5505 +0 .2446 −0.0048 +0 .0044 
+
+14 Higher Replacement −0.2141 +0 .2141 −0.0040 +0 .0020 
+
+14 Lower Removal −0.6116 +0 .1223 −0.0082 +0 .0035 
+
+14 Lower Replacement −0.4281 +0 .1835 −0.0046 +0 .0011 
+
+21 Higher Removal −0.5199 −0.1835 −0.0092 +0 .0064 
+
+21 Higher Replacement −0.4281 +0 .0612 −0.0073 +0 .0040 
+
+21 Lower Removal +0 .0917 +0 .0306 −0.0012 −0.0007 
+
+21 Lower Replacement +0 .3058 +0 .1835 +0 .0007 +0 .0023 
+
+# C Parameter Analysis 
+
+We provide a parameter analysis for each baseline and our proposed method based on the Llama-2-7B model in Tab. 27. We assume d represents the model dimension, r denotes the rank of LoRA, N indicates the number of experts, L indicates the number of layers, top-k is top-2, and a is the selected number of experts using threshold in AdaMoLE. LoRA is applied to the attention projection matrices Wq , Wk, Wv , Wo, and only the corresponding LoRA parameters are trainable. The proportion is measured relative to the total number of whole model parameters. 32 Table 20: Norm and singular-value spectrum of the shared projection A during training, without ( ×) and with (✓) shared-projection diversity ( λdiv = 0 .001 ). Each cell reports mean / max over 112 shared projection matrices. Epoch 0 is the initialization. Norm. spectrum is the per-index median singular value normalized by ∥A∥F.
+
+Task Div. Epoch ∥A∥F Eff. rank Stable rank Norm. spectrum SIQA 
+
+×
+
+0 2.3089 / 2.3194 15.9649 / 15.9764 14.3419 / 14.6667 0.24989 / 0.26392 1 2.6812 / 3.0775 14.8210 / 15.5969 6.8792 / 10.0413 0.24553 / 0.36576 2 3.1958 / 4.0492 13.3581 / 14.7045 5.2882 / 7.7874 0.23962 / 0.40654 
+
+✓
+
+0 2.3089 / 2.3194 15.9649 / 15.9764 14.3419 / 14.6667 0.24989 / 0.26392 1 2.6955 / 3.0807 15.0661 / 15.7013 7.3503 / 10.4430 0.24635 / 0.38040 2 3.2623 / 4.2240 14.1296 / 15.1488 5.9818 / 8.7138 0.24305 / 0.43637 PIQA 
+
+×
+
+0 2.3089 / 2.3194 15.9649 / 15.9764 14.3419 / 14.6667 0.24989 / 0.26392 1 2.5999 / 2.8697 14.6758 / 15.6223 6.2983 / 10.2325 0.24532 / 0.39706 2 2.9368 / 3.5961 13.3540 / 14.7972 4.8435 / 7.9145 0.24103 / 0.44940 3 3.2760 / 4.2558 12.1875 / 13.9444 4.2116 / 6.5360 0.23542 / 0.47673 
+
+✓
+
+0 2.3089 / 2.3194 15.9649 / 15.9764 14.3419 / 14.6667 0.24989 / 0.26392 1 2.6088 / 2.8766 14.7700 / 15.6293 6.4475 / 9.7441 0.24589 / 0.40120 2 2.9229 / 3.5557 13.7568 / 15.0367 5.1794 / 7.9312 0.24256 / 0.46390 3 3.3494 / 4.3883 12.9154 / 14.4494 4.6261 / 7.4242 0.23907 / 0.49564 
+
+Table 21: Spectral condition number κ2(A) during training on PIQA, without ( ×) and with ( ✓) shared-projection diversity ( λdiv = 0 .001 ). Median and p90 are taken over 112 shared projection matrices.                      
+
+> Div. Epoch Median κ2p90 κ2
+> ×
+> 01.1196 1.1325 11.8845 2.2502 22.3881 2.7517 32.8333 3.1920
+> ✓
+> 01.1196 1.1325 11.8560 2.2313 22.2328 2.5952 32.5447 2.8726
+
+Table 22: Effect of λdiv on the shared projection at the end of training in a single run. Stable rank and raw singular values are reported as mean / max, and the raw singular value is the per-index median across 112 shared projection matrices.                                   
+
+> Task λdiv Stable rank Raw singular value Accuracy SIQA 05.2882 / 7.7874 0.70820 / 1.08094 80.04 0.001 5.9818 / 8.7138 0.76706 / 1.30416 80.14 0.01 6.0256 / 8.9137 0.76219 / 1.27646 79.94 0.1 6.1871 / 9.0568 0.75281 / 1.24540 80.30 17.3886 / 11.2498 0.77154 / 1.40283 80.09 PIQA 04.2116 / 6.5360 0.71079 / 1.23412 89.72 0.001 4.6261 / 7.4242 0.77307 / 1.52501 90.21 0.01 4.6340 / 7.5714 0.77097 / 1.51441 89.77 0.1 4.7589 / 7.4488 0.76204 / 1.48070 89.66 15.8482 / 10.7028 0.77909 / 1.63407 89.61
+
+33 Table 23: Comparison of raw and normalized log-determinant penalty in a single run. 
+
+Routing Penalty ComQA CosQA SIQA PIQA ScQA BoolQ ARC-C OBQA Avg. All experts Normalized 85.75 88.41 80.35 90.32 91.65 86.94 88.65 95.80 88.48 Raw 85.83 88.51 80.19 90.21 92.02 87.03 88.48 96.00 88.53 Selective Normalized 84.77 87.14 79.89 89.61 92.63 87.83 88.05 95.60 88.19 Raw 85.18 87.81 79.12 89.99 93.61 88.20 88.57 96.40 88.61 
+
+Table 24: Mathematical reasoning and code generation using Qwen2.5-7B in a single run. ∆ is OD-MoLE minus HydraLoRA in percentage points. 
+
+Benchmark Metric Routing HydraLoRA (%) OD-MoLE (%) ∆
+
+GSM8K Exact match All experts 82.79 83.47 +0 .68 
+
+GSM8K Exact match Selective 81.65 83.55 +1 .90 
+
+HumanEval Pass@1 All experts 59.15 59.76 +0 .61 
+
+HumanEval Pass@1 Selective 57.32 57.93 +0 .61 
+
+Table 25: Inference latency on the eight benchmarks with Qwen2.5-7B and batch size 1. Each cell reports median / 95th-percentile latency per request in milliseconds over held-out prompts. 
+
+All-expert composition Selective routing Task HydraLoRA OD-MoLE HydraLoRA OD-MoLE ComQA 185.92 / 196.12 183.59 / 191.34 613.04 / 635.67 613.25 / 633.57 CosQA 206.15 / 264.60 241.75 / 267.27 660.01 / 690.79 659.32 / 698.27 SIQA 182.04 / 203.74 181.01 / 201.02 373.95 / 612.40 373.95 / 394.35 PIQA 129.01 / 180.98 129.02 / 180.50 374.10 / 428.03 375.27 / 429.95 ScQA 128.06 / 147.63 128.07 / 147.57 372.70 / 394.28 372.57 / 394.17 BoolQ 179.81 / 224.49 179.84 / 226.21 427.93 / 473.11 421.32 / 468.78 ARC-C 130.51 / 149.01 133.47 / 149.71 381.24 / 399.17 379.17 / 397.60 OBQA 128.88 / 148.14 129.10 / 147.95 375.42 / 396.52 374.26 / 395.03 
+
+Table 26: Generation latency on GSM8K and HumanEval using Qwen2.5-7B. Each cell reports median / 95th-percentile wall time per request in seconds. 
+
+Benchmark Routing HydraLoRA OD-MoLE GSM8K All experts 5.128 / 5.387 5.116 / 5.313 GSM8K Selective 9.412 / 9.971 9.379 / 9.926 HumanEval All experts 5.181 / 5.338 5.098 / 5.472 HumanEval Selective 9.403 / 9.886 9.403 / 9.755 
+
+34 Table 27: Comparison of trainable and activated parameters across vanilla LoRA with varying rank and different adaptation methods. 
+
+## Method Trainable parameters Activated parameters 
+
+## Count Proportion Count Proportion LoRA ( r = 8 ) 8drL 0.12% — —LoRA ( r = 16 ) 8drL 0.25% — —LoRA ( r = 32 ) 8drL 0.50% — —MoLoRA 8drN L + 4 dN L 0.56% 8drkL + 4 dN L 0.19% 
+
+## GOAT 8drN L + 4 dN L 0.56% 8drkL + 4 dN L 0.19% 
+
+## AdaMoLE 8drN L + 4 dN L 0.56% 8drN aL + 4 dN L 0.19% 
+
+## HydraLoRA 4( N + 1) drL + 4 dN L 0.34% 4( N + 1) drL + 4 dN L 0.34% 
+
+## OD-MoLE 4( N + 1) drL + 4 dN L 0.34% 4( N + 1) drL + 4 dN L 0.34%
