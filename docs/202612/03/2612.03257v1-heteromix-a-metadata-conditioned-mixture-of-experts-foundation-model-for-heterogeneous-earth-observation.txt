@@ -1,0 +1,1730 @@
+HeteroMix: A Metadata-Conditioned Mixture-of-Experts Foundation Model for
+Heterogeneous Earth Observation
+Jin Sun1,2,3,∗, Xue Wang1,3,4,∗, Chao Niu1,3,4, Renjie Ji1,3,4,
+Xikang Yue1,2,3, Jingyi Feng1,2,3, Yuqing Pan2, Kun Tan1,2,3,†
+1Key Laboratory of Spatial-Temporal Big Data Analysis and Application of Natural Resources in Megacities
+(Ministry of Natural Resources), East China Normal University, Shanghai, 200241, China
+2School of Geospatial Artificial Intelligence, East China Normal University, Shanghai, 200241, China
+3Key Laboratory of Geographic Information Science, East China Normal University, Shanghai, 200241, China
+4School of Geographic Sciences, East China Normal University, Shanghai, 200241, China
+Abstract
+Earth observation (EO) data span multiple modalities and
+exhibit substantial heterogeneity in spatial resolution, spec-
+tral characteristics, and temporal coverage, making it chal-
+lenging for existing foundation models to capture both
+shared cross-modal patterns and modality-specific char-
+acteristics.
+To address this challenge, this work intro-
+duces HeteroST-100M, a large-scale spatiotemporal pre-
+training dataset comprising approximately 100 million im-
+age patches.
+It integrates spatially aligned observations
+from eight distinct EO data sources across seven spa-
+tial resolution levels, ranging from 0.5 to 30 m, with
+diverse temporal sampling patterns and product types.
+Building on this dataset, HeteroMix is proposed as a
+metadata-conditioned mixture-of-experts framework that
+leverages physical observation descriptors to dynamically
+adapt tokenization and expert routing within a shared en-
+coder. This design facilitates cross-modal knowledge shar-
+ing while preserving modality-specific characteristics. We
+pretrain HeteroMix with multimodal masked reconstruc-
+tion, enabling its unified Transformer encoder to learn
+sensor-agnostic representations that generalize to both seen
+and unseen sensor configurations. Experiments on PAN-
+GAEA show that HeteroMix outperforms larger state-of-
+the-art models while requiring substantially fewer compu-
+tational resources. The dataset, pre-trained model weights,
+and code are available at https://github.com/
+jinsun1999/HeteroMix.
+1. Introduction
+Earth observation (EO) data provide a rich source of in-
+formation for understanding the Earth’s surface and mon-
+itoring environmental dynamics [48]. With the increasing
+Figure 1. Visual workflow of HeteroMix. HeteroMix uses phys-
+ical observation metadata to condition dynamic patch embedding,
+mapping heterogeneous EO observations into a shared represen-
+tation space. Its metadata-conditioned mixture-of-experts encoder
+performs adaptive token-level routing, enabling modality-adaptive
+processing and cross-modal feature sharing. The learned repre-
+sentations achieve strong performance across a diverse range of
+downstream EO tasks.
+availability of satellite, airborne, and other remote sens-
+ing platforms, EO observations have become increasingly
+diverse in terms of sensing modalities, spatial resolutions,
+1
+arXiv:2612.03257v1  [cs.CV]  2 Dec 2026
+
+
+Figure 2. Overview of HeteroST-100M. The dataset comprises approximately 100 million image patches from eight EO data sources
+across 600,000 locations, covering an area of 40,000 km². The central panel illustrates the diversity of data sources and landscapes, while
+the surrounding panels highlight five dimensions of heterogeneity: (a) sensing modalities, (b) spatial resolutions, (c) temporal sampling
+patterns, (d) product types, and (e) landscape characteristics.
+spectral characteristics, temporal coverage, and data prod-
+ucts.
+Such heterogeneity offers complementary perspec-
+tives of the Earth’s surface, enabling more comprehen-
+sive characterization of complex geographic phenomena
+and supporting a wide range of applications, including land
+cover mapping [15, 45], agricultural monitoring [15, 51],
+and urban analysis [27]. Early multimodal EO foundation
+models typically address this heterogeneity by incorporat-
+ing sensor-specific encoders to process different types of
+observations [2, 9, 12, 16, 26]. However, extending these
+models to new sensors or modalities often requires addi-
+tional architectural components and model retraining, lim-
+iting their scalability and generalization. Recent EO foun-
+dation models have demonstrated greater flexibility in han-
+dling diverse pretraining data [6], sensing modalities [3],
+and spatial [28, 37] and spectral [25] characteristics. Nev-
+ertheless, these approaches still face challenges in adapting
+feature encoding to diverse physical observation character-
+istics, making it difficult to simultaneously capture shared
+cross-modal patterns and preserve modality-specific infor-
+mation.
+To address these challenges, we introduce HeteroST-
+100M, a large-scale spatiotemporal pretraining dataset
+comprising approximately 100 million image patches from
+eight distinct EO data sources. It integrates spatially aligned
+observations covering visible and multispectral imagery,
+satellite time series, synthetic aperture radar (SAR), and
+digital elevation models (DEM), across an area of approx-
+imately 40,000 km². The dataset encompasses seven spa-
+tial resolution levels ranging from 0.5 to 30 m and ex-
+hibits substantial heterogeneity in temporal sampling, chan-
+nel configurations, and product types, ranging from single-
+date imagery to weekly time series, 1–10 channels, and
+products including digital numbers, surface reflectance, and
+pre- and post-fusion imagery.
+HeteroST-100M provides
+a rich data foundation for scalable pretraining and uni-
+fied representation learning across heterogeneous EO ob-
+servations.
+Building on HeteroST-100M, HeteroMix is
+a metadata-conditioned mixture-of-experts framework for
+learning shared, modality-aware representations from het-
+erogeneous EO observations.
+It uses channel-level de-
+scriptors of spatial resolution, observation type, and cen-
+tral wavelength to condition two complementary hyper-
+networks [17]. The tokenization hypernetwork generates
+dynamic patch embedding kernels to accommodate vary-
+ing band configurations and patch sizes. The routing hy-
+pernetwork uses aggregated channel descriptors to gener-
+ate routing weights that score individual token features
+for expert selection within a shared Transformer encoder.
+Shared self-attention enables cross-modal interaction, while
+sparse expert[41] computation adapts feature processing to
+observation characteristics. Pretraining combines random
+modality and temporal sampling with band dropping and
+modality-wise masked reconstruction [19] through a shared
+decoder, exposing the encoder to varied input configura-
+tions.
+Extensive experiments on the PANGAEA bench-
+mark [31] demonstrate that HeteroMix achieves superior
+performance across diverse downstream tasks while requir-
+ing fewer computational resources than larger state-of-the-
+art models. Our contributions are as follows:
+• We introduce HeteroST-100M, a large-scale spatiotempo-
+ral EO dataset that supports joint self-supervised learning
+2
+
+
+Figure 3. Comparison of multimodal encoding paradigms in
+remote sensing foundation models. (a) Independent modality
+encoders followed by feature fusion. (b) Modality-specific projec-
+tions followed by shared encoding. (c) Shared-latent modality ag-
+gregation into unified tokens before encoding. (d) Modality-aware
+mixture-of-experts for joint modeling of shared and modality-
+specific features.
+across diverse modalities, spatial resolutions, and tempo-
+ral sampling patterns;
+• We present HeteroMix, a metadata-conditioned mixture-
+of-experts architecture that learns shared, modality-aware
+representations by adapting tokenization and feature pro-
+cessing to heterogeneous observation properties.
+• Extensive experiments demonstrate strong transferabil-
+ity across seen and unseen sensor configurations, outper-
+forming larger state-of-the-art models with substantially
+fewer computational resources.
+2. Related work
+In this section, we provide an overview of multimodal EO
+datasets and review multimodal encoding paradigms in re-
+mote sensing foundation models.
+Multimodal spatiotemporal EO Datasets.
+Large-scale
+multimodal spatiotemporal EO datasets have become es-
+sential for learning generalizable representations from het-
+erogeneous observations. However, truly multimodal spa-
+tiotemporal datasets involving multiple sensors are still rel-
+atively rare. Some datasets provide data from different sen-
+sors over non-overlapping regions, resulting in no spatial
+alignment across modalities [32]. Some other datasets are
+limited to either single-date imagery [33, 40] or time-series
+observations [15, 45]. FLAIR-HUB [13] integrates six spa-
+tially aligned EO data sources, including aerial imagery,
+SPOT, Sentinel-1/2 time series, elevation data, and histor-
+ical aerial imagery. However, its diversity in spatial resolu-
+tion levels, temporal sampling patterns, and product types
+remains relatively limited.
+Modality-Specific Multi-Branch Encoding.
+The abun-
+dance of unlabeled remote sensing data has driven the de-
+velopment of self-supervised learning in Earth observa-
+tion. Early approaches primarily relied on contrastive learn-
+ing [4, 30, 46], while subsequent studies explored genera-
+tive pretraining through masked image modeling, particu-
+larly masked autoencoders (MAE) [7, 9, 20, 37]. However,
+many of these methods were designed for specific modali-
+ties, spatial resolutions, channel configurations, or temporal
+settings, limiting their flexibility in handling heterogeneous
+EO observations.
+To address these limitations, several
+multimodal EO foundation models have adopted modality-
+specific encoding branches to process diverse sensor inputs.
+For instance, OmniSat [2] integrates dedicated modality en-
+coders through attention-based fusion, while SkySense [16]
+uses separate spatial encoders for high-resolution optical,
+multispectral, and SAR imagery. MAESTRO [26] employs
+modality-specific tokenizers and grouped encoders, com-
+bining early fusion across temporal observations and sim-
+ilar modalities with late fusion across dissimilar modalities.
+Despite their effectiveness in capturing modality-specific
+features, these architectures rely on predefined encoding
+branches, often requiring architectural modifications and
+additional training to accommodate new sensors or modali-
+ties.
+Modality-Wise Projection and Shared Encoding.
+To
+reduce the redundancy of modality-specific encoders, recent
+EO foundation models have explored modality-wise pro-
+jection followed by shared Transformer encoding. AnySat
+[3] combines a scale-adaptive spatial encoder with a joint-
+embedding predictive architecture to enable self-supervised
+learning from highly heterogeneous EO data, but introduce
+modality-specific projectors reducing generalization capa-
+bilities of the model.
+RAMEN [21] introduces channel-
+conditioned projection and adjustable spatial resampling to
+accommodate heterogeneous sensor inputs within a uni-
+fied Transformer encoder, but mapping all modalities to a
+common spatial grid introduces a trade-off between pre-
+serving fine spatial details and controlling computational
+cost. Overall, these methods promote cross-modal knowl-
+edge sharing, but lack explicit mechanisms for learning
+modality-specific features within shared encoders.
+Modality-Aggregation-Based Unified Encoding.
+Re-
+cent approaches have explored modality-agnostic encod-
+ing by aggregating heterogeneous observations into dense
+spatial representations. Atomizer [10] represents EO im-
+ages as sets of scalar observations enriched with physical
+metadata and uses cross-attention to aggregate them into la-
+tent representations. UniverSat [34] introduces a universal
+3
+
+
+patch encoder that progressively aggregates spatial, spec-
+tral, and temporal information through axial cross-attention
+with shared weights. These approaches improve flexibil-
+ity across diverse sensor configurations.
+However, these
+approaches rely on shared feature transformations, limiting
+their ability to adaptively capture modality-specific charac-
+teristics.
+3. Method
+In this section, we first introduce the HeteroST-100M
+dataset in Sec. 3.1, followed by the HeteroMix architecture
+in Sec. 3.2. Then, we describe the self-supervised pretrain-
+ing strategy in Sec. 3.3.
+3.1. HeteroST-100M
+HeteroST-100M
+contains
+data
+from
+approximately
+600,000 geographic locations across four major Chi-
+nese
+cities—Shanghai,
+Nanjing,
+Hangzhou,
+and
+Hefei—covering a total area of approximately 40,000
+km². Each location spans a spatial extent of 256 × 256 m²,
+collectively comprising nearly 100 million image patches.
+As illustrated in Fig. 2, the dataset integrates spatially
+aligned observations from eight distinct EO data sources,
+including optical, multispectral, SAR, and elevation data.
+It encompasses seven spatial resolution levels ranging
+from 0.5 to 30 m, diverse temporal sampling patterns, and
+multiple product types, including DN, surface reflectance,
+and pre- and post-fusion imagery. These observations span
+a wide range of landscapes, providing rich spatial and tem-
+poral diversity for large-scale pretraining. Some modalities
+were preprocessed through atmospheric correction [22, 47],
+geometric correction [44], and image fusion [1] to improve
+radiometric and geometric quality.
+All modalities were
+spatially co-registered [39] and manually inspected to
+ensure spatial consistency across heterogeneous obser-
+vations.
+Additionally, cloud contamination in GF-series
+imagery was manually annotated at the image-patch level,
+while cloud and snow masks were provided for Sentinel-2
+observations. Low-quality samples were further excluded
+to improve overall dataset quality.
+3.2. HeteroMix
+Overall Architecture.
+As illustrated in Fig. 4, HeteroMix
+combines metadata-conditioned tokenization with sparse
+expert computation to learn shared, modality-aware rep-
+resentations from heterogeneous EO observations. A to-
+kenization hypernetwork converts channel-level metadata
+into dynamic patch embedding kernels, accommodating
+different spectral configurations and patch sizes. The re-
+sulting tokens are jointly processed by a shared Trans-
+former encoder, where a routing hypernetwork conditions
+expert selection on both observation metadata and token
+content. This design couples cross-modal feature sharing
+with observation-adaptive computation.
+Channel Metadata Encoding.
+For an observation Xm
+from modality m, each available channel c ∈Cm is de-
+scribed by dm,c
+= (gm,c, qm,c, λm,c), representing its
+ground sampling distance, physical quantity or observation
+type, and central wavelength, respectively. Continuous de-
+scriptors are encoded using log-space Fourier features:
+γj(x) = [ν(x) sin(ωjs(x)) ; ν(x) cos(ωjs(x)) ; ν(x)] .
+(1)
+where j ∈{g, λ} indexes the continuous fields, ωj contains
+learnable frequencies, and ν(x) indicates whether the de-
+scriptor is available. Here, s(x) is the logarithm of a known
+value expressed in metres, and zero otherwise.
+A shared encoder combines these features with a
+learned observation-type embedding and models interac-
+tions among available channels:
+um,c = Fmeta(Fcont[γg(gm,c); γλ(λm,c)] + Embq(qm,c)) ,
+Em = Tch([um,c]c∈Cm) .
+(2)
+Here, Fcont projects continuous features, Fmeta refines
+the fused representation, and Tch applies self-attention
+across available channels. The resulting descriptors Em =
+[em,c]c∈Cm provide a common conditioning interface for to-
+kenization and routing.
+Metadata-Conditioned
+Dynamic
+Patch
+Embedding.
+To accommodate heterogeneous inputs without sensor-
+specific projection branches, HeteroMix generates channel-
+specific embedding kernels from a shared bank of learnable
+convolutional bases. The tokenization hypernetwork pre-
+dicts bounded combination coefficients from each channel
+descriptor:
+αm,c = tanh(Htok(em,c))
+p
+Kp
+.
+(3)
+where Kp is the number of kernel bases. Given a selected
+patch size pm, the channel-specific kernel is constructed as
+W(pm)
+m,c =
+1
+p
+|Cm|
+Kp
+X
+k=1
+αm,c,k Rpm(Bk).
+(4)
+where {Bk}Kp
+k=1 are canonical kernel bases and Rpm adapts
+their spatial size through a fixed pseudoinverse-based trans-
+formation. The channel-count normalization controls the
+scale of the combined projection across different input con-
+figurations.
+4
+
+
+Figure 4. Overview of HeteroMix. Physical observation metadata conditions two hypernetworks that generate dynamic patch embedding
+kernels and expert routing weights. Heterogeneous observations are mapped into a shared token space, while metadata and token content
+jointly determine expert selection within the shared Transformer encoder. During self-supervised pretraining, modality-wise masking and
+band dropping produce partial inputs, and a shared decoder reconstructs the masked observations.
+Stacking the channel kernels defines a dynamic convolu-
+tion:
+Fm = LN
+
+Convpm
+h
+Xm; W(pm)
+m
+, bm
+i
+,
+Zm = Flatten(Fm) + Psp
+m + Ptemp
+m
++ Pmeta
+m
+.
+(5)
+Here, Convpm uses stride pm, bm is generated from pooled
+channel descriptors, and the three encoding terms retain
+spatial, temporal, and metadata-derived observation con-
+text. The resulting sequence Zm ∈RNm×D has a common
+feature dimension across inputs.
+All modalities share the kernel bases and weight-
+generation network, while their embedding kernels adapt to
+channel metadata. Each modality retains its own patch size
+and spatial token grid, allowing heterogeneous observations
+to share a feature dimension without imposing a common
+spatial sampling grid.
+Metadata-Conditioned Expert Routing.
+HeteroMix ex-
+tends metadata conditioning from input tokenization to fea-
+ture processing within the shared encoder. Available chan-
+nel descriptors are pooled into an observation-level descrip-
+tor:
+¯em =
+1
+|Cm|
+X
+c∈Cm
+em,c.
+(6)
+A routing hypernetwork uses this descriptor to construct a
+low-rank routing matrix:
+βm = tanh(Hroute(LN(¯em)))
+√Kr
+,
+Am =
+Kr
+X
+k=1
+βm,kAk.
+(7)
+where Ak ∈Rr×E are shared routing bases, r is the routing
+rank, and E denotes the number of experts.
+Let ˜h(ℓ)
+t
+denote the representation of token t after the
+shared self-attention sublayer at layer ℓ. Expert probabili-
+ties are computed as
+v(ℓ)
+t
+= LN
+
+˜h(ℓ)
+t
+
+,
+π(ℓ)
+t
+= softmax
+"
+N
+ 
+ϕ(v(ℓ)
+t ) Am(t)
+√r
+!#
+.
+(8)
+Here, ϕ is a shared low-rank projection, m(t) identifies the
+associated observation, and N centers expert scores and
+normalizes their root-mean-square magnitude.
+Top-1 routing selects one expert per token:
+e(ℓ)
+t
+= arg max
+e
+π(ℓ)
+t,e,
+h(ℓ+1)
+t
+X = ˜h(ℓ)
+t
++ a(ℓ)
+t π(ℓ)
+t,e(ℓ)
+t E(ℓ)
+e(ℓ)
+t
+
+v(ℓ)
+t
+
+.
+(9)
+where E(ℓ)
+e
+is the expert feed-forward network and a(ℓ)
+t
+∈
+{0, 1} indicates whether the selected route is retained under
+expert capacity constraints.
+5
+
+
+The routing hypernetwork and routing bases are shared
+across MoE layers, while each layer maintains indepen-
+dently learned expert feed-forward networks.
+Metadata
+therefore conditions how token content is evaluated with-
+out prescribing a fixed modality-to-expert assignment. To-
+kens from the same modality can select different experts
+according to their content and intermediate representations.
+Together, shared self-attention enables cross-modal interac-
+tion, while sparse expert selection provides explicit param-
+eter specialization within a unified encoding architecture.
+3.3. Self-supervised training
+HeteroMix is pretrained with a multimodal masked autoen-
+coding objective, reconstructing sampled observations from
+a subset of visible tokens. This objective encourages the en-
+coder to capture spatial structure, temporal dependencies,
+and complementary information across modalities.
+Observation Sampling and Masking.
+At each iteration,
+a random subset of available modality groups and tempo-
+ral observations is selected, together with modality-specific
+patch sizes.
+The sampled configurations include single-
+modality and single-date inputs, exposing the model to
+varying observation availability.
+Temporal structured masking and random token masking
+are combined to hide approximately 90% of valid tokens in-
+dependently within each selected modality. Band dropping
+further varies the spectral input while retaining all available
+channels as reconstruction targets. This strategy combines
+learning from partial observations with coverage of hetero-
+geneous input configurations.
+Shared Reconstruction.
+Visible tokens are jointly pro-
+cessed by the encoder. Their representations are then com-
+bined with learned mask tokens and corresponding posi-
+tional and metadata encodings in a shared Transformer
+decoder.
+Lightweight output heads reconstruct masked
+patches at their original spatial, channel, and temporal di-
+mensions. The decoder is used only during pretraining.
+Training Objective.
+The model is supervised by an L1
+reconstruction loss over masked patches, together with an
+expert load-balancing regularizer:
+L =
+P
+m
+P
+i∈Mm ℓ1(ˆxm,i, ˜xm,i)
+P
+m |Mm|
++ λbalLbal.
+(10)
+where Mm denotes the masked valid patches of modality
+m, ˜xm,i is the normalized target, and ℓ1 averages absolute
+errors within each patch. Lbal discourages excessive con-
+centration of routing assignments across experts.
+4. Experiments
+We first introduce the implementation details (Sec. 4.1),
+then present the experimental results and analysis (Sec. 4.2).
+Finally, we conduct ablation studies to examine the contri-
+butions of key components (Sec. 4.3).
+4.1. Experimental setup
+Training Set.
+HeteroMix is pretrained on HeteroST-
+100M, a heterogeneous spatiotemporal EO corpus assem-
+bled from eight data sources: TianDiTu, Gaofen-1, Gaofen-
+2, Gaofen-6, Gaofen-7, Sentinel-2, Sentinel-1, and Coper-
+nicus DEM. The corpus combines spatially co-located op-
+tical imagery, SAR observations, and elevation data, span-
+ning diverse spatial resolutions, temporal sampling patterns,
+and product types. A single model is trained across these
+heterogeneous observations using their associated physical
+metadata.
+Pretraining
+Hyperparameters.
+HeteroMix
+adopts
+a
+ViT-Base
+backbone
+[11]
+augmented
+with
+metadata-
+conditioned MoE layers. The first nine layers contain eight-
+expert MoE modules with Top-1 routing and a capacity fac-
+tor of 1.5. The shared reconstruction decoder contains four
+layers with a hidden dimension of 512. The modality-wise
+masking ratio is set to 90%, and the load-balancing loss
+weight is 0.01.
+Pretraining runs for 100 epochs on two NVIDIA RTX
+PRO 6000 Blackwell GPUs. Each epoch uses a newly sam-
+pled subset comprising approximately 15% of the train-
+ing data.
+The effective batch size is 128, obtained with
+32 samples per GPU and two gradient accumulation steps.
+AdamW is used with a base learning rate of lr = 1 × 10−4,
+linearly scaled by 128/48 to a peak learning rate of 2.67 ×
+10−4, a weight decay of 0.05, and momentum parameters
+(0.9, 0.99). The learning rate is warmed up for 10 epochs
+and subsequently decayed with a cosine schedule.
+Evaluation Protocol.
+We evaluate HeteroMix on six
+downstream datasets from the PANGAEA benchmark [31],
+including BurnSR, PASTIS, Sen1Flood11, DEN, CTM-SS,
+and AI4Farms. These datasets cover diverse EO applica-
+tions, including burned area mapping, agricultural monitor-
+ing, flood detection, and land cover mapping. They span
+heterogeneous sensing modalities, spatial resolutions, and
+temporal characteristics, providing a comprehensive evalu-
+ation of cross-modal representation learning and transfer-
+ability. For fair comparison, we follow the standardized
+PANGAEA evaluation protocol and use the corresponding
+dataset splits. The pretrained encoder is kept frozen dur-
+ing downstream evaluation. For single-date tasks, the ex-
+tracted features are directly fed into a UPerNet [49] decoder,
+whereas for multi-temporal tasks, a Lightweight Temporal
+6
+
+
+Table 1. PANGAEA [31] benchmark results on 6 EO downstream tasks. The best model per column is highlighted in bold, the second best
+is underscored. We indicate unimodal datasets with ∗. Encoders are frozen for pretrained models.
+Model
+Model size
+BurnSr∗[23]
+PASTIS [15]
+Sen1F11 [36]
+DEN∗[45]
+CTM-SS [38]
+AI4Farms∗[35]
+Avg. Rank
+CROMA [12]
+Large
+82.4
+32.3
+90.9
+38.3
+49.4
+25.7
+6.9
+DOFA [50]
+Base
+80.6
+30.0
+89.4
+39.3
+51.3
+27.1
+8.0
+GFM-Swin [32]
+Base
+76.9
+21.2
+72.6
+34.1
+47.0
+27.2
+12.8
+Prithvi 1.0 100M [43]
+Base
+83.6
+33.9
+90.4
+27.9
+43.1
+26.9
+9.5
+RemoteCLIP [29]
+Base
+76.6
+18.2
+74.3
+31.8
+52.1
+25.1
+13.4
+SatlasNet [6]
+Base
+80.0
+17.5
+90.3
+36.3
+47.0
+25.1
+11.8
+Scale-MAE [37]
+Large
+76.7
+24.6
+74.1
+35.1
+25.4
+21.5
+14.7
+SpectralGPT [20]
+Base
+80.5
+35.4
+89.1
+37.9
+47.0
+26.8
+9.3
+S.-S12-MoCo [18]
+Small
+81.6
+34.5
+89.3
+35.4
+48.6
+25.4
+9.8
+S.-S12-DINO [8]
+Small
+81.7
+36.2
+88.6
+34.8
+48.7
+25.6
+9.7
+S.-S12-MAE [19]
+Small
+81.9
+32.0
+87.8
+34.1
+45.8
+24.7
+12.5
+S.-S12-Data2Vec [5]
+Small
+81.9
+34.3
+88.2
+35.9
+54.0
+24.2
+9.6
+TerraMindv1-B [24]
+Base
+82.4
+40.5
+90.6
+37.9
+55.8
+28.1
+4.6
+TerraMindv1-L [24]
+Large
+82.9
+43.1
+90.8
+37.9
+55.0
+27.5
+4.0
+SMARTIES-B [42]
+Base
+82.8
+-
+-
+38.5
+-
+-
+4.5
+RAMEN [21]
+Base
+85.0
+42.3
+91.0
+39.8
+53.3
+38.8
+2.3
+HeteroMix (ours)
+Base
+84.9
+46.5
+91.1
+40.8
+57.3
+37.0
+1.3
+Figure 5. Layer-wise expert routing distributions in HeteroMix. Stacked bars show the proportions of valid visible tokens assigned to
+each of the eight experts across nine MoE layers. Colors consistently denote expert indices; experts with the same index in different layers
+have distinct parameters.
+Attention Encoder (L-TAE) [14] is employed to aggregate
+temporal features before UPerNet decoding. For large input
+images, random cropping is applied to accommodate GPU
+memory constraints. We report the mean Intersection over
+Union (mIoU) for each dataset and the average rank across
+all six datasets, with lower average rank indicating better
+overall performance.
+4.2. Results and analysis
+Overall Performance.
+Tab. 1 compares HeteroMix with
+state-of-the-art EO foundation models and self-supervised
+baselines across six semantic segmentation datasets from
+PANGAEA. HeteroMix supports diverse combinations
+of modalities and temporal observations.
+BurnSR and
+AI4Farms involve single-modal, single-date inputs, while
+7
+
+
+Table 2. Ablation study of metadata-conditioned tokenization and
+routing on AI4Farms.
+Variant
+Tokenization
+Routing
+mIoU (%)
+Full HeteroMix
+✓
+✓
+31.3
+w/o Routing Cond.
+✓
+×
+28.0
+w/o Tokenization Cond.
+×
+✓
+28.6
+DEN contains single-modal time series.
+Sen1Floods11
+uses multimodal single-date observations, whereas PASTIS
+and CTM-SS involve multimodal time series. HeteroMix
+achieves the best average rank of 1.3, outperforming all
+competing methods.
+Specifically, HeteroMix ranks first
+on four datasets, including PASTIS (46.5), Sen1Flood11
+(91.1), DEN (40.8), and CTM-SS (57.3), while achieving
+the second-best results on BurnSR (84.9) and AI4Farms
+(37.0). Notably, despite using a Base-sized model, Het-
+eroMix consistently outperforms the larger TerraMindv1-L
+across all six datasets. These results demonstrate the effec-
+tiveness of HeteroMix in learning transferable representa-
+tions from heterogeneous EO observations.
+Compared with RAMEN, HeteroMix achieves higher
+mIoU on four out of six datasets, with notable improve-
+ments on PASTIS (+4.2), CTM-SS (+4.0), and DEN (+1.0).
+It also achieves marginal improvements on Sen1Flood11
+(+0.1), demonstrating its effectiveness across diverse sens-
+ing modalities and application scenarios.
+Although RA-
+MEN performs slightly better on BurnSR and AI4Farms,
+HeteroMix maintains the best overall average rank, indicat-
+ing more consistent performance across the evaluated tasks.
+These results highlight the benefits of metadata-conditioned
+dynamic patch embedding and modality-aware expert rout-
+ing for learning transferable representations across hetero-
+geneous EO observations.
+Expert Routing Analysis.
+The stacked distributions re-
+veal modality-dependent routing patterns across MoE lay-
+ers on the sampled validation subset.
+Overall, token
+assignments remain distributed across all eight experts,
+while individual modalities exhibit distinct preferences. S1
+shows more concentrated assignments in deeper layers,
+whereas S2 maintains a comparatively dispersed distribu-
+tion. TianDiTu and GF exhibit different layer-wise prefer-
+ences, and DEM displays particularly concentrated assign-
+ments. Within individual layers, multiple modalities select
+overlapping sets of experts, indicating shared expert utiliza-
+tion alongside modality-dependent routing. These obser-
+vations are consistent with the intended balance between
+shared computation and modality-aware processing.
+Table 3. Comparison of Pretraining Computational Costs Across
+EO Foundation Models.
+Modal
+Pretraining efficiency (GPU-hours)
+TerraMind-B
+4608
+TerraMind-L
+7680
+RAMEN
+800
+UniverSat
+240
+HeteroMix(ours)
+163
+4.3. Ablation study
+Effect of Metadata Conditioning.
+Tab. 2 shows two con-
+trolled ablations examine the contribution of physical meta-
+data to tokenization and expert routing. Without routing
+conditioning, a constant descriptor replaces the router’s
+metadata input, preserving content-dependent expert selec-
+tion while making the generated routing weights indepen-
+dent of observation metadata.
+Without tokenization con-
+ditioning, metadata-generated projection coefficients and
+bias are replaced with learned channel-index coefficients
+and a shared bias, retaining the resizable kernel bases and
+support for variable patch sizes. Models in the table are
+trained according to training recipe in Sec. 4.1 but only
+for 15 epochs, followed by frozen-encoder evaluation on
+AI4SmallFarms using UPerNet with 15-epoch downstream
+learning-rate schedule. The full model achieves 31.3% test
+mIoU, compared with 28.0% without routing conditioning
+and 28.6% without tokenization conditioning. These results
+suggest that metadata conditioning in both components ben-
+efits transfer performance under this limited training bud-
+get.
+Pretraining efficiency
+HeteroMix requires only 163
+GPU-hours for pretraining, representing a substantially
+lower reported computational budget than existing EO foun-
+dation models.
+Specifically, RAMEN (800 GPU-hours),
+TerraMind-Base (4,608 GPU-hours), and TerraMind-Large
+(7,680 GPU-hours) require approximately 4.9×, 28.3×,
+and 47.1× as many GPU-hours, respectively. These results
+highlight the modest pretraining budget required by Het-
+eroMix to learn transferable representations from heteroge-
+neous EO observations.
+5. Conclusion
+In this work, we introduced HeteroST-100M, a large-
+scale spatiotemporal pretraining dataset comprising approx-
+imately 100 million image patches from eight EO data
+sources, covering diverse spatial resolutions, temporal sam-
+pling patterns, and product types. Building on this dataset,
+we proposed HeteroMix, a metadata-conditioned mixture-
+8
+
+
+of-experts framework that dynamically adapts patch em-
+bedding and expert routing according to physical observa-
+tion properties. Through multimodal masked reconstruc-
+tion, HeteroMix learns unified representations while pre-
+serving modality-specific characteristics. Extensive experi-
+ments on six PANGAEA downstream datasets demonstrate
+its strong transferability across diverse sensor configura-
+tions and observation settings, achieving the best average
+rank and outperforming larger state-of-the-art models. No-
+tably, HeteroMix achieves these results with substantially
+lower pretraining computational costs, demonstrating its ef-
+ficiency. These findings highlight the potential of metadata-
+conditioned expert specialization for learning generalizable
+representations from heterogeneous EO data.
+References
+[1] Bruno Aiazzi, Stefano Baronti, and Massimo Selva.
+Im-
+proving component substitution pansharpening through mul-
+tivariate regression of MS + Pan data. IEEE Trans. Geosci.
+Remote Sens., 45(10):3230–3239, 2007. 4, 12
+[2] Guillaume Astruc, Nicolas Gonthier, Clement Mallet, and
+Loic Landrieu. OmniSat: Self-supervised modality fusion
+for Earth observation. In ECCV, pages 409–427, 2024. 2, 3
+[3] Guillaume Astruc, Nicolas Gonthier, Clément Mallet, and
+Loic Landrieu. AnySat: One Earth observation model for
+many resolutions, scales, and modalities. In CVPR, pages
+19530–19540, 2025. 2, 3
+[4] Kumar Ayush, Burak Uzkent, Chenlin Meng, Kumar Tan-
+may, Marshall Burke, David Lobell, and Stefano Ermon.
+Geography-aware self-supervised learning. In ICCV, pages
+10181–10190, 2021. 3
+[5] Alexei Baevski, Wei-Ning Hsu, Qiantong Xu, Arun Babu,
+Jiatao Gu, and Michael Auli. data2vec: A general framework
+for self-supervised learning in speech, vision and language.
+In ICML, pages 1298–1312, 2022. 7
+[6] Favyen Bastani, Piper Wolters, Ritwik Gupta, Joe Ferdi-
+nando, and Aniruddha Kembhavi. SatlasPretrain: A large-
+scale dataset for remote sensing image understanding.
+In
+ICCV, pages 16772–16782, 2023. 2, 7
+[7] Nikolaos-Ioannis Bountos, Arthur Ouaknine, Ioannis Pa-
+poutsis, and David Rolnick. FoMo: Multi-modal, multi-scale
+and multi-task remote sensing foundation models for forest
+monitoring. In AAAI, pages 27858–27868, 2025. 3
+[8] Mathilde Caron, Hugo Touvron, Ishan Misra, Hervé Jégou,
+Julien Mairal, Piotr Bojanowski, and Armand Joulin. Emerg-
+ing properties in self-supervised vision transformers.
+In
+ICCV, pages 9650–9660, 2021. 7
+[9] Yezhen Cong, Samar Khanna, Chenlin Meng, Patrick Liu,
+Erik Rozi, Yutong He, Marshall Burke, David B. Lobell, and
+Stefano Ermon. SatMAE: Pre-training transformers for tem-
+poral and multi-spectral satellite imagery. In NeurIPS, pages
+197–211, 2022. 2, 3
+[10] Hugo Riffaud de Turckheim, Sylvain Lobry, Roberto In-
+terdonato, and Diego Marcos.
+Atomizer: Generalizing to
+new modalities by breaking satellite images down to a set of
+scalars. In BMVC, 2025. 3
+[11] Alexey Dosovitskiy, Lucas Beyer, Alexander Kolesnikov,
+Dirk Weissenborn, Xiaohua Zhai, Thomas Unterthiner,
+Mostafa Dehghani, Matthias Minderer, Georg Heigold, Syl-
+vain Gelly, Jakob Uszkoreit, and Neil Houlsby. An image is
+worth 16x16 words: Transformers for image recognition at
+scale. In ICLR, 2021. 6, 13
+[12] Anthony Fuller, Koreen Millard, and James R. Green.
+CROMA: Remote sensing representations with contrastive
+radar-optical masked autoencoders.
+In NeurIPS, pages
+5506–5538, 2023. 2, 7
+[13] Anatol Garioud, Sébastien Giordano, Nicolas David, and
+Nicolas Gonthier.
+FLAIR-HUB: Large-scale multimodal
+dataset for land cover and crop mapping.
+ISPRS J. Pho-
+togramm. Remote Sens., 237:271–300, 2026. 3
+[14] Vivien Sainte Fare Garnot and Loic Landrieu. Lightweight
+temporal self-attention for classifying satellite images time
+series. In AALTD, pages 171–181, 2020. 7, 14
+[15] Vivien Sainte Fare Garnot and Loic Landrieu. Panoptic seg-
+mentation of satellite image time series with convolutional
+temporal attention networks.
+In ICCV, pages 4872–4881,
+2021. 2, 3, 7
+[16] Xin Guo, Jiangwei Lao, Bo Dang, Yingying Zhang, Lei
+Yu, Lixiang Ru, Liheng Zhong, Ziyuan Huang, Kang Wu,
+Dingxiang Hu, Huimei He, Jian Wang, Jingdong Chen, Ming
+Yang, Yongjun Zhang, and Yansheng Li. SkySense: A multi-
+modal remote sensing foundation model towards universal
+interpretation for Earth observation imagery. In CVPR, pages
+27672–27683, 2024. 2, 3
+[17] David Ha, Andrew M. Dai, and Quoc V. Le. HyperNetworks.
+In ICLR, 2017. 2
+[18] Kaiming He, Haoqi Fan, Yuxin Wu, Saining Xie, and Ross
+Girshick. Momentum contrast for unsupervised visual rep-
+resentation learning. In CVPR, pages 9729–9738, 2020. 7
+[19] Kaiming He, Xinlei Chen, Saining Xie, Yanghao Li, Piotr
+Dollár, and Ross Girshick. Masked autoencoders are scalable
+vision learners. In CVPR, pages 16000–16009, 2022. 2, 7
+[20] Danfeng Hong, Bing Zhang, Xuyang Li, Yuxuan Li, Chenyu
+Li, Jing Yao, Naoto Yokoya, Hao Li, Pedram Ghamisi, Xi-
+uping Jia, Antonio Plaza, Paolo Gamba, Jon Atli Benedikts-
+son, and Jocelyn Chanussot. SpectralGPT: Spectral remote
+sensing foundation model. IEEE Trans. Pattern Anal. Mach.
+Intell., 46(8):5227–5244, 2024. 3, 7
+[21] Nicolas Houdré, Diego Marcos, Hugo Riffaud de Turckheim,
+Dino Ienco, Laurent Wendling, Camille Kurtz, and Sylvain
+Lobry. RAMEN: Resolution-adjustable multimodal encoder
+for Earth observation. In CVPR, pages 27838–27848, 2026.
+3, 7
+[22] Antje Inness, Melanie Ades, Anna Agustí-Panareda, Jérôme
+Barré, Anna Benedictow, Anne-Marlene Blechschmidt,
+Juan Jose Dominguez, Richard Engelen, Henk Eskes, Jo-
+hannes Flemming, Vincent Huijnen, Luke Jones, Zak
+Kipling, Sebastien Massart, Mark Parrington, Vincent-Henri
+Peuch, Miha Razinger, Samuel Remy, Michael Schulz, and
+Martin Suttie. The CAMS reanalysis of atmospheric com-
+position. Atmos. Chem. Phys., 19(6):3515–3556, 2019. 4,
+12
+[23] Johannes Jakubik, Sujit Roy, C. E. Phillips, Paolo Fraccaro,
+Denys Godwin, Bianca Zadrozny, Daniela Szwarcman, Car-
+9
+
+
+los Gomes, Gabby Nyirjesy, Blair Edwards, Daiki Kimura,
+Naomi Simumba, Linsong Chu, S. Karthik Mukkavilli, De-
+vyani Lambhate, Kamal Das, Ranjini Bangalore, Dario
+Oliveira, Michal Muszynski, Kumar Ankur, Muthuku-
+maran Ramasubramanian, Iksha Gurung, Sam Khallaghi,
+Hanxi Li, Michael Cecil, Maryam Ahmadi, Fatemeh Ko-
+rdi, Hamed Alemohammad, Manil Maskey, Raghu Ganti,
+Kommy Weldemariam, and Rahul Ramachandran. Founda-
+tion models for generalist geospatial artificial intelligence.
+arXiv preprint arXiv:2310.18660, 2023. 7
+[24] Johannes Jakubik, Felix Yang, Benedikt Blumenstiel, Erik
+Scheurer, Rocco Sedona, Stefano Maurogiovanni, Jente
+Bosmans, Nikolaos Dionelis, Valerio Marsocci, Niklas
+Kopp, Rahul Ramachandran, Paolo Fraccaro, Thomas Brun-
+schwiler, Gabriele Cavallaro, Juan Bernabe-Moreno, and
+Nicolas Longépé. TerraMind: Large-scale generative multi-
+modality for Earth observation. In ICCV, pages 7383–7394,
+2025. 7
+[25] Renjie Ji, Xue Wang, Chao Niu, Wen Zhang, Yong Mei, and
+Kun Tan. SpecAware: A spectral-content aware foundation
+model for unifying multi-sensor learning in hyperspectral re-
+mote sensing mapping. ISPRS J. Photogramm. Remote Sens.,
+234:242–260, 2026. 2
+[26] Antoine Labatie, Michael Vaccaro, Nina Lardiere, Anatol
+Garioud, and Nicolas Gonthier.
+MAESTRO: Masked au-
+toencoders for multimodal, multitemporal, and multispectral
+Earth observation data. In WACV, pages 212–224, 2026. 2,
+3
+[27] Weijia Li, Yawen Lai, Linning Xu, Yuanbo Xiangli, Jinhua
+Yu, Conghui He, Gui-Song Xia, and Dahua Lin. OmniCity:
+Omnipotent city understanding with multi-level and multi-
+view images. In CVPR, pages 17397–17407, 2023. 2
+[28] Xuyang Li, Chenyu Li, Pedram Ghamisi, Danfeng Hong,
+Jón Atli Benediktsson, and Jocelyn Chanussot.
+FlexiMo:
+A flexible remote sensing foundation model. IEEE Trans.
+Geosci. Remote Sens., 64:1–16, 2026. Article no. 5606516.
+2
+[29] Fan Liu, Delong Chen, Zhangqingyun Guan, Xiaocong
+Zhou, Jiale Zhu, Qiaolin Ye, Liyong Fu, and Jun Zhou. Re-
+moteCLIP: A vision language foundation model for remote
+sensing. IEEE Trans. Geosci. Remote Sens., 62:1–16, 2024.
+Article no. 5622216. 7
+[30] Oscar Mañas, Alexandre Lacoste, Xavier Giró i Nieto, David
+Vazquez, and Pau Rodríguez. Seasonal contrast: Unsuper-
+vised pre-training from uncurated remote sensing data. In
+ICCV, pages 9414–9423, 2021. 3
+[31] Valerio Marsocci, Yuru Jia, Georges Le Bellier, David
+Kerekes, Liang Zeng, Sebastian Hafner, Sebastian Gerard,
+Eric Brune, Ritu Yadav, Ali Shibli, Heng Fang, Yifang
+Ban, Maarten Vergauwen, Nicolas Audebert, and Andrea
+Nascetti. PANGAEA: Assessing geospatial foundation mod-
+els capabilities through a global and inclusive benchmark.
+IEEE Geosci. Remote Sens. Mag., 14(1):245–285, 2026. 2,
+6, 7, 14
+[32] Matías Mendieta, Boran Han, Xingjian Shi, Yi Zhu, and
+Chen Chen. Towards geospatial foundation models via con-
+tinual pretraining. In ICCV, pages 16806–16816, 2023. 3,
+7
+[33] Vishal Nedungadi, Ankit Kariryaa, Stefan Oehmcke, Serge
+Belongie, Christian Igel, and Nico Lang. MMEarth: Explor-
+ing multi-modal pretext tasks for geospatial representation
+learning. In ECCV, pages 164–182, 2024. 3
+[34] Yohann Perron, Guillaume Astruc, Nicolas Gonthier, Clé-
+ment Mallet, and Loic Landrieu.
+UniverSat: Resolution-
+and modality-agnostic transformers for Earth observation. In
+NeurIPS, 2026. 3
+[35] Claudio Persello,
+Jeroen Grift,
+Xinyan Fan,
+Claudia
+Paris, Ronny Hänsch, Mila Koeva, and Andrew Nelson.
+AI4SmallFarms:
+A dataset for crop field delineation in
+southeast asian smallholder farms.
+IEEE Geosci. Remote
+Sens. Lett., 20:1–5, 2023. Article no. 2505705. 7
+[36] C. Rambour, N. Audebert, E. Koeniguer, B. Le Saux, M.
+Crucianu, and M. Datcu. Flood detection in time series of
+optical and SAR images. Int. Arch. Photogramm. Remote
+Sens. Spatial Inf. Sci., XLIII-B2-2020:1343–1346, 2020. 7
+[37] Colorado J. Reed, Ritwik Gupta, Shufan Li, Sarah Brock-
+man, Christopher Funk, Brian Clipp, Kurt Keutzer, Salvatore
+Candido, Matt Uyttendaele, and Trevor Darrell. Scale-MAE:
+A scale-aware masked autoencoder for multiscale geospatial
+representation learning. In ICCV, pages 4088–4099, 2023.
+2, 3, 7
+[38] Rose M. Rustowicz, Robin Cheong, Lijing Wang, Stefano
+Ermon, Marshall Burke, and David Lobell. Semantic seg-
+mentation of crop type in africa: A novel dataset and anal-
+ysis of deep learning methods. In CVPR Workshops, pages
+75–82, 2019. 7
+[39] Daniel Scheffler, André Hollstein, Hannes Diedrich, Karl
+Segl, and Patrick Hostert.
+AROSICS: An automated and
+robust open-source image co-registration software for multi-
+sensor satellite data. Remote Sens., 9(7):676, 2017. 4, 12
+[40] Michael Schmitt, Lloyd Haydn Hughes, Chunping Qiu, and
+Xiao Xiang Zhu. SEN12MS: A curated dataset of georef-
+erenced multi-spectral Sentinel-1/2 imagery for deep learn-
+ing and data fusion. ISPRS Ann. Photogramm. Remote Sens.
+Spatial Inf. Sci., IV-2/W7:153–160, 2019. 3
+[41] Noam Shazeer, Azalia Mirhoseini, Krzysztof Maziarz, Andy
+Davis, Quoc Le, Geoffrey Hinton, and Jeff Dean. Outra-
+geously large neural networks: The sparsely-gated mixture-
+of-experts layer. In ICLR, 2017. 2, 13
+[42] Gencer Sumbul, Chang Xu, Emanuele Dalsasso, and De-
+vis Tuia. SMARTIES: Spectrum-aware multi-sensor auto-
+encoder for remote sensing images. In ICCV, pages 5569–
+5578, 2025. 7
+[43] Daniela Szwarcman, Sujit Roy, Paolo Fraccaro, Þorsteinn Elí
+Gíslason, Benedikt Blumenstiel, Rinki Ghosal, Pedro Hen-
+rique de Oliveira, Joao Lucas de Sousa Almeida, Rocco Se-
+dona, Yanghui Kang, Srija Chakraborty, Sizhe Wang, Car-
+los Gomes, Ankur Kumar, Vishal Gaur, Mysoon Truong,
+Denys Godwin, Sam Khallaghi, Hyunho Lee, Chia-Yu Hsu,
+Ata Akbari Asanjan, Besart Mujeci, Disha Shidham, Ru-
+fai Omowunmi Balogun, Venkatesh Kolluru, Trevor Keenan,
+Paulo Arevalo, Wenwen Li, Hamed Alemohammad, Pon-
+tus Olofsson, Timothy Mayer, Christopher Hain, Robert
+Kennedy, Bianca Zadrozny, David Bell, Gabriele Cavallaro,
+Campbell Watson, Manil Maskey, Rahul Ramachandran, and
+10
+
+
+Juan Bernabe Moreno. Prithvi-EO-2.0: A versatile multi-
+temporal foundation model for Earth observation applica-
+tions. IEEE Trans. Geosci. Remote Sens., 64:1–20, 2026.
+Article no. 4400120. 7
+[44] C. Vincent Tao and Yong Hu. A comprehensive study of
+the rational function model for photogrammetric processing.
+Photogramm. Eng. Remote Sens., 67(12):1347–1357, 2001.
+4, 12
+[45] Aysim Toker, Lukas Kondmann, Mark Weber, Marvin
+Eisenberger, Andrés Camero, Jingliang Hu, Ariadna Pregel
+Hoderlein, Ça˘glar ¸Senaras, Timothy Davis, Daniel Cremers,
+Giovanni Marchisio, Xiao Xiang Zhu, and Laura Leal-Taixé.
+DynamicEarthNet: Daily multi-spectral satellite dataset for
+semantic change segmentation.
+In CVPR, pages 21158–
+21167, 2022. 2, 3, 7
+[46] Yi Wang, Conrad M. Albrecht, and Xiao Xiang Zhu.
+Multilabel-guided soft contrastive learning for efficient Earth
+observation pretraining. IEEE Trans. Geosci. Remote Sens.,
+62:1–16, 2024. Article no. 5644516. 3
+[47] Robin T. Wilson. Py6S: A Python interface to the 6S radia-
+tive transfer model. Comput. Geosci., 51:166–171, 2013. 4,
+12
+[48] Aoran Xiao, Weihao Xuan, Junjue Wang, Jiaxing Huang,
+Dacheng Tao, Shijian Lu, and Naoto Yokoya. Foundation
+models for remote sensing and Earth observation: A survey.
+IEEE Geosci. Remote Sens. Mag., 13(4):297–324, 2025. 1
+[49] Tete Xiao, Yingcheng Liu, Bolei Zhou, Yuning Jiang, and
+Jian Sun. Unified perceptual parsing for scene understand-
+ing. In ECCV, pages 432–448, 2018. 6, 14
+[50] Zhitong Xiong, Yi Wang, Fahong Zhang, Adam J. Stewart,
+Joëlle Hanna, Damian Borth, Ioannis Papoutsis, Bertrand Le
+Saux, Gustau Camps-Valls, and Xiao Xiang Zhu.
+Neural
+plasticity-inspired multimodal foundation model for Earth
+observation. arXiv preprint arXiv:2403.15356, 2024. 7
+[51] Hao Zhu, Yan Zhu, Jiayu Xiao, Tianxiang Xiao, Yike Ma,
+Yucheng Zhang, and Feng Dai.
+Exact: Exploring space-
+time perceptive clues for weakly supervised satellite image
+time series semantic segmentation. In CVPR, pages 14036–
+14045, 2025. 2
+11
+
+
+HeteroMix: A Metadata-Conditioned Mixture-of-Experts Foundation Model for
+Heterogeneous Earth Observation
+Supplementary Material
+This supplementary material provides additional details
+and analyses of HeteroST-100M and HeteroMix. Section A
+describes the dataset sources, geographic coverage, prepro-
+cessing, and quality control. Section B details the model
+architecture, pretraining procedure, and downstream evalu-
+ation protocol. Section C outlines the code and data release
+plan. Finally, Section D examines transfer to unseen sen-
+sors and products, alongside adaptability to different modal,
+spectral, spatial, and temporal configurations.
+A. Dataset Details
+A.1. Data Sources and Geographic Coverage
+See Tab. A for more details on the composition of HeteroST-
+100M. HeteroST-100M integrates eight data sources—
+TianDiTu, GF1, GF2, GF6, GF7, Sentinel-1, Sentinel-
+2, and Copernicus DEM—covering Shanghai, Nanjing,
+Hangzhou, and Hefei in the Yangtze River Delta region of
+China from 2024. Together, these sources provide approxi-
+mately 100 million image patches across 0.58 million sam-
+pled locations, spanning 38,091 km2. The dataset combines
+single images and time series across RGB, multispectral,
+panchromatic, SAR, and elevation data, with spatial reso-
+lutions ranging from 0.5 to 30 m, sequence lengths from 1
+to 146 observations, and spectral configurations from 1 to
+10 channels. Source-specific coverage ranges from 19,973
+to 38,091 km2. The inclusion of multiple sensors and prod-
+uct forms, including fusion products and SR/DN representa-
+tions, further introduces diversity in spatial detail, temporal
+sampling, and radiometric characteristics.
+A.2. Preprocessing and Quality Control
+A key challenge in constructing HeteroST-100M is harmo-
+nizing heterogeneous observations from multiple sources.
+Differences in viewing geometry, spatial resolution, and
+geolocation, compounded by asynchronous acquisitions
+and seasonal variations, complicate their integration into
+a unified dataset.
+To address this challenge, we devel-
+oped a processing toolchain supporting atmospheric correc-
+tion [22, 47], geometric correction [44], image fusion [1],
+image registration [39], and batch generation of multimodal
+data cubes. All processing stages underwent manual quality
+inspection, and imagery that failed the quality checks was
+excluded. Cloud contamination in GF-series imagery was
+manually annotated at the image-patch level, while cloud
+and snow masks were provided for Sentinel-2 observations.
+The resulting data cubes organize observations within a
+common geographic footprint of 256×256 m2, establishing
+spatial correspondence across modalities while preserving
+source-specific spatial resolutions and temporal sampling
+patterns. This organization provides a reusable resource for
+large-scale multimodal pretraining and supports research on
+cross-modal fusion, spatial super-resolution, and missing-
+modality completion.
+Fig. A illustrates the spatial coverage and five-fold
+partition of HeteroST-100M across Shanghai, Nanjing,
+Hangzhou, and Hefei in the Yangtze River Delta. We or-
+ganize the patches into 402 groups and assign each group
+in its entirety to one of five folds. Within each city, the as-
+signment balances the number of patches across folds. This
+group-level partition preserves spatial grouping while main-
+taining approximately equal sample counts across folds.
+The default split reserves Fold 5 for validation and uses the
+remaining four folds for training, yielding 116,240 valida-
+tion locations and 464,976 training locations.
+B. Architecture and Implementation Details
+B.1. Metadata-ConditionedTokenization and Rout-
+ing
+A shared metadata encoder conditions both tokenization
+and expert routing on channel-level descriptors of ground
+sampling distance, physical quantity, and central wave-
+length. SAR polarization is represented by the quantity em-
+bedding. Continuous descriptors are encoded using eight
+learnable Fourier frequencies and combined with quantity
+embeddings into 128-dimensional representations. A single
+Transformer layer with four attention heads models depen-
+dencies among available channels.
+The
+tokenization
+hypernetwork
+generates
+channel-
+specific projection kernels by combining eight shared 16 ×
+16 kernel bases. Precomputed pseudoinverse maps derived
+from bicubic interpolation adapt these kernels to different
+patch sizes, allowing each input to retain its native spatial
+resolution. During pretraining, patch sizes are randomly se-
+lected from the product-specific candidates in Table A.
+For expert routing, channel descriptors are averaged
+within each observation and passed to a routing hypernet-
+work with a hidden dimension of 256. The hypernetwork
+combines eight routing bases to generate a 16 × 8 rout-
+ing matrix, which scores projected token features for Top-
+1 selection among eight FFN experts.
+The routing hy-
+pernetwork and routing bases are shared across MoE lay-
+ers, while each layer maintains independent expert FFNs.
+12
+
+
+Table A. Detailed statistics of HeteroST-100M. We report spatial coverage, data volume, image sizes, token patch sizes, and spatial,
+temporal, and spectral characteristics.
+loc: locations, pat: patches, img: image, ts: time series, Gpix represents 109 spatial pixels.
+Data sources
+Extent
+Image Size (I)
+Patch Size (P)
+Modalities
+Products
+Resolution
+Spatial (R)
+Temporal (T)
+Spectral (C)
+TianDiTu
+0.58M loc · 0.58M pat · img
+38,091 km2 · 152 GPix
+I = 512
+P ∈{16, 32}
+Optical RGB
+0.5 m
+1
+3
+GF1
+0.57M loc · 5.71M pat · ts
+37,198 km2 · 58 GPix
+I = 128/32
+P ∈{1, 2, 4, 8}
+MS/PAN/FUSION
+SR/DN
+2/8 m
+1-6
+4/1
+GF2
+0.47M loc · 5.42M pat · ts
+30,695 km2 · 222 GPix
+I = 256/64
+P ∈{2, 4, 8, 16}
+MS/PAN/FUSION
+SR/DN
+1/4 m
+1-5
+4/1
+GF6
+0.48M loc · 5.40M pat · ts
+31,503 km2 · 55 GPix
+I = 128/32
+P ∈{1, 2, 4, 8}
+MS/PAN/FUSION
+SR/DN
+2/8 m
+1-6
+4/1
+GF7
+0.30M loc · 1.76M pat · ts
+19,973 km2 · 72 GPix
+I = 256/64
+P ∈{2, 4, 8, 16}
+MS/PAN/FUSION
+SR/DN
+1/4 m
+1-3
+4/1
+Sentinel-1
+0.58M loc · 20.75M pat · ts
+37,989 km2 · 14 GPix
+I = 26
+P ∈{1, 2}
+VV VH
+10 m
+1-60
+2
+Sentinel-2
+0.58M loc · 55.25M pat · ts
+38,091 km2 · 37 GPix
+I = 26
+P ∈{1, 2}
+MS SR
+10 m
+72-146
+10
+Copernicus DEM
+0.58M loc ·0.58M pat · img
+38,091 km2 · 0.05 GPix
+I = 9
+P ∈{1}
+DSM
+30 m
+1
+1
+Figure A. Spatial coverage and five-fold partition of HeteroST-100M. The four panels show the sampled regions in (a) Shanghai, (b)
+Nanjing, (c) Hangzhou, and (d) Hefei. Colours indicate fold assignments.
+Batch-prioritized routing uses a capacity factor of 1.5 dur-
+ing both training and evaluation.
+B.2. Encoder and Reconstruction Decoder
+The encoder follows the ViT-Base [11] configuration, with
+12 Transformer blocks, a hidden dimension of 768, 12 at-
+tention heads, and an FFN expansion ratio of four. The first
+nine blocks replace dense FFNs with eight-expert MoE [41]
+layers using Top-1 routing, while the remaining three retain
+dense FFNs. Tokens from the selected observations are con-
+catenated and jointly encoded.
+The reconstruction decoder is a four-layer Transformer
+with a hidden dimension of 512, 16 attention heads, and an
+FFN expansion ratio of four. Projected encoder features and
+learned mask tokens form the decoder input. Product- and
+patch-size-specific linear heads reconstruct the correspond-
+ing pixel values.
+Including the tokenizer and routing modules, the encoder
+13
+
+
+contains 384.50M parameters across all experts. The to-
+kenizer and router contribute 1.88M and 0.05M parame-
+ters, respectively. The decoder and reconstruction heads
+add 18.92M parameters, bringing the pretraining model to
+403.42M parameters; these reconstruction components are
+discarded for downstream feature extraction.
+B.3. Input Sampling and Augmentation
+Each training example samples from five input groups:
+TianDiTu, GF, Sentinel-2, Sentinel-1, and DEM. We uni-
+formly sample the number of available groups and then a
+subset of that size, excluding DEM-only inputs. For GF,
+one available satellite, acquisition, and product are selected.
+Sentinel-2 and Sentinel-1 provide up to 12 and four ob-
+servations, respectively, sampled from temporal partitions.
+With probability 0.2, each selected group is restricted to a
+single observation.
+Inputs are standardized using channel-wise statistics
+computed over the pretraining training and validation pools.
+Spatial flips and rotations are applied consistently across
+observations. Channel dropping is applied with probability
+0.5, removing approximately half of a product’s channels
+while retaining at least one. Reconstruction targets retain
+all available channels.
+B.4. Masking and Training Objective
+We mask approximately 90% of valid tokens independently
+within each selected input group. Temporal masking is ap-
+plied with probability 0.5, and spatial masking is adjusted
+to maintain the overall masking ratio.
+Training combines masked reconstruction with expert
+load balancing:
+L =
+P
+m nmL(m)
+rec
+P
+m nm
++ 0.01 Lbal,
+(11)
+where L(m)
+rec is the L1 reconstruction loss on normalized tar-
+gets for product m, and nm is its number of masked target
+tokens. The loss is evaluated only on valid observations and
+available channels.
+B.5. Optimization
+HeteroMix is trained from scratch for 100 epochs using
+AdamW with (β1, β2) = (0.9, 0.99), weight decay 0.05,
+and an effective batch size of 128. The learning rate in-
+creases linearly to 2.67 × 10−4 over the first 10 epochs and
+then follows a cosine decay schedule. We use BF16 mixed
+precision and gradient clipping at 1.0. Each epoch sam-
+ples 65,536 training locations, yielding 51,200 optimizer
+updates over the full training run.
+B.6. Downstream Evaluation
+We follow a PANGAEA-based frozen-encoder evaluation
+protocol [31], training a UPerNet [49] decoder on features
+Table B. Unseen sensors and products performances. mIoU (%)
+and Avg.Rank on DynamicEarthNet, SpaceNet 7, and HLS Burn-
+Scars with the pretrained tokenizer and encoder frozen.
+Model
+mIoU (Rank)
+Avg.Rank
+BurnSr
+DEN
+SN7
+DOFA
+80.6 (12)
+39.3 (3)
+61.8 (4)
+6.3
+Scale-MAE
+76.7 (16)
+35.1 (12)
+63.0 (1)
+9.7
+TerraMindv1-B
+82.4 (6)
+37.9 (6)
+60.6 (7)
+6.3
+TerraMindv1-L
+82.9 (4)
+37.9 (6)
+60.0 (9)
+6.3
+SMARTIES-B
+82.8 (5)
+38.5 (4)
+62.2 (2)
+3.7
+RAMEN
+85.0 (1)
+39.9 (2)
+60.3 (8)
+3.7
+HeteroMix
+84.9 (2)
+40.8 (1)
+60.9 (5)
+2.7
+Table C. Modality adaptability across input configurations. We
+report mIoU (%) on CTM-SS and Sen1F11 using Sentinel-2 (S2),
+Sentinel-1 (S1), or both (S2+S1).
+Modalities
+CTM-SS
+Sen1F11
+Avg mIoU
+S1
+46.4
+78.5
+62.5
+S2
+50.8
+90.7
+70.8
+S2+S1
+57.3
+91.1
+74.2
+extracted from encoder blocks 4, 6, 8, and 12. For tempo-
+ral tasks, an L-TAE [14] module aggregates features across
+observations before spatial decoding.
+The default downstream schedule uses 80 epochs,
+AdamW with a learning rate of 10−4 and weight decay 0.05,
+and a batch size of eight. The learning rate is reduced by a
+factor of ten at 60% and 90% of the training steps. We refer
+the readers to PANGAEA [31] for detailed informations on
+the evaluation protocol.
+Large scenes are processed using random training crops
+and sliding-window inference, with window predictions
+merged at the original scene resolution. Pretraining-specific
+input sampling, channel dropping, and masking are disabled
+during downstream feature extraction.
+C. Reproducibility
+We provide details of dataset construction, model architec-
+ture, and training and evaluation protocols in the supple-
+mentary material. The code and HeteroST-100M dataset
+are publicly available at https://github.com/
+jinsun1999/HeteroMix to facilitate reproducibility
+and future research.
+D. Additional Analysis
+D.1. Generalization to Unseen Sensors and Prod-
+ucts
+Tab. B reports transfer performance on DynamicEarthNet,
+SpaceNet 7, and HLS BurnScars, covering sensors and
+14
+
+
+Table D. Spectral adaptability on HLS BurnScars. mIoU (%)
+with different numbers of spectral channels, using the same frozen
+pretrained tokenizer and encoder.
+Bands
+mIoU
+RGB
+74.6
+RGB + NIR Narrow
+76.9
+RGB + NIR Narrow + SWIR1
+79.6
+RGB + NIR Narrow + SWIR1 + SWIR2
+84.9
+Table E. Spatial adaptability across token resolutions. Com-
+parison of mIoU (%) on PASTIS and DynamicEarthNet. GSDt
+denotes the ground spacing of the encoded token grid in meters.
+Dataset
+Img size
+Model
+Input size
+GSDt
+mIoU
+PASTIS
+128
+RAMEN
+128
+80
+33.3
+40
+38.0
+64
+20
+42.3
+HeteroMix
+128
+80
+40.1
+40
+43.9
+64
+20
+46.5
+DEN
+1024
+RAMEN
+512
+48
+35.8
+256
+24
+36.5
+12
+39.9
+HeteroMix
+512
+48
+36.2
+256
+24
+38.8
+12
+40.8
+Table F. Temporal adaptability across downstream tasks.
+mIoU (%) on tasks using single-date and multi-temporal inputs.
+Model
+single-date
+multi-temporal
+Sen1F11
+PASTIS
+DEN
+Prithvi 1.0 100M
+90.4
+33.9
+27.9
+SatlasNet
+90.3
+17.5
+36.3
+RAMEN
+91.0
+42.3
+39.9
+HeteroMix
+91.1
+46.5
+40.8
+products absent from pretraining. DynamicEarthNet con-
+tains four-band PlanetFusion imagery at 3 m GSD, while
+SpaceNet 7 uses Planet RGB imagery at approximately 4 m
+GSD. Both evaluate transfer to unseen Planet inputs. HLS
+BurnScars complements these sensor-level evaluations with
+product-level transfer, using six-band harmonized Landsat
+and Sentinel-2 imagery at 30 m GSD.
+With the pretrained encoder frozen, HeteroMix achieves
+40.8%, 60.9%, and 84.9% mIoU on DynamicEarthNet,
+SpaceNet 7, and HLS BurnScars. Across all three tasks, the
+pretrained tokenizer and encoder are reused without adding
+sensor-specific encoder parameters.
+Channel descriptors
+condition the projection kernels and expert routing, while
+kernel resizing accommodates different token patch sizes.
+Only the downstream prediction modules are trained. These
+results demonstrate the applicability of the learned repre-
+sentations to unseen sensors and products with different
+spectral configurations, spatial resolutions, and processing
+characteristics.
+D.2. Modality Adaptability
+HeteroMix accommodates single-modal and multimodal in-
+puts within a shared encoding architecture. Observations
+from the selected modalities are mapped into a common to-
+ken space, concatenated, and jointly processed by the same
+encoder. Random modality sampling during pretraining ex-
+poses the model to different input combinations. We eval-
+uate HeteroMix on CTM-SS and Sen1Floods11 using S1,
+S2, and S2+S1. As shown in Tab. C, S2 outperforms S1 on
+both datasets, while combining the two modalities yields
+the highest mIoU. On CTM-SS, multimodal inputs achieve
+57.3% mIoU, improving over S2 alone by 6.5 percent-
+age points. On Sen1Floods11, multimodal inputs achieve
+91.1% mIoU, improving over S2 alone by 0.4 percentage
+points. These results demonstrate that HeteroMix can ac-
+commodate both single-modal and multimodal inputs with-
+out modality-specific encoding branches.
+D.3. Spectral Adaptability
+We evaluate HeteroMix on HLS BurnScars using progres-
+sively expanded spectral inputs, from RGB to the full six-
+band configuration. All settings reuse the same frozen pre-
+trained tokenizer and encoder, with only downstream pre-
+diction modules trained. As shown in Tab. D, mIoU in-
+creases consistently as additional infrared bands are incor-
+porated. Starting from 74.6% with RGB, adding narrow
+NIR improves mIoU to 76.9%, followed by 79.6% with
+SWIR1. Including SWIR2 yields the largest incremental
+gain of 5.3 percentage points, reaching 84.9% with all six
+bands. The full configuration improves over RGB by 10.3
+percentage points, highlighting the value of additional in-
+frared information for burn-scar segmentation. These re-
+sults demonstrate that HeteroMix accommodates varying
+spectral configurations within a shared architecture and ef-
+fectively exploits richer spectral inputs.
+D.4. Spatial Adaptability
+HeteroMix adjusts the spatial granularity of its representa-
+tions through configurable patch sizes. For an input with
+ground sampling distance g, a patch size of p yields a token
+grid with ground spacing pg. Resizable projection kernels
+accommodate the specified patch size while preserving the
+native resolution of the input imagery and reusing the same
+pretrained tokenizer and encoder.
+Tab. E compares HeteroMix with RAMEN at matched
+target token spacings and input sizes on PASTIS and Dy-
+namicEarthNet. HeteroMix outperforms RAMEN across
+all evaluated configurations, with gains of 4.2–6.8 percent-
+15
+
+
+age points on PASTIS and 0.4–2.3 points on DynamicEarth-
+Net. Across the tested configurations, finer token grids are
+associated with higher segmentation accuracy: HeteroMix
+reaches 46.5% mIoU at 20 m token spacing on PASTIS and
+40.8% at 12 m on DynamicEarthNet. These results demon-
+strate the applicability of the shared pretrained backbone
+across different spatial tokenization settings.
+D.5. Temporal Adaptability
+We assess temporal adaptability on tasks using single-
+date and multi-temporal inputs, comparing HeteroMix with
+Prithvi, SatlasNet, and RAMEN. As shown in Tab. F, Het-
+eroMix achieves the highest mIoU among the compared
+models on all three tasks. For single-date inputs, it reaches
+91.1% on Sen1F11. For multi-temporal inputs, it achieves
+46.5% on PASTIS and 40.8% on DynamicEarthNet, ex-
+ceeding RAMEN by 4.2 and 1.0 percentage points, respec-
+tively. These results support the applicability of a shared
+pretrained backbone to both single-date observations and
+image time series.
+16

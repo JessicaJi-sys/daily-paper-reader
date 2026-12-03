@@ -1,0 +1,9072 @@
+Title: Sparse Environment-Invariant Generalized Linear Model: From Statistics to Optimization
+
+URL Source: https://arxiv.org/pdf/2612.03149v1
+
+Published Time: Thu, 03 Dec 2026 02:06:44 GMT
+
+Number of Pages: 86
+
+Markdown Content:
+# Sparse Environment-Invariant Generalized Linear Model: From Statistics to Optimization ∗
+
+Yuxuan Feng ‡
+
+, Shenglong Zhou †‡ , Xu Guo §, Lingchen Kong ‡¶ 
+
+Abstract: Learning invariant predictive relationships across heterogeneous environments is crucial for out-of-distribution generalization and stable feature identification. This paper proposes a sparse environment-invariant generalized linear model (SEIG) estimator. From a statistical perspective, we establish population identifiability, non-asymptotic estimation error bounds, and support recovery guarantees in high-dimensional settings. From an optimization perspective, we reformulate the SEIG estimator as a sparsity-constrained binary integer program and introduce a sharp-peak penalty that yields an exact reformulation with a solution-independent penalty threshold. We further characterize P-stationarity and develop an alternating proximal gradient descent algorithm exploiting the closed-form proximal operator of the sharp-peak penalty. Under mild assumptions, we establish finite-step binary identification, convergence of the entire sequence, and linear convergence rates. Numerical experiments on synthetic and yeast gene knockout data demonstrate the effectiveness of the algorithm for invariant feature selection and prediction. 
+
+Keywords: Environment-invariant learning, generalized linear models, sparse optimization, exact penalty method, alternating proximal gradient descent, convergence analysis. 
+
+# 1 Introduction 
+
+Supervised learning models, including regression and classification methods, have played a fundamental role in predicting outcomes and uncovering relationships between variables. Classical approaches such as generalized linear models (GLMs) provide interpretable frame-works for modeling the relationship between predictors and responses. With the increasing availability of high-dimensional data, regularized methods including Lasso [1], SCAD [2], adaptive Lasso [3], and Elastic Net [4] have been developed to achieve sparse and interpretable estimation. However, these methods do not explicitly enforce stability across heterogeneous environments. When data are collected from multiple environments or domains with hetero-geneous distributions, models optimized for predictive performance in observed environments may capture environment-specific associations rather than stable underlying relationships, leading to poor generalization under distribution shifts. 
+
+> ∗
+
+This work is supported by the National Key R&D Program of China (No. 2023YFA1011100). 
+
+> †
+
+Corresponding author: Shenglong Zhou. 
+
+> ‡
+
+School of Mathematics and Statistics, Beijing Jiaotong University, Beijing 100044, China. 
+
+> §
+
+School of Statistics, Beijing Normal University, Beijing 100875, China 
+
+> ¶
+
+Email: 23111513@bjtu.edu.cn, shlzhou@bjtu.edu.cn, xustat12@bnu.edu.cn, lchkong@bjtu.edu.cn. 
+
+1arXiv:2612.03149v1 [stat.ME] 2 Dec 2026 In many scientific and engineering applications, data are naturally collected across multiple environments, experimental conditions, or domains, where distributions may vary due to interventions [5], selection mechanisms [6], or shifts in underlying mechanisms [7]. Such heterogeneity arises in genetic studies integrating the genome-wide association study summary data from different populations [8], climate change detection across climate models with different representations of internal variability [9], and real-world prediction tasks across hospitals, camera locations, and geographic regions [10]. In these scenarios, both regression and classification tasks may suffer from distribution shifts, making it challenging to construct models that remain reliable across unseen environments. This motivates the development of learning strategies that can identify invariant predictive relationships rather than relying on environment-specific correlations. 
+
+1.1 Environment-Invariant Models 
+
+A fundamental assumption in invariant learning is that although marginal distributions may change across environments, the conditional relationship between predictors and responses can remain stable and reflect the causal mechanism. Based on this principle, several approaches have been proposed for causal inference and stable prediction, including invariant causal prediction [5], invariant models for causal transfer learning [11], and stabilized regression [12]. Optimization-based approaches, including invariant risk minimization [13] and CoCo [14], incorporate invariance requirements into learning objectives. Meanwhile, neural ad-versarial approaches provide a flexible framework for learning invariant relationships across heterogeneous environments [15]. Despite these advances, invariant learning still faces challenges in both statistical analysis and computation. First, identifying invariant predictors requires assumptions on the underlying mechanisms and environmental heterogeneity, which may be difficult to verify in practice [5, 11]. Second, invariant risk minimization offers greater modeling flexibility but leads to nonconvex optimization problems when implemented with neural networks [13]. Establishing statistical guarantees together with convergence guarantees for the associated algorithms remains an important challenge. To address these challenges, Fan et al. [16] introduced the environment-invariant linear model (EILM). Specifically, a response variable Y ∈ R is predicted using a function of an explanatory vector X ∈ Rp, leveraging data collected from E environments [ E] := {1, 2, . . . , E }. Each environment e ∈ [E] consists of ne independent and identically distributed (IID) random samples {(X(e) 
+
+> i
+
+, Y (e) 
+
+> i
+
+)}ne 
+
+> i=1
+
+drawn from an environment-specific joint distribution μ(e), which may vary across environments. The EILM assumes that 
+
+Y (e) =
+
+D
+
+β∗ 
+
+> S∗
+
+, X(e)
+
+> S∗
+
+E
+
++ ε(e), with E
+
+h
+
+ε(e) X(e)
+
+> S∗
+
+i
+
+≡ 0, ∀ e ∈ [E], (1.1) 2where ε(e) is the noise in environment e, the index set S∗ contains environment-invariant variables, namely, S∗ = {j ∈ [p] | β∗
+
+> j
+
+̸ = 0 }, and the model parameters β∗ are invariant across environments. Here, ⟨a, b⟩ := Ppi=1 aibi represents the inner product of a ∈ Rp and b ∈ Rp,and aS ∈ R|S| denotes a sub-vector obtained by removing ai for all i / ∈ S, where |S| is the cardinality of S. The goal is to estimate both β∗ and S∗. To achieve this, Fan et al. [16] introduced the environment-invariant linear least squares (EILLS) estimator, 
+
+bβEILLS = argmin 
+
+> β∈Rp
+
+1
+
+E
+
+> E
+
+X
+
+> e=1
+
+"bG(e)(β) + γ
+
+> p
+
+X
+
+> j=1
+
+1{βj̸ = 0 }
+
+
+
+∇j bG(e)(β)
+
+2
+
+#
+
++ λ∥β∥0, (1.2) where γ > 0 and λ > 0, indicator function 1{a̸ = 0 } returns 1 if a̸ = 0, and 0 otherwise, ∥β∥0
+
+is the so-called zero norm counting the number of nonzero entries of β, and 
+
+bG(e)(β) = 1
+
+neneX
+
+> i=1
+
+
+
+⟨β, X(e) 
+
+> i
+
+⟩ − Y (e)
+
+> i
+
+2
+
+, ∇j bG(e)(β) := d bG(e)(β)
+
+dβ j
+
+.
+
+EILLS exploits a linear invariance regularizer that leverages heterogeneity across environments to identify the true parameters, achieving both parameter estimation and variable selection consistency under a near-minimal identification condition. It requires no additional structural knowledge and is the first to realize statistically efficient invariance learning in the linear model. However, the model does not address nonlinear cases such as classification problems, and the resulting procedures may not be computationally efficient in large-scale settings. Based on the work of Fan et al. [16], Knight et al. [17] extended the EILM to the environment-invariant generalized linear model (EIGLM) and introduced the fast invariant generalized linear model (FILM) estimator, 
+
+bβFILM = argmin 
+
+> a∈Bp,b∈Rp
+
+1
+
+E
+
+> E
+
+X
+
+> e=1
+
+"bL(e)(a ⊙ b) + γ
+
+> p
+
+X
+
+> j=1
+
+a2
+
+> j
+
+
+
+∇j bL(e)(a ⊙ b)
+
+2
+
+#
+
++ λ
+
+> p
+
+X
+
+> j=1
+
+aj (1 − aj ), (1.3) where Bp := {a ∈ Rp | 0 ≤ ai ≤ 1, i ∈ [p]}, a ⊙ b represents the Hadamard product of two vectors a ∈ Rp and b ∈ Rp, and 
+
+bL(e)(β) = 1
+
+neneX
+
+> i=1
+
+bℓ
+
+
+
+⟨β, X(e) 
+
+> i
+
+⟩, Y (e)
+
+> i
+
+
+
+.
+
+Here, the loss function bℓ is determined by the invertible link function in the generalized linear model, introduced in Section 2. The key idea of the FILM estimator lies in decomposing β
+
+in (1.2) as β = a ⊙ b, where a ∈ { 0, 1}p is a binary selection vector for variable screening and b ∈ Rp contains the regression coefficients. It is worth pointing out that model (1.3) is a relaxation of model (1.2). Whether the minimizer (i.e., optimal solution) of (1.3) coincides with that of (1.2) remains to be investigated. To solve problem (1.3), Knight et al. [17] proposed an iterative alternating minimization algorithm, in which quadratic surrogates 3were used to approximate the non-convex objective function to improve computational efficiency. However, convergence guarantees for the proposed algorithm are not provided, and optimization algorithms for high-dimensional settings are not developed. 
+
+1.2 Contributions 
+
+The main contributions of this paper lie in developing a unified framework for sparse environment-invariant learning, integrating statistical guarantees with rigorous optimization theory and efficient algorithms. The key contributions are summarized as follows. (a) SEIG with explicit sparsity control. We extend the EILM to the EIGLM with an explicit sparsity( ℓ0) constraint that includes a broad class of GLMs. The extended model is then addressed by a SEIG estimator through the ℓ0-constrained optimization. The proposed formulation simultaneously exploits cross-environment invariance and sparsity, enabling stable feature identification in high-dimensional heterogeneous data. (b) Statistical guarantees for SEIG. We establish a comprehensive statistical theory for the proposed SEIG estimator. Under suitable regularity conditions, we prove that the population objective uniquely identifies the true invariant parameter. Furthermore, we derive non-asymptotic ℓ2 estimation error bounds and establish support recovery guarantees, providing high-probability guarantees for retaining true invariant predictors and excluding the identified spurious variables. (c) Optimization theory and convergence analysis. We reformulate the original SEIG optimization problem as a sparsity-constrained binary integer program via binary decomposition. By introducing a sharp-peak function, we develop an exact penalty framework that transforms the integer program into a continuous optimization problem. We prove the equivalence between the original sparse estimator, the binary reformulation, and the penalty model at the global optimum. Based on the penalty model, we then characterize first-order optimality conditions through P-stationary points, which enables us to develop an alternating proximal gradient descent (APGD) algorithm with closed-form proximal updates. We prove finite-step binary identification, convergence of the entire sequence, and linear convergence rates under mild assumptions. (d) Empirical validation. Numerical experiments on synthetic linear and logistic regression models demonstrate the effectiveness of the proposed method. The results show that SEIG accurately identifies invariant features, achieves reliable support recovery, and exhibits favorable estimation performance across multiple heterogeneous environments. Furthermore, experiments on yeast gene knockout data assess predictive performance on held-out intervention samples and evaluate whether the fitted models select the strong-intervention genes. 4Notation Description [p] {1, 2, · · · , p }.
+
+S The complement of S ⊆ [p], i.e., S = [ p] \ S.
+
+|S| The cardinality of S ⊆ [p]. 
+
+∥a∥ Euclidean norm of a.
+
+∥a∥0 Number of nonzero entries of a.
+
+∥A∥op Operator norm (spectral norm) of A, i.e., ∥A∥op = sup ∥x∥=1 ∥Ax ∥.Γ( a) {i ∈ [p] | ai̸ = 0 }, i.e., the support of a.
+
+{0, 1}p {a ∈ Rp | ai ∈ { 0, 1}, i ∈ [p]}.
+
+Bp, B {a ∈ Rp | ai ∈ [0 , 1] , i ∈ [p]}, B = B1.
+
+S {a ∈ Rp | ∥ a∥0 ≤ s}.
+
+F S ∩ { 0, 1}p.
+
+K S ∩ Bp.
+
+U(T ) {a ∈ Rp : ∥a∥ = 1 , Γ( a) ⊆ T }.
+
+NB {β ∈ Rp : ∥β∥ < B },
+
+1(a̸ = 0) (1(a1̸ = 0) , . . . , 1(ap̸ = 0)) ⊤ with 1(t̸ = 0) = 1 if t̸ = 0 and 0 otherwise. 
+
+δΩ(a) δΩ(a) = 0 if a ∈ Ω and ∞ otherwise, i.e., the indicator function. 
+
+a ⊙ b a ⊙ b = ( a1b1, . . . , a pbp)⊤, i.e., the Hadamard product of a and b ∈ Rp.
+
+D(a) A diagonal matrix with diagonal entries formed by a.
+
+bL(β) (bL(1) (β), bL(2) (β), . . . , bL(E)(β)) ⊤ ∈ RE .
+
+∇bL(e)(β) Gradient of bL(e)(x) ∈ Rp at x = β.
+
+∇bL(e)(a ⊙ b) Gradient of bL(e)(x) ∈ Rp at x = a ⊙ b.
+
+∇bL(β) (∇bL(1) (β), ∇bL(2) (β), . . . , ∇bL(E)(β)) ∈ Rp×E .
+
+∇aH(a, b) Partial gradient of H(x, b) at x = a.
+
+∇bH(a, b) Partial gradient of H(a, y) at y = b.
+
+λmin (Σ) The smallest eigenvalue of Σ.
+
+λmax (Σ) The largest eigenvalue of Σ.
+
+XS (or aS ) The sub-vector ( ∈ R|S|) of X (or a) indexed by S.
+
+HS, : The sub-matrix ( ∈ R|S|× p) containing the rows of H indexed by S.Table 1: Notation. 
+
+1.3 Organization 
+
+The remainder of this paper is organized as follows. Section 2 presents the EIGLM and the SEIG estimator, together with statistical guarantees on identifiability, estimation error, and variable selection. Section 3 develops the binary reformulation, exact penalty model, and related optimality and equivalence results. Section 4 proposes an APGD algorithm and establishes its convergence properties. Section 5 reports simulation and real-data experiments. Finally, Section 6 concludes the paper and discusses future research directions. Technical proofs are provided in Appendix A. 5We end this section by introducing all notation used in this paper. Vectors are written using bold lowercase letters, e.g., β, a, b ∈ Rp, while scalars are written in standard form, e.g., 
+
+p, σ, a i. For any vector a ∈ Rp, ai denotes its i-th component. Other useful notation is summarized in Table 1. Function f : Ω → R ∪ {∞} is said to be L-strongly smooth and 
+
+ℓ-strongly convex on Ω ⊆ Rp if the following conditions hold, respectively, 
+
+f (x) ≤ f (w) + ⟨∇ f (w), x − w⟩ + ( L/ 2) ∥x − w∥2, ∀ x, w ∈ Ω,f (x) ≥ f (w) + ⟨∇ f (w), x − w⟩ + ( ℓ/ 2) ∥x − w∥2, ∀ x, w ∈ Ω,
+
+where L > 0 and ℓ > 0. For a lower semicontinuous function f : Rp → R ∪ {∞} , the definition of the (limiting) subdifferential denoted by ∂f can be found in Rockafellar and Wets [18, Definition 8.3]. 
+
+# 2 Sparse Environment-Invariant GLM 
+
+In this section, we describe the EIGLM, formulate the SEIG estimator, and establish its statistical properties under suitable assumptions, including population identifiability, non-asymptotic estimation error bounds, and support recovery guarantees. 
+
+2.1 Model Descriptions 
+
+Given E environments, each environment e ∈ [E] contains ne IID random samples {(X(e) 
+
+> i
+
+,
+
+Y (e) 
+
+> i
+
+) }ne
+
+> i=1
+
+, which are IID copies of the random pair ( X(e), Y (e)) drawn from an environment-specific distribution. The observed dataset is denoted by D(e) := {(x(e) 
+
+> i
+
+, y (e) 
+
+> i
+
+)}ne
+
+> i=1
+
+, where (x(e) 
+
+> i
+
+, y (e) 
+
+> i
+
+) represents the realization of ( X(e) 
+
+> i
+
+, Y (e) 
+
+> i
+
+). The data are assumed to obey the following EIGLM, 
+
+E
+
+h
+
+Y (e) X(e)
+
+> S∗
+
+i
+
+= ψ
+
+D 
+
+β∗ 
+
+> S∗
+
+, X(e)
+
+> S∗
+
+E 
+
+, ∀ e ∈ [E], (EIGLM) where β∗ is a coefficient vector shared across all environments, S∗ = Γ( β∗) denotes the support of the invariant variables, and ψ is a known invertible mean function (the inverse link). The corresponding residual in (EIGLM) is given by 
+
+ε(e) = Y (e) − ψ
+
+D 
+
+β∗ 
+
+> S∗
+
+, X(e)
+
+> S∗
+
+E 
+
+with E
+
+h
+
+ε(e) X(e)
+
+> S∗
+
+i
+
+= 0 , ∀ e ∈ [E]. (2.1) 6Let Ψ denote the primitive function of ψ, namely, Ψ ′(t) = ψ(t). The population negative log-likelihood loss and its empirical counterpart are defined as 
+
+L(e)(β) := E
+
+h
+
+Ψ
+
+
+
+⟨β, X(e)⟩
+
+
+
+− Y (e)⟨β, X(e)⟩
+
+i
+
+,
+
+bL(e)(β) := 1
+
+neneX
+
+> i=1
+
+h
+
+Ψ( ⟨β, X(e) 
+
+> i
+
+⟩) − Y (e) 
+
+> i
+
+⟨β, X(e) 
+
+> i
+
+⟩
+
+i
+
+.
+
+(2.2) Based on these losses, we define the population objective function and its empirical version as 
+
+F (β) := 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+
+
+L(e)(β) + λ 1{β̸ = 0} ⊙ ∇ L(e)(β) 2
+
+,
+
+bF (β) := 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+bL(e)(β) + λ 1{β̸ = 0} ⊙ ∇ bL(e)(β) 2
+
+,
+
+(2.3) where λ > 0 is the penalty parameter. Our goal is to estimate both β∗ and S∗ from the pooled data D(1) ∪ D (2) ∪ . . . ∪ D (E). To achieve this, we propose the sparse environment-invariant GLM (SEIG) estimator through the following sparsity-constrained optimization, 
+
+bβ ∈ argmin 
+
+> β
+
+n bF (β) | β ∈ S
+
+o
+
+, (SEIG) where S is the sparse set defined in Table 1 and s ∈ [1 , p ] is a prespecified sparsity level. When a global minimizer exists, let bβ denote any such a minimizer. The objective bF combines the pooled empirical risk (1 /E ) PEe=1 bL(e) with an invariance penalty (1 /E ) PEe=1 ∥1{·} ⊙ ∇ bL(e)∥2.The penalty averages the squared norms of the empirical gradients restricted to Γ( β) across environments. The sparsity constraint limits the number of selected variables. 
+
+2.2 Assumptions 
+
+Under model (2.1), we establish the uniqueness of the population minimizer, a non-asymptotic 
+
+ℓ2 error bound, and a variable selection guarantee. We first state the assumptions for these results, before which, we define the pooled risk R(β) and invariance penalty J(β) and their empirical counterparts bR(β) and bJ(β) by 
+
+R(β) := 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+L(e)(β), bR(β) := 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+bL(e)(β),J(β) := 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+(∇L(e)(β)) Γ( β)
+
+> 2
+
+, bJ(β) := 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+(∇bL(e)(β)) Γ( β)
+
+> 2
+
+.
+
+(2.4) The objectives in (2.3) can then be written as 
+
+F (β) = R(β) + λJ (β), bF (β) = bR(β) + λ bJ(β).
+
+7Assumption 1 (Data independence) . For each e ∈ [E], (X(e)1 , Y (e)1 ), . . . , (X(e) 
+
+> ne
+
+, Y (e) 
+
+> ne
+
+) are IID copies of (X(e), Y (e)). Data across different environments are independent. 
+
+Assumption 2 (Sub-Gaussian covariates) . For each environment e ∈ [E], E[X(e)] = 0 and the covariance matrix Σ(e) = E[X(e)X(e)⊤] satisfies 
+
+0 < κ L < λ min (Σ(e)) ≤ λmax (Σ(e)) ≤ κU < +∞,
+
+for some constants κL, κ U > 0. Moreover, there is a σx ≥ 1 such that for all v ∈ Rp,
+
+E
+
+h
+
+exp( ⟨v, X(e)⟩)
+
+i
+
+≤ exp 
+
+
+
+(σ2
+
+> x
+
+/2) ⟨v, Σ(e)v⟩
+
+
+
+.
+
+Equivalently, ⟨v, X(e)⟩ is sub-Gaussian with parameter σx
+
+q
+
+⟨v, Σ(e)v⟩.
+
+Assumption 3 (Sub-Gaussian noise) . Let S∗ and ε(e) be defined in (EIGLM) and (2.1). There exists a constant σε ≥ 1 such that for all e ∈ [E] and t ∈ R,
+
+E[exp( tε (e))] ≤ exp  σ2 
+
+> ε
+
+t2/2 .
+
+Assumptions 1–3 jointly specify the sampling scheme and tail behavior. The observations are IID within each environment and independent across environments, while the distributions may differ across environments. The sub-Gaussian conditions control the tails of covariate projections and regression residuals, and the covariance eigenvalue bounds prevent degeneracy and uncontrolled scale variation. Together, these conditions support concentration bounds for the empirical risks and score terms. They are satisfied, for example, by Gaussian covariates and Gaussian additive noise in linear regression. For binary logistic responses, the residual is bounded and hence sub-Gaussian by Hoeffding’s lemma. See Vershynin [19], Wainwright [20] for the relevant concentration tools. 
+
+Assumption 4 ( Smoothness and convexity of Ψ) . The function Ψ is twice continuously differentiable and strictly convex. There is an Lψ > 0 such that 0 < ψ ′(t) ≤ Lψ, ∀ t ∈ R.
+
+For the canonical GLM loss in (2.2), ψ′ = Ψ ′′ and, whenever differentiation under the expectation is justified, ∇2L(e)(β) = E[ψ′(⟨β, X(e)⟩)X(e)X(e)⊤]. Thus the positive derivative ensures convexity, while the upper bound gives ∇2L(e)(β) ⪯ LψΣ(e). The assumption includes linear regression ( ψ′(t) = 1) and logistic regression (0 < ψ ′(t) ≤ 1/4). Unlike a global lower bound on ψ′, strict positivity alone does not provide a dimension-uniform strong-convexity modulus. The required bound is imposed in the following Assumption 5. Related GLM arguments appear in Negahban et al. [21, Section 4.4]. 
+
+Assumption 5 (Local strong convexity and coercivity) . There exist constants B > ∥β∗∥,
+
+κB > 0, and γ > 0 such that when β ∈ NB := {β ∈ Rp : ∥β∥ < B },
+
+⟨v, ∇2R(β)v⟩ ≥ κB ∥v∥2 ∀ v ∈ Rp,
+
+8and when β ∈ S \ NB ,
+
+R(β) ≥ max {R(0) , R (β∗)} + 2γB ∥β∥. (2.5) Assumption 5 combines two requirements. The Hessian lower bound ensures local strong convexity throughout NB , while the second inequality requires the population risk to grow at least linearly along S \ NB , thereby localizing empirical minimizers. For linear regression, positive definiteness of the pooled covariance (i.e., Assumption 2) makes both conditions readily satisfied once B is sufficiently large. For binary logistic regression, the first condition can be satisfied on any fixed bounded ball under Assumptions 2 and 3. The second condition holds under a uniform no-separation condition on sparse directions, for example, inf 
+
+> ∥u∥=1
+> ∥u∥0≤s
+
+1
+
+E
+
+> E
+
+X
+
+> e=1
+
+E
+
+h
+
+max 
+
+n
+
+0, −(2 Y (e) − 1) ⟨u, X(e)⟩
+
+oi 
+
+> 0.
+
+This condition rules out a nonzero sparse direction that perfectly separates the two response classes across all environments. It yields linear growth of the logistic population risk along sparse directions, and hence the required coercivity for sufficiently large B. Under the present model, the no-separation condition is not automatic and should be imposed or verified separately. Related discussions on these conditions for GLM loss functions and the existence of finite maximum likelihood estimators can be found in Negahban et al. [21, Section 4.4] and Wedderburn [22], respectively. 
+
+Assumption 6 (Uniform GLM identification) . Define 
+
+TE := 
+
+(
+
+j ∈ [p] : 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+E[ε(e)X(e) 
+
+> j
+
+]̸ = 0 
+
+)
+
+.
+
+For every support set S ⊆ [p] satisfying |S| ≤ s and S ∩ TE̸ = ∅, assume that 
+
+dS := inf 
+
+> β∈S,Γ( β)= S
+
+1
+
+E
+
+> E
+
+X
+
+> e=1
+
+E
+
+h 
+
+Y (e) − ψ ⟨β, X(e)⟩
+
+X(e)
+
+> S
+
+i 2
+
+> 0. (2.6) For canonical GLMs, ∇S L(e)(β) = −E[( Y (e) − ψ(⟨β, X(e)⟩)) X(e) 
+
+> S
+
+]. Therefore, dS > 0 implies that no parameter with support S can simultaneously satisfy the population score equations in all environments. So, for such an S, whenever the exact-support minimizers exist, 
+
+> E
+
+\
+
+> e=1
+
+arg min  
+
+> β∈S,Γ( β)= S
+
+L(e)(β) = ∅.
+
+Assumption 6 extends the heterogeneity-based identification condition in Fan et al. [16, Condition 4.5] to a uniform separation condition on the population scores. More precisely, the set TE records covariates with nonzero pooled residual correlation at the true parameter. 9The conditional mean-zero property in (2.1) implies TE ∩ S∗ = ∅. For a candidate support intersecting TE , the requirement dS > 0 prevents the environment-specific population score vectors from approaching zero simultaneously, even along sequences of parameters having that exact support. It is therefore a quantitatively stronger requirement than merely ruling out a common zero of the score equations. Let F be a class of measurable functions and let Q be a probability measure. For measurable functions f and g, define the L2(Q) semimetric by 
+
+∥f − g∥Q, 2 := 
+
+sZ
+
+|f (x) − g(x)|2 dQ (x).
+
+For δ > 0, the covering number N (δ, F, L 2(Q)) is the smallest integer N for which there exist f1, . . . , f N ∈ F such that, for every f ∈ F , there exists some j ∈ [N ] satisfying 
+
+∥f − fj ∥Q, 2 ≤ δ. 
+
+Equivalently, {f1, . . . , f N } is a δ-net of F under the L2(Q) semimetric. 
+
+Assumption 7 (Sparse VC-type entropy condition) . For T ⊆ [p] and w ∈ U(T ), define 
+
+FT, w := {fθ,w : Γ( θ) ⊆ T } ,
+
+where fθ,w(x) := ψ′ ⟨θ, x⟩⟨w, x⟩2. For each w ∈ U(T ), define the envelope 
+
+Fw(x) := Lψ⟨w, x⟩2.
+
+There exist constants A ≥ e and v0 > 0, independent of (ne, E, p, T, w), such that, for every 
+
+T ⊆ [p] with |T | ≤ s+s∗, every w ∈ U(T ), every probability measure Q with 0 < ∥Fw∥Q, 2 < ∞,and every ε ∈ (0 , 1] ,
+
+log 
+
+h
+
+N
+
+
+
+ε∥Fw∥Q, 2, FT, w, L 2(Q)
+
+i 
+
+≤ v0|T | log 
+
+Aε
+
+
+
+.
+
+Assumption 7 controls the complexity of the weighted Hessian class FT, w. Its entropy bound grows with the support size |T |, rather than the ambient dimension p, and thus enables uniform concentration over sparse supports. For linear regression, ψ′ is constant and FT, w
+
+is a singleton, so the condition is immediate. For logistic regression, ψ′ is bounded and has bounded variation. The associated single-index class has VC-type entropy, while the multiplier ⟨w, x⟩2 is absorbed through the envelope Fw by a change of measure, see Nolan and Pollard [23, Lemma 22(ii)]. Boundedness of ψ′ alone does not guarantee the entropy bound. See also the covering-number framework in Wainwright [20]. 
+
+Remark 1 (Examples beyond linear and logistic regression) . The link-related conditions 
+
+10 above are not restricted to linear and logistic regression. Other examples include the probit 
+
+ψ(t) = R t 
+
+> −∞
+
+e−u2/2/√2π du , complementary log-log ψ(t) = 1 − exp( −et), and Cauchit response functions ψ(t) = 1 /2 + arctan( t)/π . Their derivatives are all strictly positive, bounded, and of bounded variation. Hence, Assumptions 4 and 7 are satisfied. The local strong-convexity in Assumption 5 follows on every fixed NB from Assumption 2, whereas its coercivity part requires a suitable uniform no-separation condition on sparse directions, similar to binary logistic regression. Another admissible example in the present convex-risk formulation is 
+
+ψ(t) = t + arctan( t), for which 1 ≤ ψ′(t) ≤ 2 and ψ′ has bounded variation. Thus, under the covariance condition, Assumption 5 holds for sufficiently large B, and Assumption 7 follows from the same bounded-variation entropy argument. For the noncanonical binary links above, the convex risk based on Ψ( t) − yt with Ψ′ = ψ is a working loss rather than, in general, the corresponding Bernoulli negative log-likelihood. 
+
+2.3 Main Statistical Results 
+
+Before providing the main results, given s ≥ 1, we define 
+
+s∗ := |S∗|, S∗ = Γ( β∗), S := Γ( β),
+
+Ts := 
+
+n
+
+S ⊆ [p] | S ∩ TE̸ = ∅, |S| ≤ s
+
+o
+
+,N0 := min  
+
+> e∈[E]
+
+ne, β∗ 
+
+> 0
+
+:= min  
+
+> j∈S∗
+
+|β∗ 
+
+> j
+
+|,V (t) := t + s∗ + s log( ep/s ), ϑ(t) := log( Ee t).
+
+(2.7) Here, s∗ is the true sparsity level of true parameter β∗. The following theorem establishes a quadratic-growth property of the population objective around the true parameter β∗, which in turn implies uniqueness of the population minimizer. Fix B, γ, and κB as in Assumption 5 throughout the statistical results. 
+
+Theorem 1 (Population uniqueness and bounded-region quadratic growth) . Suppose As-sumptions 2–6 hold and s∗ ∈ [1 , s ]. Let λ∗ 
+
+> B
+
+:= 0 if Ts = ∅ and 
+
+λ∗ 
+
+> B
+
+:= sup 
+
+> S∈Ts
+
+bS
+
+κB dS
+
+, bS := 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+Eε(e)X(e)
+
+> S
+
+ 2
+
+. (2.8) 
+
+If λ ≥ 2λ∗ 
+
+> B
+
+, then β∗ is the unique global minimizer of min β∈S F (β) and 
+
+F (β) − F (β∗) ≥ κB
+
+4 ∥β − β∗∥2 + λ
+
+2 J(β), ∀ β ∈ S ∩ NB . (2.9) The proof is given in Appendix A.3.2. The quantity bS measures the squared pooled score bias on S, and dS measures the separation of the environment-specific scores from zero on that support. The condition λ ≥ 2λ∗ 
+
+> B
+
+allows the invariance penalty to absorb the pooled 11 score bias on NB . Outside NB , the pooled population risk already exceeds R(β∗). 
+
+Theorem 2 (Non-asymptotic ℓ2 error bound) . Suppose Assumptions 1–7 hold and s∗ ∈ [1 , s ].Choose λ ≥ max {2λ∗ 
+
+> B
+
+, κ B , 1}. Let 
+
+N1(t) := λs ∗ log(2 Es ∗et)
+
+γ , N2(t) := max 
+
+ λ2
+
+κ2
+
+> B
+
+, B2(1 + B)2
+
+γ2
+
+
+
+V (ϑ(t)) .
+
+There exist c1, C err > 0 depending on (Lψ, κ U , σ x, σ ε, A, v 0) such that for any t > 0, if 
+
+N0 ≥ c1 max {N1(t), N 2(t)}, (2.10) 
+
+then with probability at least 1 − 9 exp( −t), bF attains its minimum over S, and every global minimizer bβ of (SEIG) satisfies 
+
+κB ∥bβ − β∗∥
+
+Cerr λ ≤
+
+s
+
+V (t)
+
+EN 0
+
++
+
+s
+
+V (ϑ(t)) 
+
+N0
+
++
+
+√s∗ log(2 Es ∗et)
+
+N0β∗
+
+> 0
+
+. (2.11) The proof is given in Appendix A.3.4. The sample size conditions ensure that the empirical minimizers lie in the ball of radius B and that the empirical deviations can be absorbed by the quadratic growth bound. The first two terms in the error bound reflect fluctuations in the pooled risk and the invariance penalty. The third accounts for potentially omitted true variables and depends inversely on the minimum signal β∗ 
+
+> 0
+
+. The bound also depends on sparsity and dimension through V , and scales with λ/κ B .The next theorem shows that the selected support contains S∗ and excludes TE with high probability. It also establishes exact support recovery when s = s∗.
+
+Theorem 3 (Non-asymptotic variable selection property) . Suppose Assumptions 1–7 hold and s∗ ∈ [1 , s ]. Choose λ ≥ max {2λ∗ 
+
+> B
+
+, κ B , 1}. Let 1/ inf S∈Ts dS = 0 when Ts = ∅ and 
+
+N3(t) := V (ϑ(t)) max 
+
+ λκB (β∗ 
+
+> 0
+
+)2 , λκB inf S∈Ts dS
+
+, λ2
+
+(κB β∗ 
+
+> 0
+
+)2
+
+
+
+.
+
+There exist c1, c 2 > 0 depending on (Lψ, κ U , σ x, σ ε, A, v 0) such that for any t > 0, if 
+
+N0 ≥ max {c1N1(t), c 1N2(t), c 2N3(t)}, (2.12) 
+
+then the estimator bβ in (SEIG) satisfies 
+
+P
+
+h
+
+S∗ ⊆ Γ( bβ) ⊆ TE
+
+i
+
+≥ 1 − 9 exp( −t), when s∗ < s, 
+
+P
+
+h
+
+S∗ = Γ( bβ)
+
+i
+
+≥ 1 − 9 exp( −t), when s∗ = s. 
+
+(2.13) The proof is given in Appendix A.3.5. The additional sample size requirement N3(t) depends 12 on the minimum signal β∗ 
+
+> 0
+
+= min j∈S∗ |β∗ 
+
+> j
+
+| and the separation inf S∈Ts dS (only when Ts̸ = ∅). The minimum signal controls the exclusion of supports that omit true variables, and the separation controls the exclusion of supports intersecting TE . When s = s∗, inclusion of all true variables implies exact recovery. 
+
+# 3 Exact Penalty Method 
+
+In this section, similar to the work of Knight et al. [17] where binary variables were introduced, we first reformulate problem (SEIG) as a sparsity constrained binary integer programming (SBIP). However, unlike Knight et al. [17], we exploit the sharp-peak function, namely, ϕ
+
+in (3.2), to transfer the SBIP as a sparsity constrained nonlinear programming (SNLP) and show that these two programs are equivalent. 
+
+3.1 Problem Reformulation 
+
+Recall the SEIG estimator problem in (SEIG), 
+
+bβ ∈ argmin 
+
+> β∈S
+
+bF (β) = 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+bL(e)(β) + λ 1{β̸ = 0} ⊙ ∇ bL(e)(β) 2
+
+. (SEIG) To solve this problem, similar to (1.3), we also perform a binary decomposition of β by 
+
+β = a ⊙ b with a ∈ { 0, 1}p and b ∈ Rp, thereby resulting in a sparsity-constrained binary integer program (SBIP), min  
+
+> a,b
+
+H(a, b) := 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+bL(e)(a ⊙ b) + λ a ⊙ ∇ bL(e)(a ⊙ b) 2
+
++ η∥(1 − a) ⊙ b∥2
+
+s.t. (a, b) ∈ F × Rp,
+
+(SBIP) where F = S ∩ { 0, 1}p is defined in Table 1 and η > 0 is a penalty parameter. One can observe that model (SBIP) includes an additional regularization term, ∥(1 − a) ⊙ b∥2. For any 
+
+a ∈ { 0, 1}p, this term does not penalize bj when aj = 1, while penalizing bj when aj = 0. The purpose of introducing this regularization is to ensure that the solution bb remains bounded. Indeed, without this regularization, bbj may be unbounded, i.e., |bbj | = ∞, for any index j
+
+such that aj = 0. Nevertheless, the following theorem establishes the equivalence between the above two models in terms of their minimizers (i.e., optimal solutions). 
+
+Theorem 4 (Equivalence of (SEIG) and (SBIP)) .
+
+(a) For any (a, b) ∈ F × Rp, it holds bF (a ⊙ b) ≤ H(a, b).
+
+(b) If (ba, bb) is a minimizer of (SBIP), then bβ = ba ⊙ bb is a minimizer of (SEIG). 
+
+(c) If bβ is a minimizer of (SEIG), then (ba, bb) = ( 1(bβ̸ = 0), bβ) is a minimizer of (SBIP). 
+
+13 The proof of Theorem 4 is provided in Appendix A.4.1. Based on this theorem, every minimizer of (SBIP) induces a minimizer of (SEIG), while every minimizer of (SEIG) admits the canonical optimal lifting, namely, 
+
+bβ = ba ⊙ bb, (ba, bb) = ( 1(bβ̸ = 0), bβ). (3.1) However, (SBIP) is still difficult to solve since the binary constraint makes the problem NP-hard. An alternative is to reformulate the binary constraint equivalently. To be more specific, consider the following piecewise quadratic function 
+
+ϕ(x) = (6 − | 2x − 1|)2 − 25 20 . (3.2) This is a typical sharp-peak function (SPF); see Zhou et al. [24] and Definition 2 in Appendix A.2. This function allows us to represent the binary constraint equivalently as follows, 
+
+a ∈ { 0, 1}p ⇐⇒ ϕ(ai) = 0 , 0 ≤ ai ≤ 1, ∀ i ∈ [p],
+
+⇐⇒ a ∈ Bp, φ(a) := 
+
+> p
+
+X
+
+> i=1
+
+ϕ(ai) = 0 . (3.3) This equivalence further enables the following relationship, 
+
+a ∈ F = S ∩ { 0, 1}p ⇐⇒ φ(a) = 0 , a ∈ S ∩ Bp = K.
+
+Consequently, (SBIP) can be equivalently rewritten as min  
+
+> a,b
+
+H(a, b), s.t. φ(a) = 0 , (a, b) ∈ K × Rp. (3.4) 
+
+3.2 Exact Penalty Theory 
+
+Instead of solving (SBIP) or its equivalence (3.4), we consider the following sparsity-constrained nonlinear program (SNLP), min  
+
+> a,b
+
+Q(a, b; μ) := H(a, b) + μφ (a), s.t. (a, b) ∈ K × Rp, (SNLP) where μ > 0. Observe that the above model is a penalty formulation of problem (3.4). Our exact penalty theorem (Theorem 6) will show that the minimizers of these two problems coincide when μ exceeds a threshold. Overall, we have the following equivalence of four models in terms of their minimizers, (SEIG) Thm. 4 
+
+⇐⇒ (SBIP) ⇐⇒ (3.4) Thm. 6 
+
+⇐⇒ (SNLP) . (3.5) 14 Hence, solving (SEIG) reduces to solving (SNLP). In what follows, we conduct theoretical analysis and develop a numerical algorithm for this reformulated problem. 
+
+3.2.1 Conditions and Constants 
+
+To establish the exact penalty theory and convergence properties of the proposed algorithm in the next section, we impose the following conditions. 
+
+Assumption 8. (P1) Each bL(e) is twice continuously differentiable, and bR in (2.4) satisfies 
+
+lim  
+
+> β∈S,∥β∥→∞
+
+bR(β) = + ∞. (3.6) (P2) Each ∇2 bL(e) is locally Lipschitz continuous. 
+
+Proposition 1 (High-probability coercivity of the pooled empirical risk) . Suppose Assump-tions 1–4, 5, and 7 hold. Let B and γ be as in Assumption 5. There exists C > 0, depending only on (Lψ, κ U , σ x, σ ε, A, v 0), such that for any t > 0, if 
+
+N0 ≥ CV (ϑ(t)) max 
+
+
+
+1, B2(1 + B)2
+
+γ2
+
+
+
+, (3.7) 
+
+then with probability at least 1 − 2e−t,
+
+bR(β) − bR(0) ≥ γB ∥β∥, ∀ β ∈ S \ NB .
+
+In particular, (3.6) holds on the same event. 
+
+The proof is given in Appendix A.5.2. The proposition transfers the population risk gap on the sparse sphere to the pooled empirical risk. For linear regression, covariance nondegeneracy ensures population coercivity. For logistic regression, pooled sparse non-separation is sufficient. 
+
+Lemma 1. Under Assumption 8 (P1), H(·, ·) is coercive on K × Rp, that is, 
+
+lim  
+
+> a∈K,∥b∥→∞
+
+H(a, b) = + ∞. (3.8) 
+
+Therefore, level set Lα := {(a, b) ∈ K × Rp : H(a, b) ≤ α} is compact for any α ∈ R.
+
+The proof of the above lemma is provided in Appendix A.4.2. Based on this lemma, for a given point ( u, v) ∈ F × Rp, we can define the following compact level set of H(a, b): Ω( u, v) := {(a, b) ∈ K × Rp | H(a, b) ≤ H(u, v)} . (3.9) As a result, we can further define a critical penalty threshold as follows, 
+
+μ(u, v) := max 
+
+> (a,b)∈Ω( u,v)
+
+∥∇ aH(a, b)∥∞ < ∞, (3.10) 15 Under Assumption 8 (P1), ∇aH(a, b) is continuous and Ω( u, v) is compact, meaning that 
+
+μ(u, v) is well-defined, namely, μ(u, v) < ∞.
+
+3.2.2 Optimality Conditions and Exact Penalty Theory 
+
+To establish the optimality conditions, we first introduce the concept of the proximal operator. The proximal operator of f : Rp → R ∪ {∞} with parameter τ > 0 is defined by Prox τ f (w) := argmin 
+
+> a∈Rp
+
+f (a) + 12τ ∥a − w∥2.
+
+In particular, using the definition of the indicator function δΩ in Table 1, we write Prox Ω 
+
+> τ f
+
+(w) := Prox τ (f +δΩ)(w) = argmin 
+
+> a∈Rp
+
+f (a) + δΩ(a) + 12τ ∥a − w∥2
+
+= argmin 
+
+> a∈Ω
+
+f (a) + 12τ ∥a − w∥2.
+
+(3.11) The following result shows that the proximal operator of ϕ + δB has a closed form, where B
+
+and δB are defined in Table 1. The formulas can be found in Zhou et al. [24, Table 2]. 
+
+Proposition 2 (Closed-form proximal operator of ϕ + δB). Let ϕ be defined in (3.2). Then 
+
+Prox B
+
+> τ ϕ
+
+(w) = argmin 
+
+> 0≤a≤1
+
+ϕ(a) + 12τ (a − w)2 (3.12) 
+
+admits the following closed-form expressions. 
+
+• If τ ∈ (0 , 1/2) , letting w1 := (5 w − 5τ )/(5 + 2 τ ) and w2 := (5 w + 7 τ )/(5 + 2 τ ), then 
+
+Prox B
+
+> τ ϕ
+
+(w) = 
+
+
+
+{max {0, w 1}} , w < 1/2,
+
+{w1, w 2}, w = 1 /2,
+
+{min {1, w 2}} , w > 1/2.
+
+(3.13) 
+
+• If τ ≥ 1/2, then 
+
+Prox B
+
+> τ ϕ
+
+(w) = 
+
+
+
+{0}, w < 1/2,
+
+{0, 1}, w = 1 /2,
+
+{1}, w > 1/2.
+
+(3.14) The following result shows that the proximal operator of φ + δK also has a closed form, where 
+
+K is defined in Table 1. Its proof is provided in Appendix A.1. 
+
+Proposition 3 (Closed-form proximal operator of φ + δK). Let I(w) be the index set 
+
+16 corresponding to the s largest components of w. Then 
+
+a∗ ∈ Prox K
+
+> τ φ
+
+(w) = argmin 
+
+> a∈K
+
+φ(a) + 12τ ∥a − w∥2, (3.15) 
+
+has the following form. For each i ∈ [p],
+
+a∗ 
+
+> i
+
+∈
+
+
+
+Prox B
+
+> τ ϕ
+
+(wi), if i ∈ I(w),
+
+{0}, if i / ∈ I(w).
+
+(3.16) Based on the above result, we can give the optimality conditions for (SNLP) by defining stationary points for the problem. 
+
+Definition 1 (P-stationary point) . A point (aP , bP ) ∈ K × Rp is called a P-stationary point of (SNLP) if there is a constant τ > 0 such that 
+
+aP ∈ Prox K
+
+> τ μφ
+
+ aP − τ ∇aH(aP , bP ),
+
+0 = ∇bH(aP , bP ). (3.17) 
+
+Lemma 2. Let (aP , bP ) ∈ K × Rp be a P -stationary point of (SNLP). If (aP , bP ) ∈ Ω( u, v)
+
+for some (u, v) ∈ F × Rp and μ > μ (u, v), then aP is binary, namely, aP ∈ { 0, 1}p.
+
+The proof of Lemma 2 is provided in Appendix A.4.4. It allows us to obtain the following necessary optimality conditions, whose proof is provided in Appendix A.4.5. 
+
+Theorem 5 (First-order necessary optimality condition) . Let (ba, bb) ∈ K × Rp and (u, v) ∈
+
+F × Rp. The following statements hold for (SNLP) under Assumption 8 (P1). 
+
+(a) If (ba, bb) is a local minimizer, then it is a P-stationary point. 
+
+(b) If (ba, bb) is a minimizer and μ > μ (u, v), then ba is binary, i.e., ba ∈ { 0, 1}p.
+
+Using Theorem 5, the following exact penalty theorem shows that problems (SNLP) and (3.4) have identical minimizers. Its proof is provided in Appendix A.4.6. 
+
+Theorem 6 (Exact penalty theorem) . For any given (u, v) ∈ F × Rp, under Assumption 8 (P1), the minimizers of (SNLP) with μ > μ (u, v) and (3.4) coincide. 
+
+# 4 Algorithm and Convergence 
+
+In this section, an algorithm is developed to solve problem (SNLP). The updates at each iteration of the algorithm follow the form of the P-stationary point in (3.17). 17 Algorithm 1 Alternating proximal gradient descent (APGD) for (SNLP). 
+
+Require: Data {(x(e)1 , y (e)1 ), . . . , (x(e) 
+
+> ne
+
+, y (e) 
+
+> ne
+
+)}Ee=1 , penalty parameters λ, η , sparsity level s. 
+
+> 1:
+
+Initialize ( a0, b0) ∈ F × Rp, μ0 > 0, and an integer K > 0. Set k = 0 . 
+
+> 2:
+
+while k < K do  
+
+> 3:
+
+Update ak+1 by (4.2).  
+
+> 4:
+
+Update bk+1 by (4.3).  
+
+> 5:
+
+Update μk+1 by (4.4).  
+
+> 6:
+
+if the stopping criterion (4.5) is satisfied then  
+
+> 7:
+
+return (ak+1 , bk+1 ).  
+
+> 8:
+
+end if  
+
+> 9:
+
+k ← k + 1.  
+
+> 10:
+
+end while 
+
+4.1 Algorithmic Design 
+
+For notational simplicity, hereafter, let 
+
+z := ( a, b), zk := ( ak, bk), z∗ := ( ba, bb). (4.1) Given current point ( zk, μ k), according to (3.17), the next iterate is updated as follows. 
+
+• Update (ak+1 , τ k): Find the smallest integer sk ∈ { 0, 1, 2, · · · } such that τk := caβsk 
+
+> a
+
+and 
+
+ak+1 ∈ Prox K  
+
+> τkμkφ
+
+ ak − τk∇aH(ak, bk) ,Q(ak+1 , bk; μk) ≤ Q(ak, bk; μk) − σa∥ak+1 − ak∥2, (4.2) where ca > 0, βa ∈ (0 , 1), and σa > 0. Here, Prox K   
+
+> τkμkφ
+
+is defined by (3.15) and has a closed-form solution by Proposition 3. 
+
+• Update (bk+1 , α k): Find the smallest integer tk ∈ { 0, 1, 2, · · · } such that αk := cbβtk 
+
+> b
+
+and 
+
+bk+1 = bk − αk∇bH(ak+1 , bk),Q(ak+1 , bk+1 ; μk) ≤ Q(ak+1 , bk; μk) − σb∥bk+1 − bk∥2. (4.3) where cb > 0 and βb ∈ (0 , 1), and σb > 0. 
+
+• Update μk+1 :
+
+μk+1 =
+
+
+
+min 
+
+
+
+ϱμ k, μ k + νσ a∥ak+1 − ak∥2
+
+2φ(ak+1 ) + ε
+
+
+
+if mod( k + 1 , k 0) = 0 and φ(ak+1 )̸ = 0 ,μk otherwise ,
+
+(4.4) where ϱ > 1, ν ∈ (0 , 1], ε > 0, k0 > 0 is an integer, and mod( k, k 0) returns the remainder after division of k by k0.18 The stopping criterion is set as max 
+
+n
+
+∥ak+1 − ak∥, ∥bk+1 − bk∥
+
+o
+
+< ϵ, (4.5) where ϵ > 0 is a given tolerance. Note that if ϵ is near zero, then by (4.2) and (4.3), we see that ( ak, bk) is approximately a P-stationary point, so it is reasonable to terminate the iterations. Overall, integrating the above steps into the algorithm, we develop an alternating proximal gradient descent method presented in Algorithm 1. 
+
+4.2 Convergence Analysis 
+
+To establish the main convergence results, we begin with some useful constants. Given a starting point ( a0, b0) ∈ F × Rp of Algorithm 1, denote Ω0 := Ω( a0, b0), μ0 := μ(a0, b0),
+
+Λ1 := K ×
+
+
+
+b ∈ Rp inf  
+
+> a∈K
+
+H(a, b) ≤ H(a0, b0)
+
+
+
+,δ0 := sup 
+
+> (a,b)∈Λ1
+
+n
+
+∥b∥ + cb∥∇ bH(a, b)∥
+
+o
+
+,
+
+Λ2 := K ×
+
+n
+
+b ∈ Rp ∥b∥ ≤ δ0
+
+o
+
+.
+
+(4.6) The following results show that Λ 1 is compact, which ensures that δ0 is well defined, namely, 0 ≤ δ0 < ∞. As a result, Λ 2 is compact. 
+
+Lemma 3 (Locally Lipschitz continuity) . Suppose Assumption 8 holds. Then given (a0, b0) ∈
+
+F × Rp, both Λ1 and Λ2 are compact. Moreover, ∇H(a, b) is Lipschitz continuous on 
+
+Λ := conv(Λ 1 ∪ Λ2).
+
+where conv(Λ 1 ∪ Λ2) represents the convex hull of Λ1 and Λ2.
+
+The proof of Lemma 3 is provided in Appendix A.5.1. Based on this result, given ( a0, b0) ∈
+
+F × Rp one can conclude that there is a constant L0 > 0 such that 
+
+H(a, b) ≤ H(a′, b′) + ⟨∇ aH(a′, b′), a − a′⟩ + L0
+
+2 ∥a − a′∥2
+
++⟨∇ bH(a′, b′), b − b′⟩ + L0
+
+2 ∥b − b′∥2,
+
+(4.7) for any ( a, b), (a′, b′) ∈ Λ. Using these constants, the following results show that the sequence 
+
+{(ak, bk)} is bounded in Ω 0 and {Q(ak, bk; μk)} is non-increasing. 
+
+Lemma 4 (Descent property) . Let {(ak, bk)} be the sequence generated by Algorithm 1. Then the following results hold under Assumption 8. 
+
+19 (a) ( ak, bk) ∈ Ω0 for all k ≥ 0.
+
+(b) The sequence {Q(ak, bk; μk)} satisfies the descent property, 
+
+Q(ak, bk; μk) − Q(ak+1 , bk+1 ; μk+1 ) ≥ σa
+
+2 ∥ak+1 − ak∥2 + σb
+
+2 ∥bk+1 − bk∥2. (4.8) (c) lim k→∞ ∥(ak+1 , bk+1 ) − (ak, bk)∥ = 0 and lim k→∞ μk = μ∞.
+
+The proof of Lemma 4 is provided in Appendix A.5.3. The lemma leads to the following theorem on subsequential convergence of Algorithm 1, showing that any accumulation point is a P -stationary point of penalized problem (SNLP) with μ = μ∞.
+
+Theorem 7 (Subsequence convergence) . Let {(ak, bk)} be the sequence generated by Algorithm 1. Under Assumption 8, any accumulation point (a∞, b∞) of the sequence is a P -stationary point of (SNLP) with μ = μ∞, namely, 
+
+min  
+
+> a,b
+
+H(a, b) + μ∞φ(a), s.t. (a, b) ∈ K × Rp. (4.9) 
+
+Moreover, it holds a∞ ∈ { 0, 1}p if μ∞ > μ 0.
+
+The proof of Theorem 7 is provided in Appendix A.5.4. The following result shows that ak in the sequence {(ak, bk)} becomes binary when k is sufficiently large due to the non-decreasing property of penalty parameter μk, as outlined in (4.4). 
+
+Theorem 8 (Binary identification within finite steps) . Let {(ak, bk)} be the sequence generated by Algorithm 1. If Assumption 8 and μ∞ > μ 0 hold, then there is a k0 ≥ 0 such that 
+
+ak+1 ≡ ak ≡ a∞ ∈ { 0, 1}p, ∀ k ≥ k0. (4.10) The proof of Theorem 8 is provided in Appendix A.5.5. Theorem 7 established the subsequence convergence. To further achieve convergence of the entire sequence, we need the local strong convexity assumption on the accumulation point ( a∞, b∞). To this end, when a∞ ∈ { 0, 1}p
+
+from (4.10), one can verify that 
+
+∇2
+
+> bb
+
+H(a∞, b) = 
+
+
+
+∇2 
+
+> bb
+
+bG(a∞ ⊙ b)
+
+
+
+> S∞,S ∞
+
+00 2ηI
+
+ , (4.11) where I is an identity matrix and 
+
+bG(a∞ ⊙ b) := 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+bL(e)(a∞ ⊙ b) + λ a∞ ⊙ ∇ bL(e)(a∞ ⊙ b) 2
+
+. (4.12) 
+
+Assumption 9 (Local strong convexity) . Let (a∞, b∞) be an accumulation point of the 
+
+20 sequence {(ak, bk)}. Assume that there is a γ > 0 and a neighborhood N ∞ of b∞ such that 
+
+
+
+∇2 
+
+> bb
+
+bG(a∞ ⊙ b)
+
+
+
+> S∞S∞
+
+⪰ γI, ∀b ∈ N ∞, (4.13) 
+
+where A ⪰ B means that matrix A − B is positive semi-definite and S∞ := Γ( a∞).
+
+For linear regression, if the pooled design matrix restricted to S∞ has full column rank, the empirical risk bR is strongly convex on this support. The squared-gradient penalty is convex in this case, so Assumption 9 holds. For logistic regression, the required local structure may also hold near the accumulation point. 
+
+Theorem 9 (Sequence convergence) . Let {(ak, bk)} be the sequence generated by Algorithm 1. If Assumptions 8 and 9 hold and μ∞ > μ 0, then the whole sequence converges to (a∞, b∞).
+
+The proof of Theorem 9 is provided in Appendix A.5.6. Note that the condition μ∞ > μ 0
+
+is sufficient but not necessary, and it is easy to satisfy. For example, one can initialize μ0
+
+to be sufficiently large so that μ∞ > μ 0 holds. The update in (4.4) is nondecreasing, but monotonicity alone does not guarantee that μk crosses μ0 in finitely many iterations. 
+
+4.3 Convergence Rate 
+
+We now establish the convergence rate of Algorithm 1 under mild conditions. The key insight is that after a finite number of iterations, the a-component becomes binary and fixed, while the b-subproblem becomes strongly convex on a neighborhood N ∞ of b∞ from Assumption 9. 
+
+Theorem 10 (Linear convergence rate) . Let {(ak, bk)} be the sequence generated by Algorithm 1. Suppose that Assumptions 8 and 9 hold and μ∞ > μ 0. Then there exist k0 > 0 and ρ ∈ (0 , 1) 
+
+such that 
+
+∥(ak, bk) − (a∞, b∞)∥ = O(ρ k−k0 ), ∀k ≥ k0.
+
+In particular, the whole sequence converges to (a∞, b∞) at least R-linearly. 
+
+The proof of Theorem 10 is provided in Appendix A.5.7. Theorem 10 states that the sequence 
+
+{(ak, bk)} converges to ( a∞, b∞) at least at a linear rate as it approaches ( a∞, b∞). 
+
+# 5 Numerical Experiments 
+
+In this section, we evaluate the performance of Algorithm 1 against several existing methods on synthetic linear and logistic regression datasets and yeast gene knockout data. Since Algorithm 1 is designed to solve problem (SNLP), an equivalent formulation of (SEIG) as established in (3.5), we refer to the proposed algorithm as SEIG in the experiments. 21 Before presenting the detailed results, we first introduce the benchmark methods included in the sequel. They are IRMv1 [13], CoCo [14], EILLS [16], FILM [17] and pooled Lasso (PLasso) or pooled logistic regression (PLogistic). PLasso and PLogistic are obtained by solving an ℓ1-penalized linear or logistic regression problem on the pooled dataset formed by aggregating samples from multiple environments. Since IRMv1, CoCo, and FILM cannot directly handle high-dimensional settings, we incorporate an ℓ1 penalty into the loss functions of IRMv1 and CoCo, while imposing an ℓ0 sparsity constraint on FILM. We denote these modified methods by IRMv1-ℓ1, CoCo-ℓ1, and FILM-ℓ0, respectively. For IRMv1-ℓ1 and CoCo-ℓ1, we use proximal gradient descent with backtracking line search. Each iteration takes a gradient step on the smooth empirical risk and invariance penalty, followed by soft thresholding of the regression coefficients to handle the ℓ1 penalty. For FILM-ℓ0, we impose the cardinality constraint ∥β∥0 ≤ s, which directly limits the number of selected predictors. For the logistic regression experiments, we use a logistic extension of EILLS that replaces the squared loss with the binary logistic loss and computes the invariance penalty using logistic residuals. When an intercept is fitted, it is excluded from both the ℓ1 penalty and the ℓ0
+
+constraint. In the sequel, to evaluate the performance of different methods, we compare coefficient estimation accuracy, support recovery, and computational efficiency, as well as classification accuracy in logistic regression. For yeast gene knockout data, we also evaluate predictive performance and gene selection. 
+
+5.1 Synthetic Datasets 
+
+We first evaluate coefficient estimation, support recovery, and computational efficiency on synthetic datasets under two experimental settings: (i) fixed feature dimension with different sample sizes, and (ii) fixed sample size with different dimensions. For the first setting, we generate synthetic data with a fixed feature dimension p = 500 and equal sample sizes across all environments, where the per-environment sample size is set to ne = 50 , 150 , 300 , 500. For the second setting, we fix the per-environment sample size ne = 150 and generate synthetic datasets with varying feature dimensions p = 50 , 200 , 500 , 1000 , 10000. Data are generated as follows. For each environment e ∈ { 1, . . . , E } with E = 3, the feature vector is partitioned as X(e) = [( X(e) 
+
+> S∗
+
+)⊤, (X(e) 
+
+> Q
+
+)⊤, (Z(e))⊤]⊤ ∈ Rp. First, invariant features are drawn from X(e) 
+
+> S∗
+
+∼ N (0, Is∗ ). The response Y (e) is generated as 
+
+Y (e) = ⟨X(e) 
+
+> S∗
+
+, βS∗ ⟩ + ε(e), for linear regression ,Y (e) ∼ Bernoulli 
+
+
+
+1 + exp 
+
+
+
+−⟨ X(e) 
+
+> S∗
+
+, βS∗ ⟩
+
+ −1
+
+, for logistic regression ,
+
+where ε(e) ∼ N (0 , 1). Next, spurious covariates are synthesized via X(e) 
+
+> Q
+
+= γ(e)Y (e)1q + ε(e)
+
+> Q
+
+22 0 10 -3 10 -2 10 -1 10 0 10 1 10 2                   
+
+> 6
+> 0.048 0.05 0.052 0.054 0.056 0.058 0.06 0.062 Fix 2=0.1, s=4
+> Estimation error 010 -5 10 -4 10 -3 10 -2 10 -1 10 010 1
+> 2
+> 0.056 0.058 0.06 0.062 0.064 0.066 0.068 0.07 Fix 6=1, s=4 020 40 60 80 100
+> s
+> 00.5 11.5 22.5 33.5 Fix 6=1, 2=0.1
+
+Figure 1: Hyperparameter tuning on linear regression: estimation error vs. λ, η, and s.0 10 -3 10 -2 10 -1 10 0 10 1 10 2
+
+6        
+
+> 00.5 11.5 22.5 33.5 44.5
+> Estimation error
+> Fix 2=1, s=4 010 -5 10 -4 10 -3 10 -2 10 -1 10 010 1
+
+2       
+
+> 00.5 11.5 22.5 Fix 6=0.5, s=4 020 40 60 80 100
+
+s   
+
+> 0123456Fix 6=0.5, 2=1
+
+Figure 2: Hyperparameter tuning on logistic regression: estimation error vs. λ, η, and s.with ε(e) 
+
+> Q
+
+∼ N (0, Iq), where γ(e) controls the environment-dependent shift. Finally, ambient noise features are appended as Z(e) ∼ N (0, Ip−s∗−q). In numerical evaluations, we set s∗ = 3, 
+
+q = 1, and p to represent the total feature dimensionality. The ground-truth coefficient vector is fixed as βS∗ = (3 , 4, 5) ⊤, and the spurious coupling parameters for the three environments are set to ( γ(1) , γ (2) , γ (3) ) = (2 , 3, 5). 
+
+5.1.1 Hyperparameter Tuning for SEIG 
+
+In this subsection, we investigate the effects of the hyperparameters λ, η, and s on the ℓ2
+
+estimation error ∥bβ − β∗∥2 produced by SEIG. Figure 1 presents the linear regression results with ne = 150, p = 500, and baseline parameters 
+
+λ = 1, η = 0 .1, and s = 4, varying one parameter at a time. The left panel shows that the estimation error increases slightly from 0 .049 to 0 .061 as λ increases to 100. The middle panel shows that the error remains near 0 .057 for intermediate values of η but rises to about 0.07 at η = 0 and 10. The right panel indicates that s = 2 yields a much larger error because 
+
+s < s ∗ = 3, while moderate sparsity levels outperform excessively large ones. Figure 2 presents the logistic regression results with baseline parameters λ = 0 .5, η = 1, and 23 5 5  5                                
+
+> &#!$"$"# '#!  %n
+> 
+> 
+> 
+>  
+> 
+> 
+> $%%!  ##!#
+> (  =500
+> 5  5  
+> %&# $!  
+> 
+>  
+> 
+> 
+> $%%!  ##!#
+> 5 5  5
+> &#!$"$"# '#!  %n
+> 
+> 
+> 
+>  
+> 
+>  
+> 
+> 
+> 
+> 
+> &   %$
+> (  =500
+> 5  5  
+> %&# $!  
+> 
+>  
+> 
+>  
+> 
+> 
+> 
+> 
+> 
+> 
+> &   %$
+> (n
+> 
+> =150
+> # '-ℓ
+> 1CoCo-ℓ
+> 1EILLS FILM-ℓ
+> 0
+
+SEIG  
+
+> (n
+> 
+> =150
+
+PLasso Figure 3: Method comparison for linear regression: estimation error vs. ne (top-left) and p
+
+(top-right), running time vs. ne (bottom-left) and p (bottom-right). 
+
+s = 4. The left panel shows that the estimation error decreases markedly near λ = 0 .5 but increases substantially for larger values. The middle panel shows that η = 1 yields the lowest error among the tested values, while both smaller and larger values perform worse. The right panel indicates that s = 2 yields a large error because s < s ∗ = 3, while moderate sparsity levels outperform excessively large ones. 
+
+5.1.2 Comparison with Other Methods 
+
+To assess coefficient estimation accuracy, we include an oracle generalized linear model fitted using only the true invariant features X(e)
+
+S∗ across all environments. This oracle serves as a benchmark, as it uses knowledge of S∗ unavailable in practice. For PLasso and PLogistic, regularization parameters are selected by cross-validation (CV). To mitigate local-minima issues in non-convex optimization, we use multiple initializations and retain the estimate bβ
+
+with the smallest objective value. The reported metrics include running time (in seconds) and four accuracy measures: estimation errors, training and test classification accuracies, and support recovery precision (SRP). All accuracy measures are computed using the estimates selected by the minimum-objective rule. All reported running time is averaged over the corresponding runs. Figure 3 shows that SEIG achieves estimation errors comparable to EILLS and FILM-ℓ0, and 24 substantially smaller than PLasso, IRMv1-ℓ1, and CoCo-ℓ1. Its error decreases with increasing sample size, while its running time is substantially shorter than EILLS and competitive with FILM-ℓ0. At ne = 150 and p = 10000, EILLS achieves the lowest error, whereas SEIG outperforms FILM-ℓ0, IRMv1-ℓ1, and CoCo-ℓ1 in both estimation accuracy and running time. Figures 4 and 5 show that SEIG achieves smaller estimation errors than PLogistic, IRMv1-ℓ1,CoCo-ℓ1, and FILM-ℓ0 across the displayed settings, even outperforming the oracle in some cases. Although running times vary, SEIG is generally faster than EILLS. It also achieves consistently high test accuracy, matching or exceeding competing methods and remaining close to the oracle benchmark, despite lower training accuracy than several alternatives. 5 5  5                                 
+
+> &#!$"$"# '#!  %n
+> 
+> 
+> 
+>  
+> 
+> 
+> $%%!  ##!#
+> (  =500
+> 5  5  
+> %&# $!  
+> 
+>  
+> 
+> 
+> 
+> 
+> $%%!  ##!#
+> 5 5  5
+> &#!$"$"# '#!  %n
+> 
+> 
+> 
+>  
+> 
+> 
+> 
+> 
+> &   %$
+> (  =500
+> 5  5  
+> %&# $!  
+> 
+>  
+> 
+> 
+> 
+> 
+> 
+> 
+> &   %$
+> (n
+> 
+> =150
+> # !$% '-ℓ
+> 1CoCo-ℓ
+> 1EILLS FILM-ℓ
+> 0
+
+SEIG  
+
+> (n
+> 
+> =150
+
+Figure 4: Method comparison for logistic regression. estimation error vs. ne (top-left) and p
+
+(top-right), running time vs. ne (bottom-left) and p (bottom-right). It is observed that in these experiments, all methods retain the true support, S∗ ⊆ Γ( bβ), but differ in the number of additional variables selected. To assess support recovery, we define the support recovery precision (SRP) as SRP := |Γ( bβ) ∩ S∗|
+
+max {| Γ( bβ)|, 1},
+
+where higher values indicate fewer false selections, and SRP= 1 implies exact support recovery. Tables 2 and 3 report the SRP results. In linear regression, SEIG and FILM-ℓ0 achieve SRP 0.75 at ne = 50 and p = 500, and 1 in all other configurations. In logistic regression, SEIG achieves SRP 0 .75 at ne = 150 with p = 200 or 500, and 1 otherwise, while FILM-ℓ0 achieves 25 50 150 300 500                                    
+
+> Number of samples per environment (n
+> 
+> )
+> 0.88 0.90 0.92 0.94 0.96 0.98 1.00
+> Train  accuracy
+> Fixed  =500
+> 50 200 500 1000 10000
+> Feature dimension ( )
+> 0.88 0.90 0.92 0.94 0.96 0.98 1.00
+> Train  accuracy
+> 50 150 300 500
+> Number of samples per environment (n
+> 
+> )
+> 0.5 0.6 0.7 0.8 0.9 1.0
+> Test  accuracy
+> Fixed  =500
+> 50 200 500 1000 10000
+> Feature dimension ( )
+> 0.5 0.6 0.7 0.8 0.9 1.0
+> Test  accuracy
+> Fixed n
+> 
+> =150
+> Oracle PLogistic IRMv1-ℓ
+
+1 CoCo-ℓ 
+
+1 EILLS FILM-ℓ 
+
+0 SEIG  
+
+> (n
+> 
+> =150
+
+Figure 5: Training and test accuracy for logistic regression. Train accuracy vs. ne (top-left) and p (top-right), test accuracy vs. ne (bottom-left) and p (bottom-right). 
+
+ne p PLasso IRMv1-ℓ1 CoCo-ℓ1 EILLS FILM-ℓ0 SEIG 50 500 0.0698 0.0303 0.0448 0.0060 0.750 0.750 
+
+150 500 0.5000 0.5000 0.2727 0.0060 1.000 1.000 
+
+300 500 0.7500 0.7500 0.1500 0.0060 1.000 1.000 
+
+500 500 0.7500 0.7500 0.3750 0.0060 1.000 1.000 
+
+150 50 0.6000 0.2727 0.6000 0.0600 1.000 1.000 
+
+150 200 0.6000 0.3750 0.2000 0.0150 1.000 1.000 
+
+150 500 0.5000 0.5000 0.2727 0.0060 1.000 1.000 
+
+150 1000 0.2500 0.3333 0.1579 0.0030 1.000 1.000 
+
+150 10000 0.0112 0.2308 0.0211 0.0003 1.000 1.000 
+
+Table 2: Support recovery precision (SRP) for linear regression. SRP between 0 .5 and 1. EILLS selects all p variables, yielding SRP 3 /p , whereas the pooled methods, IRMv1-ℓ1, and CoCo-ℓ1 exhibit lower SRP due to additional selections. Overall, SEIG retains all true variables while introducing few false selections. 26 ne p PLogistic IRMv1-ℓ1 CoCo-ℓ1 EILLS FILM-ℓ0 SEIG 50 500 0.0517 0.0577 0.0323 0.0060 0.500 1.000 
+
+150 500 0.0326 0.0556 0.0156 0.0060 1.000 0.750 300 500 0.0203 0.0638 0.02 0.0060 0.750 1.000 
+
+500 500 0.0174 0.0811 0.0248 0.0060 1.000 1.000 
+
+150 50 0.0882 0.1429 0.0732 0.0600 0.750 1.000 
+
+150 200 0.0417 0.0682 0.0259 0.0150 0.500 0.750 
+
+150 500 0.0326 0.0556 0.0156 0.0060 1.000 0.750 150 1000 0.0244 0.0395 0.0159 0.0030 0.500 1.000 
+
+150 10000 0.0189 0.0234 0.0052 0.0003 0.750 1.000 
+
+Table 3: Support recovery precision (SRP) for logistic regression. 
+
+5.2 Gene Knockout Experiments 
+
+We next evaluate SEIG on yeast gene knockout data to assess its predictive performance under unseen interventions and its ability to identify genes associated with strong interventions. The dataset of Kemmeren et al. [25] contains 755 wild-type (WT) samples and 1324 single-gene knockout (KO) samples, covering 6169 genes. Each KO sample represents a potentially noisy intervention resulting from a gene deletion. We consider four target genes, YMR103C , YMR321C ,
+
+YCL042W , and YLL020C , using the remaining 6168 genes as candidate predictors. Following Meinshausen et al. [26], their respective strong-intervention reference genes are YMR104C ,
+
+YPL273W , YCL040W , and YLL019C . Our evaluation focuses on prediction and reference-gene selection rather than reproducing the full network-level validation. To evaluate generalization to unseen interventions, we adopt five-fold grouped cross-validation. For each target, KO samples deleting that target are excluded, and the remaining KO samples are split into five folds by deleted-gene identity to prevent overlap between training and test interventions. In each round, all 755 WT samples and four KO folds form two training environments (WT and KO), with the remaining KO fold reserved for testing. All methods are refitted in each round using fixed hyperparameters without inner cross-validation. In each fold, predictors are standardized using training data only, while the response remains unstandardized. All methods use a shared, unpenalized intercept across environments, with Pooled Lasso initialization (PLI) when required. Table 4 reports five-fold averages of training and test mean squared errors (MSEs), model size, and fitting time (including PLI). The fifth column gives the frequency of selecting the corresponding strong-intervention reference gene, and the sixth reports the mean number of selected genes. PLasso running time is omitted because its objective contains no invariance penalty. Table 4 shows that SEIG matches FILM-ℓ0 in MSE, model size, and reference-gene selection frequency, while outperforming PLasso, IRMv1-ℓ1, and CoCo-ℓ1 in MSE across all four 27 Target gene Methods Train MSE Test MSE Strong-intervention gene selected Mean no. of selected genes Running time (s) 
+
+YMR103C PLasso 0.0084 0.0121 5/5 7.4 —IRMv1-ℓ1 0.0069 0.0099 5/5 10.0 0.35 
+
+CoCo-ℓ1 0.0292 0.0419 1/5 12.8 2.40 FILM-ℓ0 0.0041 0.0053 5/5 7.4 4.10 SEIG 0.0041 0.0053 5/5 7.4 2.33 
+
+YMR321C PLasso 0.0133 0.0209 5/5 2.2 —IRMv1-ℓ1 0.0124 0.0200 5/5 2.2 0.18 
+
+CoCo-ℓ1 0.0236 0.0397 3/5 27.6 4.50 FILM-ℓ0 0.0094 0.0138 5/5 2.2 0.27 SEIG 0.0094 0.0138 5/5 2.2 0.30 
+
+YCL042W PLasso 0.0177 0.0204 5/5 16.4 —IRMv1-ℓ1 0.0205 0.0217 5/5 6.6 1.26 
+
+CoCo-ℓ1 0.1376 0.1851 3/5 291.6 13.28 FILM-ℓ0 0.0164 0.0182 5/5 5.0 3.73 SEIG 0.0164 0.0182 5/5 5.0 1.85 
+
+YLL020C PLasso 0.0108 0.0132 5/5 7.0 —IRMv1-ℓ1 0.0110 0.0135 5/5 6.6 0.52 CoCo-ℓ1 0.0378 0.0517 1/5 16.2 7.23 FILM-ℓ0 0.0094 0.0112 5/5 2.0 0.59 SEIG 0.0094 0.0112 5/5 2.0 0.51 
+
+Table 4: Prediction performance and gene selection under five-fold grouped cross-validation. targets. SEIG selects an average of 7 .4, 2 .2, 5 .0, and 2 .0 genes, respectively, identifying every strong-intervention reference gene in all five folds. It selects fewer genes than CoCo-ℓ1 for all targets and IRMv1-ℓ1 for three, tying on YMR321C . EILLS selects all 6168 candidate genes and is omitted from the table. In terms of efficiency, SEIG is faster than CoCo-ℓ1 for all targets and FILM-ℓ0 for three, but slower than IRMv1-ℓ1 for three targets, with comparable performance on YLL020C .
+
+# 6 Conclusion 
+
+This paper develops a unified statistical and optimization framework for sparse environment-invariant learning in generalized linear models. The key contribution is to connect statistical identification of invariant features with a tractable optimization framework while preserving the original discrete sparsity structure. The proposed SEIG estimator admits non-asymptotic estimation and support recovery guarantees. Through binary decomposition and a sharp-28 peak penalty, the sparse estimator is further transformed into an exact continuous penalty formulation that preserves its minimizers. This structure also yields closed-form proximal updates and finite-step binary identification, enabling the proposed APGD algorithm to achieve whole sequence convergence and a local linear convergence rate. Experiments on synthetic and yeast data demonstrate that SEIG achieves accurate estimation, reliable variable selection, competitive computational efficiency, and strong predictive performance. Although the penalty formulation is globally equivalent to the original sparse estimator, the proposed algorithm is guaranteed to converge to a stationary solution rather than a global optimizer. Additionally, the current theory relies on certain distributional and structure conditions, and the numerical performance can be sensitive to the sparsity level and regularization parameters. Future work may therefore investigate stronger guarantees linking stationary and statistically minimizers, data-driven parameter selection, and extensions to more general nonlinear or structured environment-invariant learning models. 
+
+# References 
+
+[1] Robert Tibshirani. Regression shrinkage and selection via the lasso. Journal of the Royal Statistical Society Series B: Statistical Methodology , 58(1):267–288, 1996. [2] Jianqing Fan and Runze Li. Variable selection via nonconcave penalized likelihood and its oracle properties. Journal of the American Statistical Association , 96(456):1348–1360, 2001. [3] Hui Zou. The adaptive lasso and its oracle properties. Journal of the American Statistical Association , 101(476):1418–1429, 2006. [4] Hui Zou and Trevor Hastie. Regularization and variable selection via the elastic net. 
+
+Journal of the Royal Statistical Society Series B: Statistical Methodology , 67(2):301–320, 2005. [5] Jonas Peters, Peter B¨ uhlmann, and Nicolai Meinshausen. Causal inference by using invariant prediction: identification and confidence intervals. Journal of the Royal Statistical Society Series B: Statistical Methodology , 78(5):947–1012, 2016. [6] Jose G Moreno-Torres, Troy Raeder, Roc´ ıo Alaiz-Rodr´ ıguez, Nitesh V Chawla, and Francisco Herrera. A unifying view on dataset shift in classification. Pattern Recognition ,45(1):521–530, 2012. [7] Dominik Rothenh¨ ausler, Nicolai Meinshausen, Peter B¨ uhlmann, and Jonas Peters. Anchor regression: Heterogeneous data meet causality. Journal of the Royal Statistical Society Series B: Statistical Methodology , 83(2):215–246, 2021. 29 [8] Lei Hou, Hao Chen, and Xiao-Hua Zhou. MR-EILLS: an invariance-based Mendelian randomization method integrating multiple heterogeneous GWAS summary datasets. 
+
+Nature Communications , 16(1):7668, 2025. [9] Sebastian Sippel, Nicolai Meinshausen, Enik˝ o Sz´ ekely, Erich Fischer, Angeline G Pen-dergrass, Flavio Lehner, and Reto Knutti. Robust detection of forced warming in the presence of potentially large climate variability. Science Advances , 7(43):eabh4429, 2021. [10] Pang Wei Koh, Shiori Sagawa, Henrik Marklund, Sang Michael Xie, Marvin Zhang, Akshay Balsubramani, Weihua Hu, Michihiro Yasunaga, Richard Lanas Phillips, Irena Gao, Tony Lee, Etienne David, Ian Stavness, Wei Guo, Berton Earnshaw, Imran Haque, Sara M Beery, Jure Leskovec, Anshul Kundaje, Emma Pierson, Sergey Levine, Chelsea Finn, and Percy Liang. WILDS: A benchmark of in-the-wild distribution shifts. In 
+
+International Conference on Machine Learning , pages 5637–5664. PMLR, 2021. [11] Mateo Rojas-Carulla, Bernhard Sch¨ olkopf, Richard Turner, and Jonas Peters. Invariant models for causal transfer learning. Journal of Machine Learning Research , 19(36):1–34, 2018. [12] Niklas Pfister, Evan G Williams, Jonas Peters, Ruedi Aebersold, and Peter B¨ uhlmann. Stabilizing variable selection and regression. The Annals of Applied Statistics , 15(3): 1220–1246, 2021. [13] Martin Arjovsky, L´ eon Bottou, Ishaan Gulrajani, and David Lopez-Paz. Invariant risk minimization. arXiv preprint arXiv:1907.02893 , 2019. [14] Mingzhang Yin, Yixin Wang, and David M Blei. Optimization-based causal estimation from heterogeneous environments. Journal of Machine Learning Research , 25(168):1–44, 2024. [15] Yihong Gu, Cong Fang, Peter B¨ uhlmann, and Jianqing Fan. Causality pursuit from heterogeneous environments via neural adversarial invariance learning. The Annals of Statistics , 53(5):2230–2257, 2025. [16] Jianqing Fan, Cong Fang, Yihong Gu, and Tong Zhang. Environment invariant linear least squares. The Annals of Statistics , 52(5):2268–2292, 2024. [17] Parker Knight, Ndey Isatou Jobe, and Rui Duan. Fast and robust invariant generalized linear models. Journal of Computational and Graphical Statistics , 35(3):1064–1075, 2026. [18] R. Tyrrell Rockafellar and Roger J. B. Wets. Variational analysis . Springer, 1998. [19] Roman Vershynin. High-Dimensional Probability: An Introduction with Applications in Data Science , volume 47 of Cambridge Series in Statistical and Probabilistic Mathematics .Cambridge University Press, 2018. 30 [20] Martin J Wainwright. High-dimensional statistics: A non-asymptotic viewpoint , vol-ume 48. Cambridge University Press, 2019. [21] Sahand N Negahban, Pradeep Ravikumar, Martin J Wainwright, and Bin Yu. A unified framework for high-dimensional analysis of M-estimators with decomposable regularizers. 
+
+Statistical Science , 27(4):538–557, 2012. [22] R. W. M. Wedderburn. On the existence and uniqueness of the maximum likelihood estimates for certain generalized linear models. Biometrika , 63(1):27–32, 1976. [23] Deborah Nolan and David Pollard. U-processes: rates of convergence. The Annals of Statistics , 15(2):780–799, 1987. [24] Shenglong Zhou, Shuai Li, Hui Zhang, and Ziyan Luo. Sharp-peak functions for exactly penalizing binary integer programming. to appear in Mathematical Programming , 2026. [25] Patrick Kemmeren, Katrin Sameith, Loes A. L. van de Pasch, Joris J. Benschop, Tineke L. Lenstra, Thanasis Margaritis, Eoghan O’Duibhir, Eva Apweiler, Sake van Wagenin-gen, Cheuk W. Ko, Sebastiaan van Heesch, Mehdi M. Kashani, Giannis Ampatziadis-Michailidis, Mariel O. Brok, Nathalie A. C. H. Brabers, Anthony J. Miles, Diane Bouwmeester, Sander R. van Hooff, Harm van Bakel, Erik Sluiters, Linda V. Bakker, Berend Snel, Philip Lijnzaad, Dik van Leenen, Marian J. A. Groot Koerkamp, and Frank C. P. Holstege. Large-scale genetic perturbations reveal regulatory networks and an abundance of gene-specific repressors. Cell , 157(3):740–752, 2014. [26] Nicolai Meinshausen, Alain Hauser, Joris M Mooij, Jonas Peters, Philip Versteeg, and Peter B¨ uhlmann. Methods for causal inference from gene perturbation experiments and validation. Proceedings of the National Academy of Sciences , 113(27):7361–7368, 2016. [27] LiLi Pan, NaiHua Xiu, and Jun Fan. Optimality conditions for sparse nonlinear pro-gramming. Science China Mathematics , 60(5):759–776, 2017. 31 A Appendix: Proofs of Theorems 
+
+A.1 Proof of Proposition 3 
+
+Proof. First, by letting 
+
+a∗ := Prox B
+
+> τ ϕ
+
+(w) ∈ [0 , 1] it follows from (3.12) that 
+
+h(w) := min 
+
+> 0≤a≤1
+
+
+
+r(a, w ) := ϕ(a) + 12τ (a − w)2
+
+
+
+= r (a∗, w ) .
+
+(A.1) Moreover, one can check that 
+
+h(w) − w2
+
+2τ = ϕ(a∗) + (a∗ − w)2
+
+2τ − w2
+
+2τ
+
+= ϕ(a∗) + (a∗)2
+
+2τ − a∗wτ
+
+is non-increasing in w. Therefore, it has 
+
+h(wi) − h(wj ) ≥ w2
+
+> i
+
+2τ − w2
+
+> j
+
+2τ if wi ≤ wj . (A.2) Additionally, observe that 
+
+S = {a ∈ Rp | ∥ a∥0 ≤ s} = [
+
+> J∈J
+
+{a ∈ Rp | ai = 0 , ∀i / ∈ J} =: [
+
+> J∈J
+
+RpJ , (A.3) where J := {J ⊂ [p] | | J| = s}. These observations give min 
+
+> a
+
+
+
+φ(a) + 12τ ∥a − w∥2 a ∈ K = S ∩ Bp
+
+
+
+= min 
+
+> a
+
+
+
+φ(a) + 12τ ∥a − w∥2 0 ≤ ai ≤ 1, ∀ i ∈ [p], a ∈ RpJ for some J ∈ J
+
+
+
+= min  
+
+> J∈J
+
+min 
+
+> a
+
+( p
+
+X
+
+> i=1
+
+r(ai, w i) 0 ≤ ai ≤ 1, ∀ i ∈ [p], a j = 0 , ∀j / ∈ J
+
+)
+
+= min 
+
+> J∈J
+
+(X
+
+> i∈J
+
+min 
+
+> ai
+
+n
+
+r(ai, w i) 0 ≤ ai ≤ 1
+
+o
+
++ X
+
+> i / ∈J
+
+min 
+
+> ai
+
+n
+
+r(ai, w i) ai = 0 
+
+o)
+
+= min 
+
+> J∈J
+
+(X
+
+> i∈J
+
+h(wi) + X
+
+> i / ∈J
+
+w2
+
+> i
+
+2τ
+
+)
+
+, (A.4) where the first equality follows from (A.3), the second and last equalities follow from the definitions of r and h in (A.1). As I(w) is any index set corresponding to s largest components 32 of w, we have |J| = |T | = s for T := I(w) and J ∈ J, thereby |J \ T | = |T \ J|. This yields 
+
+X
+
+> i∈J
+
+h(wi) + X
+
+> i / ∈J
+
+w2
+
+> i
+
+2τ − X
+
+> i∈T
+
+h(wi) − X
+
+> i / ∈T
+
+w2
+
+> i
+
+2τ
+
+= X
+
+> i∈J\T
+
+
+
+h(wi) − w2
+
+> i
+
+2τ
+
+
+
+− X 
+
+> i∈T\J
+
+
+
+h(wi) − w2
+
+> i
+
+2τ
+
+
+
+≥ 0,
+
+where the inequality follows from (A.2): h(w)−w2/(2 τ ) is non-increasing in w, and T contains the indices of the s largest components of w. This shows that T minimizes the objective function in the last equation in (A.4), which together with (A.1) results in (3.16). 
+
+A.2 Sharp Peak Functions 
+
+Definition 2 (Sharp-Peak Functions [24]) . A proper function ϕ : R → R ∪ {∞} is called a sharp-peak function if it satisfies the following conditions: (c1) ϕ(x) ≥ 0, ∀x ∈ [0 , 1] and ϕ(x) = 0 if and only if x ∈ { 0, 1}.(c2) ϕ is lower semicontinuous on B and there exists a c > 0 such that 
+
+|ν| ≥ c, ∀ν ∈ ∂ϕ (x), ∀x ∈ B. (A.5) 
+
+(c3) ∂(ϕ(x) + δB(x)) = ∂ϕ (x) + bNB(x) for any x ∈ { 0, 1}.
+
+In (c3), bNB(x) stands for the regular normal cone [18], which is given by 
+
+bNB(x)= 
+
+
+
+(−∞ , 0] , if x = 0 ,
+
+{0}, if x ∈ (0 , 1) ,
+
+[0 , +∞), if x = 1 .
+
+A typical sharp-peak function used in this paper is defined as follows: 
+
+ϕ(x) = (6 − | 2x − 1|)2 − 25 20 . (A.6) We choose (A.6) since it enables the proposed algorithm to perform very well [24]. It is easy to verify that c defined in (A.5) for ϕ in (A.6) is c = 1, namely 
+
+|ν| ≥ 1, ∀ν ∈ ∂ϕ (x), ∀x ∈ B. (A.7) 33 A.3 Proofs of Theorems in Section 2 
+
+For simplicity, we introduce some notation. For any β ∈ S, let 
+
+∆ := β − β∗.
+
+For each environment e ∈ [E], denote 
+
+cH(e)
+
+(β) := 
+
+Z 10
+
+H(e)(β∗ + r∆) dr, H(e)(β) := Eψ′(⟨β, X(e)⟩)X(e)X(e)⊤,
+
+bG(e)
+
+(β) := 
+
+Z 10
+
+G(e)(β∗ + r∆) dr, G(e)(β) := 1
+
+neneX
+
+> i=1
+
+ψ′(⟨β, X(e) 
+
+> i
+
+⟩)X(e) 
+
+> i
+
+X(e)⊤ 
+
+> i
+
+.
+
+(A.8) For S ⊆ [p], ∇S L(e)(β) denotes the restriction of ∇L(e)(β) to S, and the same notation applies to empirical gradients. In addition, one can verify from (2.1) and (2.2) that 
+
+∇L(e)(β) = E
+
+h 
+
+ψ(⟨β, X(e)⟩) − Y (e)
+
+
+
+X(e)
+
+i
+
+,
+
+∇bL(e)(β) = 1
+
+neneX
+
+> i=1
+
+h  
+
+ψ(⟨β, X(e) 
+
+> i
+
+⟩) − Y (e)
+
+> i
+
+
+
+X(e)
+
+> i
+
+i
+
+,
+
+∇L(e)(β∗) = −E[ε(e)X(e)], (A.9) 
+
+∇bL(e)(β∗) = 1
+
+neneX
+
+> i=1
+
+h  
+
+ψ(⟨β∗, X(e) 
+
+> i
+
+⟩) − Y (e)
+
+> i
+
+
+
+X(e)
+
+> i
+
+i
+
+= − 1
+
+neneX
+
+> i=1
+
+ε(e) 
+
+> i
+
+X(e) 
+
+> i
+
+.
+
+For each e ∈ [E], let P (e) denote the distribution of X(e) and define 
+
+P (e) 
+
+> ne
+
+f := 1
+
+neneX
+
+> i=1
+
+f (X(e) 
+
+> i
+
+), P (e)f := E[f (X(e))] .
+
+We also define the following sample-dependent quantities, 
+
+N0 := min  
+
+> e∈[E]
+
+ne, N1 := 
+
+> E
+
+X
+
+> e=1
+
+1
+
+neE
+
+!−1
+
+, N2 := 
+
+> E
+
+X
+
+> e=1
+
+1
+
+n3/2 
+
+> e
+
+E
+
+!−1
+
+,V (t) := t + s∗ + s log 
+
+ep s
+
+
+
+, W (t) := 
+
+s
+
+V (t)
+
+EN 1
+
++ V (t)
+
+EN 0
+
+,W (e)(t) := 
+
+s
+
+V (t)
+
+ne
+
++ V (t)
+
+ne
+
+, WE (t) := 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+W (e)(log( Ee t)) ,W E (t) := ( σx + 1) WE (t) + σ2
+
+> x
+
+ps∗ + ϑ(t)
+
+pV (ϑ(t)) 
+
+N1
+
++ V (ϑ(t)) 
+
+N2
+
+!
+
+,
+
+(A.10) 34 where ϑ(t) = log( Ee t) is defined in (2.7). Let Θ( C, t 1, t 2, t 3, t 4) := CL t1 
+
+> ψ
+
+κt2 
+
+> U
+
+σt3 
+
+> x
+
+σt4 
+
+> ε
+
+. (A.11) For instance, Θ( C, 1, 1/2, 1, 1) = CL ψκ1/2 
+
+> U
+
+σxσε and Θ(4 , 1, 3, 1, 0) = 4 Lψκ3 
+
+> U
+
+σx. Finally, denote 
+
+μ(e)(S) := Eε(e)X(e)
+
+> S
+
+, μS := 
+
+vuut 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+∥μ(e)(S)∥2. (A.12) 
+
+A.3.1 Preliminaries Definition 3 (Sub-Gaussian random variables [19, Definition 2.5.6]) . The sub-Gaussian norm of a random variable X is defined by 
+
+∥X∥ψ2 := inf 
+
+
+
+c > 0 : E exp 
+
+|X|2
+
+c2
+
+
+
+≤ 2
+
+
+
+.
+
+A random variable X is called sub-Gaussian if ∥X∥ψ2 < ∞. If EX = 0 , then this definition is equivalent, up to universal constants, to the moment-generating function condition 
+
+E exp( λX ) ≤ exp  Cλ 2∥X∥2
+
+> ψ2
+
+ , ∀λ ∈ R.
+
+Definition 4 (Sub-exponential random variables [19, Definition 2.7.5]) . The sub-exponential norm of a random variable X is defined by 
+
+∥X∥ψ1 := inf 
+
+
+
+c > 0 : E exp 
+
+|X|
+
+c
+
+
+
+≤ 2
+
+
+
+.
+
+A random variable X is called sub-exponential if ∥X∥ψ1 < ∞. If EX = 0 , then this definition is equivalent, up to universal constants, to the moment-generating-function condition 
+
+E exp( λX ) ≤ exp  Cλ 2∥X∥2
+
+> ψ1
+
+ , |λ| ≤ c
+
+∥X∥ψ1
+
+,
+
+where c, C > 0 are universal constants. 
+
+Lemma 5 (Product of sub-Gaussian random variables [19, Lemma 2.7.7]) . If X1 and X2 are sub-Gaussian random variables, then X1X2 is sub-exponential and 
+
+∥X1X2∥ψ1 ≤ C∥X1∥ψ2 ∥X2∥ψ2 ,
+
+where C > 0 is a universal constant. 
+
+Lemma 6 (Bernstein inequality for sums of independent sub-exponential random variables [19, Theorem 2.8.1]) . Let X1, . . . , X N be independent sub-exponential random variables. Then 
+
+35 there exists a universal constant C > 0 such that, for every t > 0,
+
+P
+
+
+
+> N
+
+X
+
+> i=1
+
+ Xi − EXi
+
+ > C 
+
+vuutt
+
+> N
+
+X
+
+> i=1
+
+∥Xi∥2 
+
+> ψ1
+
++ t max   
+
+> i∈[N]
+
+∥Xi∥ψ1
+
+ ≤ 2 exp( −t).
+
+Lemma 7 (Covering and net bounds) . Let T ⊆ [p], for every ε ∈ (0 , 1) , there exists an ε-net 
+
+{wk}MT 
+
+> k=1
+
+⊆ U(T ) with respect to the Euclidean norm such that 
+
+MT := N (ε, U(T ), ∥ · ∥ ) ≤ (1 + 2 /ε )|T | .
+
+If b ∈ Rp satisfies Γ( b) ⊆ T , then 
+
+∥b∥ ≤ 11 − ε max   
+
+> k∈[MT]
+
+|⟨ wk, b⟩| . (A.13) 
+
+If A ∈ Rp×p is symmetric and supported on T ×T , meaning Ajk = 0 whenever j / ∈ T or k / ∈ T .Then, for every ε ∈ (0 , 1/2) ,
+
+∥A∥op ≤ 11 − 2ε max   
+
+> k∈[MT]
+
+|w⊤ 
+
+> k
+
+Aw k|. (A.14) 
+
+Proof. Since U(T ) is isometric to the Euclidean unit sphere in R|T |, the covering bound follows from Corollary 4.2.11 of Vershynin [19]. 
+
+MT = N (ε, U(T ), ∥ · ∥ ) ≤ (1 + 2 /ε )|T | .
+
+We first prove (A.13). If b = 0, the result is immediate. Otherwise, set w := b 
+
+> ∥b∥
+
+∈ U(T ). By the covering property, there exists k0 ∈ [MT ] such that ∥w − wk0 ∥ ≤ ε. The triangle and Cauchy–Schwarz inequalities yield 
+
+∥b∥ = |⟨ w, b⟩| ≤ |⟨ wk0 , b⟩| + |⟨ w − wk0 , b⟩| ≤ max   
+
+> k∈[MT]
+
+|⟨ wk, b⟩| + ε∥b∥.
+
+Therefore, 
+
+∥b∥ ≤ 11 − ε max  
+
+> k∈[MT]
+
+|⟨ wk, b⟩| 
+
+which proves (A.13). We next prove (A.14). Since A is symmetric and supported on T × T ,
+
+∥A∥op = sup  
+
+> w∈U(T)
+
+|⟨ w, Aw ⟩| .
+
+Choose w ∈ U(T ) attaining the supremum. By the covering property, there is k0 ∈ [MT ]such that ∥w − wk0 ∥ ≤ ε. Using this and the following condition 
+
+⟨w, Aw ⟩ − ⟨ wk0 , Aw k0 ⟩ = ⟨(w − wk0 ), Aw ⟩ + ⟨wk0 , A(w − wk0 )⟩,
+
+36 we obtain 
+
+∥A∥op ≤ |⟨ wk0 , Aw k0 ⟩| + 2 ∥w − wk0 ∥∥ A∥op ∥w∥≤ max   
+
+> k∈[MT]
+
+|⟨ wk, Aw k⟩| + 2 ε∥A∥op .
+
+Thus 
+
+∥A∥op ≤ 11 − 2ε max  
+
+> k∈[MT]
+
+|⟨ wk, Aw k⟩| .
+
+which proves (A.14). 
+
+Lemma 8. Under Assumptions 2 and 3, for any e ∈ [E], it holds 
+
+E[ε(e)X(e)] ≤ σε
+
+√κU .
+
+Proof. Let z = (( X(e))⊤, ε (e))⊤ be a ( p + 1)-dimensional random vector. Define 
+
+A := E[zz ⊤] = 
+
+"
+
+Σ(e) E[ε(e)X(e)](E[ε(e)X(e)]) ⊤ E[|ε(e)|2]
+
+#
+
+.
+
+This matrix is positive semidefinite. The invertibility of Σ(e) implies that 
+
+E[|ε(e)|2] −
+
+
+
+E[ε(e)X(e)],
+
+
+
+Σ(e)
+
+−1
+
+E[ε(e)X(e)]
+
+
+
+≥ 0.
+
+Hence we have 
+
+E[ε(e)X(e)] 2
+
+κ−1 
+
+> U
+
+≤
+
+
+
+E[ε(e)X(e)],
+
+
+
+Σ(e)
+
+−1
+
+E[ε(e)X(e)]
+
+
+
+≤ E[|ε(e)|2] ≤ σ2 
+
+> ε
+
+,
+
+where the first inequality follows from Assumption 2 and the last inequality follows from Assumption 3. This completes the proof. 
+
+Lemma 9. Under Assumptions 2 and 4, 
+
+1
+
+E
+
+> E
+
+X
+
+> e=1
+
+μ(e)(S) 2 ≤ 2J(β) + 2 L2
+
+> ψ
+
+κ2 
+
+> U
+
+∥∆∥2.
+
+Proof. A direct calculation gives 
+
+μ(e)(S) 2 = E
+
+h 
+
+Y (e) − ψ(⟨β∗, X(e)⟩)
+
+
+
+X(e)
+
+> S
+
+i 2
+
+= E
+
+h 
+
+Y (e) − ψ(⟨β, X(e)⟩) + ψ(⟨β, X(e)⟩) − ψ(⟨β∗, X(e)⟩)
+
+
+
+X(e)
+
+> S
+
+i 2
+
+≤ 2 E
+
+h
+
+(Y (e) − ψ(⟨β, X(e)⟩)) X(e)
+
+> S
+
+i 2
+
++ 2 E
+
+h 
+
+ψ(⟨β, X(e)⟩) − ψ(⟨β∗, X(e)⟩)
+
+
+
+X(e)
+
+> S
+
+i 2
+
+= 2 E
+
+h
+
+(Y (e) − ψ(⟨β, X(e)⟩)) X(e)
+
+> S
+
+i 2
+
++ 2 cH(e) 
+
+> S, :
+
+∆ 2
+
+,
+
+37 which by the definition of J(β) in (2.4) yields 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+μ(e)(S) 2 ≤ 2J(β) + 2
+
+E
+
+> E
+
+X
+
+> e=1
+
+cH(e) 
+
+> S, :
+
+∆ 2
+
+≤ 2J(β) + 2 L2
+
+> ψ
+
+κ2 
+
+> U
+
+∥∆∥2,
+
+as desired. 
+
+Lemma 10 (Dudley’s entropy integral[19, Theorem 8.1.3 and Remark 8.1.5]) . Let (T , d ) be a totally bounded semimetric space, and let {Xt : t ∈ T } be a separable stochastic process satisfying the sub-Gaussian increment condition 
+
+E exp {λ(Xt − Xs)} ≤ exp 
+
+λ2d(t, s )2
+
+2
+
+
+
+for every s, t ∈ T and λ ∈ R. Then, for every fixed t0 ∈ T ,
+
+E sup 
+
+> t∈T
+
+|Xt − Xt0 | ≤ C
+
+Z diam( T ,d )0
+
+plog N (ε, T , d ) dε, 
+
+provided that the entropy integral on the right-hand side is finite. Here 
+
+diam( T , d ) := sup 
+
+> s,t ∈T
+
+d(s, t ),
+
+and C > 0 is a universal constant. 
+
+Lemma 11 (Bernstein concentration under sub-exponential coordinate differences) . Let 
+
+X1, . . . , X n be independent random variables, and let Z := h(X1, . . . , X n) be a measurable function. Suppose that, for every i ∈ [n], there exists a nonnegative measurable function Bi
+
+such that 
+
+|h(x1, . . . , x i, . . . , x n) − h(x1, . . . , x ′
+
+> i
+
+, . . . , x n)| ≤ Bi(xi) + Bi(x′
+
+> i
+
+)
+
+for all admissible x1, . . . , x n and x′
+
+> i
+
+. Suppose further that 
+
+max 
+
+> i∈[n]
+
+∥Bi(Xi)∥ψ1 ≤ K. 
+
+Then there exists a universal constant C > 0 such that, for every u > 0,
+
+P  |Z − EZ| ≤ CK  √nu + u ≥ 1 − 2 exp( −u). (A.15) 
+
+Proof. Let 
+
+Ai := σ(X1, . . . , X i), i = 0 , . . . , n, 
+
+where A0 is the trivial σ-field, and define the Doob martingale differences 
+
+Di := E[Z | A i] − E[Z | A i−1], i ∈ [n].
+
+38 Then 
+
+Z − EZ =
+
+> n
+
+X
+
+> i=1
+
+Di, E[Di | A i−1] = 0 .
+
+For each i ∈ [n], let X′ 
+
+> i
+
+be an independent copy of Xi, independent of X1, . . . , X n. Condition-ally on Ai, the martingale difference Di can be represented as a conditional expectation of the difference obtained by replacing Xi with X′ 
+
+> i
+
+. More precisely, 
+
+Di = E
+
+h
+
+h(X1, . . . , X i, . . . , X n) − h(X1, . . . , X ′ 
+
+> i
+
+, . . . , X n) Ai
+
+i
+
+,
+
+Therefore, by the coordinate-difference condition and conditional Jensen’s inequality, 
+
+|Di| ≤ E [Bi(Xi) + Bi(X′ 
+
+> i
+
+) | A i] = Bi(Xi) + EBi(Xi).
+
+The assumption ∥Bi(Xi)∥ψ1 ≤ K implies the moment bound (EBi(Xi)m)1/m ≤ CmK, m ≥ 1.
+
+In particular, EBi(Xi) ≤ CK . Since Xi is independent of Ai−1, the preceding pointwise bound on Di gives, for every integer m ≥ 2, 
+
+E [|Di|m | A i−1] ≤ E [( Bi(Xi) + EBi(Xi)) m | A i−1]
+
+≤ (CmK )m ≤ m!( C1K)m
+
+for a universal C1 > 0. Using E[Di | A i−1] = 0 and expanding the exponential series yield 
+
+E [exp( λD i) | A i−1] = 1 + 
+
+> ∞
+
+X
+
+> m=2
+
+λm
+
+m! E [Dmi | A i−1]
+
+≤ 1 + 
+
+> ∞
+
+X
+
+> m=2
+
+(C1K|λ|)m .
+
+Consequently, there exist universal constants c, C 2 > 0 such that 
+
+E [exp( λD i) | A i−1] ≤ exp  C2λ2K2 , |λ| ≤ cK . (A.16) Let Sk := Pki=1 Di. Applying (A.16) recursively gives 
+
+E exp( λS n) = E [exp( λS n−1)E{exp( λD n) | A n−1}]
+
+≤ exp( Cλ 2K2) E exp( λS n−1) ≤ exp( Cnλ 2K2)for every |λ| ≤ c/K . Therefore, the exponential Markov inequality yields 
+
+P(Sn > t ) ≤ inf  
+
+> 0<λ ≤c/K
+
+exp  −λt + C2nλ 2K2 .
+
+39 Choosing 
+
+λ := min 
+
+ t
+
+2C2nK 2 , c
+
+2K
+
+
+
+,
+
+gives 
+
+P (Sn > t ) ≤ exp 
+
+
+
+−c1 min 
+
+ t2
+
+nK 2 , tK
+
+ 
+
+.
+
+The same argument applied to −Sn gives 
+
+P (|Sn| > t ) ≤ 2 exp 
+
+
+
+−c1 min 
+
+ t2
+
+nK 2 , tK
+
+ 
+
+.
+
+Finally, taking t = CK (√nu + u) and using Sn = Z − EZ proves (A.15). 
+
+Lemma 12 (Environmentwise concentration for a fixed sparse direction) . Under Assump-tions 1, 2, 4, and 7, let T ⊆ [p] satisfy |T | ≤ m := s + s∗ and w ∈ U(T ). Define 
+
+FT, w := {fθ,w : Γ( θ) ⊆ T } ,
+
+where 
+
+fθ,w(x) := ψ′ ⟨θ, x⟩⟨w, x⟩2.
+
+For every u > 0, with probability at least 1 − 2 exp( −u),
+
+sup 
+
+> Γ( θ)⊆T
+
+ P (e) 
+
+> ne
+
+− P (e)fθ,w ≤ CL ψκU σ2
+
+> x
+
+Γ( T, u ), Γ( T, u ) := 
+
+s
+
+|T | + une
+
++ |T | + une
+
+.
+
+The constant C > 0 depends only on the constants appearing in Assumption 2 and 7. Proof. Continuity of ψ′ implies that every fθ,w is a pointwise limit of functions indexed by rational vectors supported on T . Thus FT, w is pointwise measurable. By Assumption 4, 0 < ψ ′(t) ≤ Lψ. Consequently, for every fθ,w ∈ F T, w,
+
+|fθ,w(x)| = ψ′ ⟨θ, x⟩|⟨ w, x⟩| 2 ≤ Lψ|⟨ w, x⟩| 2.
+
+Therefore, Fw(x) := Lψ|⟨ w, x⟩| 2 is an envelope of FT, w. Since w ∈ U(T ), we have ∥w∥ = 1. By Assumption 2, ⟨w, X(e)⟩ is a centered sub-Gaussian random variable satisfying 
+
+∥⟨ w, X(e)⟩∥ ψ2 ≤ Cσ x
+
+√κU .
+
+Since the square of a sub-Gaussian random variable is sub-exponential, 
+
+∥Fw(X(e))∥ψ1 = Lψ |⟨ w, X(e)⟩| 2
+
+> ψ1
+
+≤ CL ψ∥⟨ w, X(e)⟩∥ 2
+
+> ψ2
+
+≤ Θ( C, 1, 1, 2, 0) (A.17) 40 Introduce F0 
+
+> T, w
+
+:= FT, w ∪ { 0} so that zero can be used as the reference point in Dudley’s entropy integral. Since adjoining one function increases the covering number by at most one, Assumption 7 gives, for every ε ∈ (0 , 1] and probability measure Q with 0 < ∥Fw∥Q, 2 < ∞,log N  ε∥Fw∥Q, 2, F0
+
+> T, w
+
+, L 2(Q) ≤ log 2 + v0|T | log ( A/ε ) . (A.18) By the symmetrization inequality for empirical processes [19, Exercise 8.3.24], 
+
+E sup  
+
+> f∈F T, w
+
+ P (e) 
+
+> ne
+
+− P (e)f ≤ 2E sup  
+
+> f∈F 0
+> T, w
+
+1
+
+neneX
+
+> i=1
+
+ξif (X(e) 
+
+> i
+
+) , (A.19) where ξ1, . . . , ξ ne are independent Rademacher random variables independent of the observa-tions. Conditionally on X(e)1 , . . . , X(e) 
+
+> ne
+
+, define the Rademacher process 
+
+Re(f ) := 1
+
+neneX
+
+> i=1
+
+ξif (X(e) 
+
+> i
+
+), f ∈ F 0
+
+> T, w
+
+.
+
+Conditionally on the observations, Hoeffding’s inequality for Rademacher sums [19, Theorem 2.2.5] shows that {Re(f ) : f ∈ F 0
+
+> T, w
+
+} is a centered sub-Gaussian process with respect to the semimetric 
+
+dne (f, g ) := 
+
+"
+
+1
+
+n2
+
+> ene
+
+X
+
+> i=1
+
+n
+
+f (X(e) 
+
+> i
+
+) − g(X(e) 
+
+> i
+
+)
+
+o2
+
+#1/2
+
+= 1
+
+√ne
+
+∥f − g∥P (e) 
+
+> ne ,2
+
+. (A.20) That is, for every f, g ∈ F 0 
+
+> T, w
+
+and λ ∈ R,
+
+Eξ exp λ Re(f ) − Re(g) ≤ exp 
+
+λ2dne (f, g )2
+
+2
+
+
+
+. (A.21) Next, for every f, g ∈ F 0
+
+> T, w
+
+, the nonnegativity of ψ′ and the envelope property imply 
+
+|f (x) − g(x)| ≤ Fw(x).
+
+Consequently, diam  F0
+
+> T, w
+
+, d ne
+
+ ≤ 1
+
+√ne
+
+∥Fw∥P (e) 
+
+> ne ,2
+
+.
+
+Applying Lemma 10 conditionally on the observations, with the zero function as the reference point, yields 
+
+Eξ sup  
+
+> f∈F 0
+> T, w
+
+|Re(f )| ≤ C
+
+Z diam( F0  
+
+> T, w,d ne )0
+
+q
+
+log N (δ, F0
+
+> T, w
+
+, d ne ) dδ. 
+
+By (A.20), 
+
+N  δ, F0
+
+> T, w
+
+, d ne
+
+ = N  √neδ, F0
+
+> T, w
+
+, L 2(P (e) 
+
+> ne
+
+) .
+
+41 Making the change of variables ϵ = √neδ yields 
+
+Eξ sup  
+
+> f∈F 0
+> T, w
+
+1
+
+neneX
+
+> i=1
+
+ξif (X(e) 
+
+> i
+
+)
+
+≤ C
+
+√ne
+
+Z ∥Fw ∥P (e)
+
+> ne ,2
+> 0
+
+r
+
+log N
+
+
+
+ϵ, F0
+
+> T, w
+
+, L 2(P (e) 
+
+> ne
+
+)
+
+
+
+dϵ. (A.22) Set Rne := ∥Fw∥P (e) 
+
+> ne ,2
+
+, which is finite because P (e) 
+
+> ne
+
+has finite support and Fw is finite-valued. If 
+
+Rne = 0, the envelope vanishes at every observation, so the Rademacher process is identically zero. Otherwise, in (A.22), make the change of variables 
+
+ϵ = zR ne , z ∈ [0 , 1] .
+
+Using (A.18) with Q = P (e) 
+
+> ne
+
+, we obtain 
+
+Z Rne 
+
+> 0
+
+r
+
+log N
+
+
+
+ϵ, F0
+
+> T, w
+
+, L 2(P (e) 
+
+> ne
+
+)
+
+
+
+dϵ 
+
+=Rne
+
+Z 10
+
+r
+
+log N
+
+
+
+zR ne , F0
+
+> T, w
+
+, L 2(P (e) 
+
+> ne
+
+)
+
+
+
+dz 
+
+≤Rne
+
+Z 10
+
+s
+
+log 2 + v0|T | log 
+
+Az
+
+
+
+dz. 
+
+Because w is a unit vector supported on T , the set T is nonempty. Hence |T | ≥ 1, and 
+
+Z 10
+
+s
+
+log 2 + v0|T | log 
+
+Az
+
+
+
+dz ≤ Cp|T |
+
+Z 10
+
+s
+
+log 
+
+Az
+
+
+
+dz ≤ Cp|T |,
+
+where the last integral is finite and depends only on A and v0. Therefore, (A.22) implies 
+
+Eξ sup  
+
+> f∈F 0
+> T, w
+
+|Re(f )| ≤ C
+
+s
+
+|T |
+
+ne
+
+∥Fw∥P (e) 
+
+> ne ,2
+
+. (A.23) By Jensen’s inequality, 
+
+E∥Fw∥P (e)  
+
+> ne ,2
+
+= E
+
+vuut 1
+
+neneX
+
+> i=1
+
+Fw(X(e) 
+
+> i
+
+)2 ≤
+
+vuut 1
+
+neneX
+
+> i=1
+
+EFw(X(e) 
+
+> i
+
+)2
+
+=
+
+q
+
+EFw(X(e))2 = Lψ
+
+q
+
+E⟨w, X(e)⟩4. (A.24) Because q
+
+E⟨w, X(e)⟩4 ≤ C ⟨w, X(e)⟩ 2
+
+> ψ2
+
+≤ Cκ U σ2
+
+> x
+
+,
+
+42 we have 
+
+E∥Fw∥P (e)  
+
+> ne ,2
+
+≤ Θ( C, 1, 1, 2, 0) (A.25) Combining (A.19), (A.23), and (A.25), we obtain 
+
+E sup  
+
+> f∈F T, w
+
+ P (e) 
+
+> ne
+
+− P (e)f ≤ Θ( C, 1, 1, 2, 0) 
+
+s
+
+|T |
+
+ne
+
+. (A.26) Define the unnormalized empirical-process supremum 
+
+Ze := sup  
+
+> f∈F T, w
+> ne
+
+X
+
+> i=1
+
+n
+
+f (X(e) 
+
+> i
+
+) − P (e)f
+
+o
+
+.
+
+Since Ze
+
+ne
+
+= sup  
+
+> f∈F T, w
+
+ P (e) 
+
+> ne
+
+− P (e)f ,
+
+inequality (A.26) implies 
+
+EZe ≤ Θ( C, 1, 1, 2, 0) pne|T |. (A.27) If the ith observation is replaced by an independent copy X(e)′ 
+
+> i
+
+, then 
+
+Ze(X(e)1 , . . . , X(e) 
+
+> i
+
+, . . . , X(e) 
+
+> ne
+
+) − Ze(X(e)1 , . . . , X(e)′ 
+
+> i
+
+, . . . , X(e) 
+
+> ne
+
+)
+
+≤ sup  
+
+> f∈F T, w
+
+f (X(e) 
+
+> i
+
+) − f (X(e)′ 
+
+> i
+
+) ≤ Fw(X(e) 
+
+> i
+
+) + Fw(X(e)′ 
+
+> i
+
+). (A.28) Moreover, by (A.17), 
+
+Fw(X(e) 
+
+> i
+
+) ψ1
+
+≤ Θ( C, 1, 1, 2, 0) .
+
+Therefore, Lemma 11 gives, for every u > 0, 
+
+P  |Ze − EZe| ≤ Θ( C, 1, 1, 2, 0)  √neu + u ≥ 1 − 2 exp( −u). (A.29) Combining (A.27) and (A.29), with probability at least 1 − 2 exp( −u), sup  
+
+> f∈F T, w
+
+ P (e) 
+
+> ne
+
+− P (e)f = Ze
+
+ne
+
+≤ Θ( C, 1, 1, 2, 0) 
+
+s
+
+|T |
+
+ne
+
++
+
+r une
+
++ une
+
+
+
+≤ Θ( C, 1, 1, 2, 0)Γ( T, u ).
+
+This proves the result. 43 Lemma 13. Under Assumptions 1, 2, 4, and 7, for each e ∈ [E], define 
+
+He := sup   
+
+> S⊆[p],|S|≤ sT=S∪S∗
+
+sup 
+
+> Γ( θ)⊆T
+
+G(e)(θ) − H(e)(θ)  
+
+> T T op
+
+. (A.30) 
+
+Then there exists a constant C > 0, depending only on the constants in Assumptions 2 and 7, such that the following statements hold. For every fixed e ∈ [E] and every v > 0,
+
+P  He ≤ Θ( C, 1, 1, 2, 0) W (e)(v) ≥ 1 − exp( −v). (A.31) 
+
+For any t > 0,
+
+P 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+He ≤ Θ( C, 1, 1, 2, 0) WE (t)
+
+!
+
+≥ 1 − exp( −t). (A.32) 
+
+Proof. For a fixed environment e, a fixed set T , and a fixed θ supported on T , define the symmetric matrix 
+
+M (e)(θ) := G(e)(θ) − H(e)(θ).
+
+By Lemma 7 with ε = 1 /4, there exists a 1 /4-net 
+
+n
+
+w(T )
+
+> k
+
+oMT
+
+> k=1
+
+⊆ U(T ), where 
+
+MT := N
+
+14, U(T ), ∥ · ∥ 
+
+
+
+≤
+
+
+
+1 + 21/4
+
+|T |
+
+= 9 |T |. (A.33) By the symmetric-matrix bound in Lemma 7, 
+
+M (e) 
+
+> T T
+
+(θ) op 
+
+= sup  
+
+> w∈U(T)
+
+w, M (e)(θ)w
+
+≤ 2 sup  
+
+> k∈[MT]
+
+D
+
+w(T ) 
+
+> k
+
+, M (e)(θ)w(T )
+
+> k
+
+E
+
+.
+
+(A.34) Taking the supremum over θ satisfying Γ( θ) ⊆ T , we obtain sup 
+
+> Γ( θ)⊆T
+
+M (e) 
+
+> T T
+
+(θ) op 
+
+≤ 2 sup  
+
+> k∈[MT]
+
+sup 
+
+> Γ( θ)⊆T
+
+D
+
+w(T ) 
+
+> k
+
+, M (e)(θ)w(T )
+
+> k
+
+E
+
+= 2 sup  
+
+> k∈[MT]
+
+sup 
+
+> Γ( θ)⊆T
+
+ P (e) 
+
+> ne
+
+− P (e)fθ,w(T )
+
+> k
+
+,
+
+(A.35) where fθ,w(T )
+
+> k
+
+(x) := ψ′ ⟨θ, x⟩⟨w(T ) 
+
+> k
+
+, x⟩2. The number of possible support–net pairs is bounded by 
+
+Ms := X
+
+> S⊆[p],|S|≤ s
+
+MS∪S∗ ≤ 9s+s∗
+
+> s
+
+X
+
+> k=0
+
+pk
+
+
+
+≤ 9s+s∗ ep s
+
+s
+
+.
+
+44 Let CH > 0 denote the constant appearing in Lemma 12. For every fixed triple ( e, T, k ) with 
+
+k ∈ [MT ] and every u > 0, 
+
+P sup 
+
+> Γ( θ)⊆T
+
+ P (e) 
+
+> ne
+
+− P (e)fθ,w(T )
+
+> k
+
+≤ Θ( CH , 1, 1, 2, 0)Γ( T, u )
+
+!
+
+≥ 1 − 2exp( −u).
+
+Set u = v + log(2 Ms) ≤ 4V (v). Since |T | ≤ s + s∗, |T | + u ≤ 5V (v), yielding Γ( T, u ) ≤
+
+p5V (v)/n e + 5 V (v)/n e ≤ 5W (e)(v). Denoting D′(v) := ( s + s∗ + log(2 Msev)) /n e, applying the union bound over all support–net pairs, and using (A.35), we obtain 
+
+P  He ≤ Θ(10 CH , 1, 1, 2, 0) W (e)(v)
+
+≥ P
+
+
+
+He ≤ Θ(2 CH , 1, 1, 2, 0) 
+
+p D′(v) + D′(v)
+
+ 
+
+≥ 1 − 2Msexp( − log(2 Msev)) = 1 − exp( −v).
+
+Now set v = ϑ(t) = log( Ee t). For fixed e ∈ [E], define the event 
+
+C(e)(v) := He ≤ Θ(10 CH , 1, 1, 2, 0) W (e)(v) . (A.36) Under the event TEe=1 C(e)(ϑ(t)), 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+He ≤ Θ(10 CH , 1, 1, 2, 0) WE (t).
+
+Therefore, the above facts enable 
+
+P 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+He ≤ Θ(10 CH , 1, 1, 2, 0) WE (t)
+
+!
+
+≥ P
+
+> E
+
+\
+
+> e=1
+
+C(e)(ϑ(t)) 
+
+!
+
+≥ 1 − Eexp( −ϑ(t)) ≥ 1 − exp( −t).
+
+Let C = 10 CH . This completes the proof. 
+
+Lemma 14. Suppose Assumptions 1–4 and 7 hold. For each t > 0, define the event 
+
+A1,t =
+
+n
+
+∀β ∈ S, |△ R(β, β∗)| ≤ Θ( CR, 1, 1, 2, 0) WE (t)∥∆∥2
+
++ Θ( CR, 0, 1/2, 1, 1) W (t)∥∆∥
+
+o
+
+,
+
+(A.37) 
+
+with some universal constant CR > 0, where △R(β, β∗) is defined by 
+
+△R(β, β∗) := R(β) − R(β∗) −
+
+ bR(β) − bR(β∗)
+
+
+
+. (A.38) 45 Then for any t > 0,
+
+P [A1,t ] ≥ 1 − 2exp( −t).
+
+Proof. By (2.4) and the second-order Taylor formula with integral remainder, 
+
+△R(β, β∗) = 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+
+
+L(e)(β) − L(e)(β∗) −
+
+bL(e)(β) − bL(e)(β∗)
+
+ 
+
+= 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+D
+
+∆, ∇L(e)(β∗) − ∇ bL(e)(β∗)
+
+E
+
++ 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+
+
+∆,
+
+Z 10
+
+(1 − r)
+
+
+
+H(e)(β∗ + r∆) − G(e)(β∗ + r∆)
+
+
+
+∆
+
+
+
+= ⟨∆, A(β)∆⟩ + ⟨∆, b⟩ , (A.39) where H(e)(β) and G(e)(β) are defined as in (A.8), and A(β) and b are defined by 
+
+A(β) := 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+Z 10
+
+(1 − r)
+
+
+
+H(e)(β∗ + r∆) − G(e)(β∗ + r∆)
+
+
+
+dr, 
+
+b := 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+
+
+∇L(e)(β∗) − ∇ bL(e)(β∗)
+
+
+
+= 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+1
+
+neneX
+
+> i=1
+
+ε(e) 
+
+> i
+
+X(e) 
+
+> i
+
+− E[ε(e)X(e)]
+
+!
+
+.
+
+Here the second equation in deriving b is from (A.9). If β = β∗, then △R(β, β∗) = 0, and the event (A.37) holds trivially. In the following, we assume β̸ = β∗, and define 
+
+T := Γ( β) ∪ S∗, wβ := ∆
+
+∥∆∥, θβ,r := β∗ + r∆.
+
+Then |T | ≤ s + s∗, wβ ∈ U(T ), and Γ( θβ,r ) ⊆ T for every r ∈ [0 , 1]. Upper bound for ⟨∆, A(β)∆⟩. Since ∆ is ( s + s∗)-sparse, it has sup  
+
+> β∈S,β̸=β∗
+
+|⟨ ∆, A (β)∆⟩| ∥∆∥2
+
+= sup  
+
+> β∈S,β̸=β∗
+
+|⟨ wβ, A (β)wβ⟩| ≤ sup  
+
+> β∈S,β̸=β∗
+
+1
+
+E
+
+> E
+
+X
+
+> e=1
+
+Z 10
+
+(1 − r)
+
+D
+
+wβ, H(e)(θβ,r ) − G(e)(θβ,r )wβ
+
+E
+
+dr 
+
+≤ 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+Z 10
+
+(1 − r)He dr = 12E
+
+> E
+
+X
+
+> e=1
+
+He. (A.40) where He is the single-environment uniform Hessian-deviation bound defined by (A.30). 46 By Lemma 13, combining (A.32) and (A.40), there is C1 > 0 such that for any t > 0, 
+
+P  ∀ β ∈ S, |⟨ ∆, A (β)∆⟩| ≤ Θ( C1/2, 1, 1, 2, 0) WE (t)∥∆∥2
+
+= P
+
+
+
+sup  
+
+> β∈S,β̸=β∗
+
+|⟨ ∆, A (β)∆⟩| ∥∆∥2 ≤ Θ( C1/2, 1, 1, 2, 0) WE (t)
+
+
+
+≥ P 12E
+
+> E
+
+X
+
+> e=1
+
+He ≤ Θ ( C1/2, 1, 1, 2, 0) WE (t)
+
+!
+
+≥ 1 − exp( −t), (A.41) Upper bound for ⟨∆, b⟩. Since ∆ is ( s + s∗)-sparse, it has sup  
+
+> β∈S,β̸=β∗
+
+|⟨ ∆, b⟩| ∥∆∥ ≤ sup  
+
+> |S|≤ s, w∈U(T)
+
+|⟨ w, b⟩| ≤ 2 sup  
+
+> |S|≤ s,k ∈[MT]
+
+|⟨ w(T ) 
+
+> k
+
+, b⟩| . (A.42) where by Lemma 7 {w(T ) 
+
+> k
+
+}MT 
+
+> k=1
+
+be the 1 /4-covering of U(T ) and MT ≤ 9|T |. Additionally, 
+
+⟨w(T ) 
+
+> k
+
+, b⟩ = 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+1
+
+neneX
+
+> i=1
+
+
+
+Z(e) 
+
+> i
+
+(k, S ) − E[Z(e) 
+
+> i
+
+(k, S )] 
+
+
+
+,
+
+where Z(e) 
+
+> i
+
+(k, S ) := ε(e) 
+
+> i
+
+⟨w(T ) 
+
+> k
+
+, X(e) 
+
+> i
+
+⟩. By Assumptions 2 and 3, ∥⟨ w(T ) 
+
+> k
+
+, X(e) 
+
+> i
+
+⟩∥ ψ2 ≤ c2σx
+
+√κU
+
+and ∥ε(e) 
+
+> i
+
+∥ψ2 ≤ c1σε. Lemma 5 gives 
+
+Z(e) 
+
+> i
+
+(k, S ) ψ1
+
+≤ CZ σεσx
+
+√κU .
+
+By Lemma 6, there exists a universal constant C2 > 0 such that for any u > 0 and fixed k
+
+and S,
+
+P
+
+
+
+|⟨ w(T ) 
+
+> k
+
+, b⟩| ≤ D2(u)
+
+
+
+≥ 1 − 2exp( −u),
+
+where D2(u) is given by 
+
+D2(u) := Θ( C2, 0, 1/2, 1, 1) 
+
+r uEN 1
+
++ uEN 0
+
+
+
+.
+
+Direct verification yields 
+
+M1 = X
+
+> |S|≤ s
+
+MT ≤ X
+
+> |S|≤ s
+
+9|T | ≤
+
+> s
+
+X
+
+> i=0
+
+9i+s∗
+
+pi
+
+
+
+≤ 9s∗
+
+9ps
+
+s sX
+
+> i=0
+
+ sp
+
+i pi
+
+
+
+≤ 9s∗
+
+9ps
+
+s p
+
+X
+
+> i=0
+
+ sp
+
+i pi
+
+
+
+≤ 9s∗
+
+9ps
+
+s 
+
+1 + sp
+
+p
+
+≤ 9s∗
+
+9ep s
+
+s
+
+.
+
+47 Taking 
+
+u = log(2 M1et) ≤ 4
+
+
+
+t + s∗ + s log 
+
+ep s
+
+ 
+
+= 4 V (t)and applying the union bound yields 
+
+P sup  
+
+> |S|≤ s,k ∈[MT]
+
+|⟨ w(T ) 
+
+> k
+
+, b⟩| ≤ D2(4 V (t)) 
+
+!
+
+≥ P sup  
+
+> |S|≤ s,k ∈[MT]
+
+|⟨ w(T ) 
+
+> k
+
+, b⟩| ≤ D2(log(2 M1et)) 
+
+!
+
+≥ 1 − 2M1exp( − log(2 M1et)) = 1 − exp( −t). (A.43) We note that 
+
+D2(4 V (t)) ≤ Θ(4 C2, 0, 1/2, 1, 1) W (t) =: U2(t).
+
+Combining (A.42) and (A.43), we obtain 
+
+P
+
+
+
+∀β ∈ S, |⟨ ∆, b⟩| ≤ 2U2(t)∥∆∥
+
+
+
+= P
+
+
+
+sup  
+
+> β∈S,β̸=β∗
+
+|⟨ ∆, b⟩| ∥∆∥ ≤ 2U2(t)
+
+
+
+≥ P sup  
+
+> |S|≤ s,k ∈[MT]
+
+|⟨ w(T ) 
+
+> k
+
+, b⟩| ≤ U2(t)
+
+!
+
+≥ 1 − exp( −t). (A.44) Finally, combining (A.39), (A.41), and (A.44), setting CR := max {C1/2, 8C2}, and applying the union bound to the two resulting events, we obtain P(A1,t ) ≥ 1 − 2 exp( −t). 
+
+Lemma 15. Suppose Assumptions 1, 2, 4, 3, and 7 hold. For each t > 0, define the event 
+
+A2,t =
+
+(
+
+∀β ∈ S, △J(β, β∗) ≤ Θ( CJ , 0, 1/2, 1, 1) μS
+
+s
+
+V (t)
+
+EN 0
+
++ Θ( CJ , 0, 1, 1, 2) V (t)
+
+EN 0
+
++ Θ( CJ , 1, 3/2, 1, 1) W E (t)∥∆∥ + Θ( CJ , 2, 2, 2, 0) WE (t)∥∆∥2
+
++ Θ( CJ , 0, 1, 2, 2) |S∗ \ S| log(2 s∗Ee t)
+
+N1
+
+)
+
+,
+
+(A.45) 
+
+for a universal constant CJ > 0, where △J(β, β∗) is defined by 
+
+△J(β, β∗) := J(β) − J(β∗) −
+
+ bJ(β) − bJ(β∗)
+
+
+
+. (A.46) 48 Then for any t ∈ (0 , N 0 − log( E) − s∗],
+
+P[A2,t ] ≥ 1 − 7exp( −t).
+
+Proof. By (2.4) and (A.9), one can check that 
+
+J(β∗) = 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+1{β∗̸ = 0} ⊙ ∇ L(e)(β∗) 2
+
+= 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+1{β∗̸ = 0} ⊙ E[ε(e)X(e)] 2
+
+= 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+E[ε(e)X(e) 
+
+> S∗
+
+] 2
+
+= 0 ,
+
+(A.47) where the last equation is from (2.1). Now we denote 
+
+T := S ∪ S∗, I := S ∩ S∗, K := S∗ \ S. (A.48) A direct expansion gives 
+
+∇S L(e)(β) 2 − ∇S bL(e)(β) 2
+
+= ∇S L(e)(β) 2 − ∇S bL(e)(β) − ∇ S L(e)(β) + ∇S L(e)(β) 2
+
+= 2∆ (e) 
+
+> S
+
+− ∇S bL(e)(β) − ∇ S L(e)(β) 2
+
+,
+
+where ∆(e) 
+
+> S
+
+:= 
+
+D
+
+∇S L(e)(β), ∇S L(e)(β) − ∇ S bL(e)(β)
+
+E
+
+.
+
+The above facts, (A.46), (A.47) and (2.4) lead to 
+
+△J(β, β∗) = J(β) −
+
+ bJ(β) − bJ(β∗)
+
+
+
+= 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+
+
+∇S L(e)(β) 2 − ∇S bL(e)(β) 2
+
++ ∇S∗ bL(e)(β∗) 2
+
+= 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+
+
+2∆ (e) 
+
+> S
+
+− ∇S bL(e)(β) − ∇ S L(e)(β) 2
+
++ ∇S∗ bL(e)(β∗) 2
+
+(A.49) 
+
+≤ 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+
+
+2∆ (e) 
+
+> S
+
+− ∇I bL(e)(β) − ∇ I L(e)(β) 2
+
++ ∇S∗ bL(e)(β∗) 2
+
+= 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+
+
+2∆ (e) 
+
+> S
+
++ ∆ (e) 
+
+> I
+
++ ∇K bL(e)(β∗) 2
+
+,
+
+49 where ∆(e) 
+
+> I
+
+:= ∇I bL(e)(β∗) 2
+
+− ∇I bL(e)(β) − ∇ I L(e)(β) 2
+
+.
+
+Direct verification allows us to derive that 
+
+∇S bL(e)(β) = 1
+
+neneX
+
+> i=1
+
+h  
+
+ψ(⟨β, X(e) 
+
+> i
+
+⟩) − Y (e)
+
+> i
+
+
+
+X(e)
+
+> i,S
+
+i
+
+= 1
+
+neneX
+
+> i=1
+
+h  
+
+ψ(⟨β, X(e) 
+
+> i
+
+⟩) − ψ(⟨β∗, X(e) 
+
+> i
+
+⟩) + ψ(⟨β∗, X(e) 
+
+> i
+
+⟩) − Y (e)
+
+> i
+
+
+
+X(e)
+
+> i,S
+
+i
+
+= 1
+
+neneX
+
+> i=1
+
+h  
+
+ψ(⟨β, X(e) 
+
+> i
+
+⟩) − ψ(⟨β∗, X(e) 
+
+> i
+
+⟩)
+
+
+
+X(e)
+
+> i,S
+
+i
+
+− 1
+
+neneX
+
+> i=1
+
+ε(e) 
+
+> i
+
+X(e) 
+
+> i,S
+
+(A.50) =
+
+Z 10
+
+G(e) 
+
+> S, :
+
+(β∗ + r∆)dr 
+
+
+
+∆ − 1
+
+neneX
+
+> i=1
+
+ε(e) 
+
+> i
+
+X(e)
+
+> i,S
+
+= bG(e) 
+
+> S, :
+
+(β)∆ − 1
+
+neneX
+
+> i=1
+
+ε(e) 
+
+> i
+
+X(e) 
+
+> i,S
+
+,
+
+where the first and third equations are from (A.9), the fourth equation is from (A.8) and the Mean Value Theorem, X(e) 
+
+> i,S
+
+:= ( X(e) 
+
+> i
+
+)S , G(e) 
+
+> S, :
+
+(β) := ( G(e)(β)) S, : and bG(e) 
+
+> S, :
+
+(β) := ( bG(e)
+
+(β)) S, :
+
+with G(e)(β) and bG(e)
+
+(β) being defined by (A.8). Here, definitions of XS and GS, : can be found in Table 1. Similarly, from (A.9), we obtain 
+
+∇S L(e)(β) = E
+
+h 
+
+ψ(⟨β, X(e)⟩) − Y (e)
+
+
+
+X(e)
+
+> S
+
+i
+
+=
+
+Z 10
+
+H(e) 
+
+> S, :
+
+(β∗ + r∆)dr 
+
+
+
+∆ − E
+
+h
+
+ε(e)X(e)
+
+> S
+
+i
+
+(A.51) = cH(e) 
+
+> S, :
+
+(β)∆ − μ(e)(S),
+
+where cH(e)
+
+(β) and μ(e)(S) are defined by (A.8) and (A.12). Now we denote four terms, 
+
+T (e)1 (β) := 
+
+D
+
+μ(e)(S), μ(e)(S) − 1
+
+neneX
+
+> i=1
+
+ε(e) 
+
+> i
+
+X(e)
+
+> i,S
+
+E
+
+,T (e)2 (β) := 
+
+D
+
+μ(e)(S), bG(e) 
+
+> S, :
+
+(β)∆ − cH(e) 
+
+> S, :
+
+(β)∆
+
+E
+
+,T (e)3 (β) := 
+
+DcH(e) 
+
+> S, :
+
+(β)∆, 1
+
+neneX
+
+> i=1
+
+ε(e) 
+
+> i
+
+X(e) 
+
+> i,S
+
+− μ(e)(S)
+
+E
+
+,T (e)4 (β) := 
+
+DcH(e) 
+
+> S, :
+
+(β)∆, cH(e) 
+
+> S, :
+
+(β)∆ − bG(e) 
+
+> S, :
+
+(β)∆
+
+E
+
+,
+
+(A.52) which expand ∆ (e) 
+
+> S
+
+as follows, ∆(e) 
+
+> S
+
+=
+
+DcH(e) 
+
+> S, :
+
+(β)∆ − μ(e)(S), cH(e) 
+
+> S, :
+
+(β)∆ − bG(e) 
+
+> S, :
+
+(β)∆ + 1
+
+neneX
+
+> i=1
+
+ε(e) 
+
+> i
+
+X(e) 
+
+> i,S
+
+− μ(e)(S)
+
+E
+
+= T (e)1 (β) + T (e)2 (β) + T (e)3 (β) + T (e)4 (β).
+
+50 It follows from (A.9), (A.48), and (A.50) that 
+
+∇I bL(e)(β∗) − ∇ I bL(e)(β) = − 1
+
+neneX
+
+> i=1
+
+ε(e) 
+
+> i
+
+X(e) 
+
+> i,I
+
+− bG(e) 
+
+> I, :
+
+(β)∆ + 1
+
+neneX
+
+> i=1
+
+ε(e) 
+
+> i
+
+X(e)
+
+> i,I
+
+= − bG(e) 
+
+> I, :
+
+(β)∆,
+
+and 
+
+∇I bL(e)(β∗) + ∇I bL(e)(β)= − 1
+
+neneX
+
+> i=1
+
+ε(e) 
+
+> i
+
+X(e) 
+
+> i,I
+
++ bG(e) 
+
+> I, :
+
+(β)∆ − 1
+
+neneX
+
+> i=1
+
+ε(e) 
+
+> i
+
+X(e)
+
+> i,I
+
+= − 2
+
+neneX
+
+> i=1
+
+ε(e) 
+
+> i
+
+X(e) 
+
+> i,I
+
++ bG(e) 
+
+> I, :
+
+(β)∆.
+
+Moreover, since I = S ∩ S∗ and E[ε(e)X(e) 
+
+> S∗
+
+] = 0, equation (A.51) indicates 
+
+∇I L(e)(β) = cH(e) 
+
+> I, :
+
+(β)∆ − E
+
+h
+
+ε(e)X(e)
+
+> I
+
+i
+
+= cH(e) 
+
+> I, :
+
+(β)∆. (A.53) Using these facts, for ∆ (e) 
+
+> I
+
+, we have ∆(e) 
+
+> I
+
+=
+
+D
+
+∇I bL(e)(β∗) − ∇ I bL(e)(β) + ∇I L(e)(β), ∇I bL(e)(β∗) + ∇I bL(e)(β) − ∇ I L(e)(β)
+
+E
+
+=
+
+DcH(e) 
+
+> I, :
+
+(β)∆ − bG(e) 
+
+> I, :
+
+(β)∆, bG(e) 
+
+> I, :
+
+(β)∆ − 2
+
+neneX
+
+> i=1
+
+ε(e) 
+
+> i
+
+X(e) 
+
+> i,I
+
+− cH(e) 
+
+> I, :
+
+(β)∆
+
+E
+
+≤ 2T (e)5 (β),
+
+where T (e)5 (β) is defined by 
+
+T (e)5 (β) := 
+
+D bG(e) 
+
+> I, :
+
+(β)∆ − cH(e) 
+
+> I, :
+
+(β)∆, 1
+
+neneX
+
+> i=1
+
+ε(e) 
+
+> i
+
+X(e)
+
+> i,I
+
+E
+
+. (A.54) Finally, denote 
+
+T (e)6 (β) := 12 ∇K bL(e)(β∗) 2
+
+. (A.55) Recalling (A.49), these results yield the following upper bound for △J(β, β∗), 
+
+△J(β, β∗) ≤ 2
+
+E
+
+> E
+
+X
+
+> e=1 6
+
+X
+
+> i=1
+
+T (e) 
+
+> i
+
+(β) = 2
+
+E
+
+> 6
+
+X
+
+> i=1
+> E
+
+X
+
+> e=1
+
+T (e) 
+
+> i
+
+(β). (A.56) Let β ∈ S. If β = β∗, then △J(β, β∗) = 0, and (A.45) holds trivially. In the sequel, we assume β̸ = β∗, and derive an upper bound for each term | 1
+
+> E
+
+PEe=1 T (e) 
+
+> i
+
+(β)| for i ∈ [6]. Define 
+
+T := Γ( β) ∪ S∗, wβ := ∆
+
+∥∆∥, θβ,r := β∗ + r∆.
+
+51 Then |T | ≤ s + s∗, wβ ∈ U(T ), and Γ( θβ,r ) ⊆ T for every r ∈ [0 , 1]. Upper bound for F1(β) := | 1
+
+> E
+
+PEe=1 T (e)1 (β)|. From (A.52), we have 
+
+χ1(S) := F1(β) = 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+D
+
+μ(e)(S), μ(e)(S) − 1
+
+neneX
+
+> i=1
+
+ε(e) 
+
+> i
+
+X(e)
+
+> i,S
+
+E
+
+=: 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+1
+
+neneX
+
+> i=1
+
+
+
+E[Z(e)1,i (S)] − Z(e)1,i (S)
+
+
+
+,
+
+(A.57) where 
+
+Z(e)1,i (S) := ε(e) 
+
+> i
+
+⟨μ(e)(S), X(e) 
+
+> i,S
+
+⟩.
+
+By Assumptions 2 and 3, there exist universal constants c11 , c 12 > 0 such that ∥ε(e) 
+
+> i
+
+∥ψ2 ≤ c11 σε
+
+and ∥⟨ μ(e)(S), X(e) 
+
+> i,S
+
+⟩∥ ψ2 ≤ c12 σx
+
+√κU μ(e)(S) . By Lemma 5, there exists a universal constant 
+
+CZ1 > 0 such that 
+
+Z(e)1,i (S) ψ1
+
+≤ CZ1σεσx
+
+√κU μ(e)(S) ,
+
+Therefore, applying Lemma 6, there exists a universal constant C1 > 0 such that, for every fixed S and every u > 0, with probability at least 1 − 2 exp( −u), 
+
+χ1(S) ≤ Θ( C1, 0, 1/2, 1, 1) 
+
+vuutu
+
+> E
+
+X
+
+> e=1
+
+1
+
+neE2 ∥μ(e)(S)∥2 + u max 
+
+> e∈[E]
+
+∥μ(e)(S)∥
+
+En e
+
+
+
+≤ Θ( C1, 0, 1/2, 1, 1) μS
+
+r uEN 0
+
++ Θ( C1, 0, 1, 1, 2) uEN 0
+
+=: D1(S, u )Let Ns = Psi=1 
+
+ pi
+
+ ≤ (ep/s )s and specify 
+
+u = t + log(2 Ns) ≤ 2
+
+
+
+t + s log 
+
+ep s
+
+ 
+
+≤ 2V (t).
+
+Applying the union bound over all S ⊆ [p] with |S| ≤ s yields 
+
+P
+
+
+
+∀S ⊆ [p], |S| ≤ s, χ 1(S) ≤ D1(S, 2V (t)) 
+
+
+
+≥ P
+
+
+
+∀S ⊆ [p], |S| ≤ s, χ 1(S) ≤ D1(S, log(2 Nset)) 
+
+
+
+≥ 1 − 2Nsexp  − log(2 Nset)
+
+= 1 − exp( −t), (A.58) We note that 
+
+D1(S, 2V (t)) ≤ Θ(2 C1, 0, 1/2, 1, 1) μS
+
+s
+
+V (t)
+
+EN 0
+
++ Θ(2 C1, 0, 1, 1, 2) V (t)
+
+EN 0
+
+=: U1(S, t )52 Combining (A.57) and (A.58) and letting C1(t) := {∀ β ∈ S, F 1(β) ≤ U1(S, t )}, we obtain 
+
+P
+
+
+
+C1(t)
+
+
+
+≥ P
+
+
+
+∀S ⊆ [p], |S| ≤ s, χ 1(S) ≤ U1(S, t )
+
+
+
+≥ 1 − exp( −t). (A.59) Upper bound for F2(β) := | 1
+
+> E
+
+PEe=1 T (e)2 (β)|. For every β ∈ S, we have 
+
+F2(β) = 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+D
+
+μ(e)(S),
+
+ bG(e) 
+
+> S,T
+
+(β) − cH(e) 
+
+> S,T
+
+(β)
+
+
+
+∆T
+
+E
+
+≤ 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+μ(e)(S) bG(e) 
+
+> S,T
+
+(β) − cH(e) 
+
+> S,T
+
+(β) op 
+
+∥∆T ∥≤ σε
+
+√κU ∥∆∥ 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+Z 10
+
+G(e) 
+
+> T,T
+
+(θβ,r ) − H(e) 
+
+> T,T
+
+(θβ,r ) op 
+
+dr 
+
+≤ σε
+
+√κU ∥∆∥ 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+He, (A.60) where the last two inequalities use Lemma 8, the definition of He in (A.30), and the following fact 
+
+bG(e) 
+
+> S,T
+
+(β) − cH(e) 
+
+> S,T
+
+(β) op 
+
+≤
+
+Z 10
+
+G(e) 
+
+> T,T
+
+(θβ,r ) − H(e) 
+
+> T,T
+
+(θβ,r ) dr op 
+
+≤
+
+Z 10
+
+G(e) 
+
+> T,T
+
+(θβ,r ) − H(e) 
+
+> T,T
+
+(θβ,r ) op 
+
+dr 
+
+≤ H e
+
+Z 10
+
+1 dr ≤ H e.
+
+By Lemma 13, combining (A.32) and (A.60), defining the event 
+
+C2(t) := 
+
+n
+
+∀ β ∈ S, F 2(β) ≤ Θ( C2, 1, 3/2, 2, 1) WE (t)∥∆∥
+
+o
+
+,
+
+we can conclude that 
+
+P (C2(t)) ≥ P 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+He ≤ Θ ( C2, 1, 1, 2, 0) WE (t)
+
+!
+
+≥ 1 − exp( −t), (A.61) Upper bound for F3(β) := | 1
+
+> E
+
+PEe=1 T (e)3 (β)|. For every θ ∈ Rp,
+
+∥H(e)(θ)∥op = sup 
+
+> ∥w∥=1
+
+|⟨ w, H(e)(θ)w⟩| 
+
+= sup 
+
+> ∥w∥=1
+
+E[ψ′(⟨θ, X(e)⟩)⟨w, X(e)⟩2]
+
+≤ LψκU .
+
+53 Hence, by (A.8), ∥cH(e)
+
+(β)∥op ≤ R 10 ∥H(e)(θβ,r )∥op dr ≤ LψκU for every β ∈ S, thereby 
+
+F3(β) = 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+D
+
+b(e)3 (S), cH(e) 
+
+> S,T
+
+(β)∆T
+
+E
+
+≤ 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+∥cH(e) 
+
+> S,T
+
+(β)∆T ∥∥ b(e)3 (S)∥≤ LψκU ∥∆∥ 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+∥b(e)3 (S)∥, (A.62) where b(e)3 (S) is defined by 
+
+b(e)3 (S) := 1
+
+neneX
+
+> i=1
+
+ε(e) 
+
+> i
+
+X(e) 
+
+> i,S
+
+− μ(e)(S).
+
+One can check from Lemma 7 that 12 sup 
+
+> |S|≤ s
+
+∥b(e)3 (S)∥ = 12 sup 
+
+> |S|≤ s
+
+sup 
+
+> ∥w∥=1
+
+|⟨ w, b(e)3 (S)⟩| ≤ sup  
+
+> |S|≤ s,k ∈[MS]
+
+|⟨ w(S) 
+
+> k
+
+, b(e)3 (S)⟩| := χ(e)3 ,
+
+(A.63) where {w(S) 
+
+> k
+
+}MS 
+
+> k=1
+
+is the 1 /4-covering of U(S). In addition, for each ( e, S ) and k ∈ [MS ], 
+
+⟨w(S) 
+
+> k
+
+, b(e)3 (S)⟩ = 1
+
+neneX
+
+> i=1
+
+
+
+Z(e)3,ik (S) − E[Z(e)3,ik (S)] 
+
+
+
+,
+
+where 
+
+Z(e)3,ik (S) := ε(e)
+
+> i
+
+D
+
+w(S) 
+
+> k
+
+, X(e)
+
+> i,S
+
+E
+
+.
+
+By Assumptions 2 and 3, there exist universal constants c31 , c 32 > 0 such that ∥ε(e) 
+
+> i
+
+∥ψ2 ≤ c31 σε
+
+and ∥⟨ w(S) 
+
+> k
+
+, X(e) 
+
+> i,S
+
+⟩∥ ψ2 ≤ c32 σx
+
+√κU . By Lemma 5, there exists a universal constant CZ3 > 0such that 
+
+Z(e)3,ik (S) ψ1
+
+≤ CZ3σεσx
+
+√κU ,
+
+Therefore, applying Lemma 6, there exists a universal constant C3 > 0 such that, for every 
+
+u > 0 and every fixed ( e, S, k ), 
+
+P
+
+
+
+|⟨ w(S) 
+
+> k
+
+, b(e)3 (S)⟩| ≤ D(e)3 (u)
+
+
+
+≥ 1 − 2exp( −u),
+
+where D(e)3 (u) is defined by 
+
+D(e)3 (u) := Θ( C3, 0, 1/2, 1, 1) 
+
+r une
+
++ une
+
+
+
+.
+
+54 As M1 = P 
+
+> |S|≤ s
+
+MS ≤ Psj=0 9j  pj
+
+ ≤ (9ep s )s and taking u = log(2 M1ev) ≤ 4V (v) and applying the union bound yields 
+
+P
+
+
+
+χ(e)3 ≤ D(e)3 (4 V (v)) 
+
+
+
+≥ P
+
+
+
+χ(e)3 ≤ D(e)3 (log(2 M1ev)) 
+
+
+
+≥ 1 − 2M1exp( − log(2 M1ev)) (A.64) = 1 − exp( −v).
+
+Let C(e)3 (v) := {χ(e)3 ≤ D(e)3 (4 V (v)) }. Then under event TEe=1 C(e)3 (v), (A.62) and (A.63) yield 
+
+F3(β) ≤ 2LψκU ∥∆∥ 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+D(e)3 (4 V (v)) 
+
+≤ Θ(8 C3, 1, 3/2, 1, 1) ∥∆∥ 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+W (e)(v)Setting v = ϑ(t) and defining U3(t) := Θ(8 C3, 1, 3/2, 1, 1) WE (t) result in 
+
+P
+
+
+
+∀β ∈ S, F 3(β) ≤ U3(t)∥∆∥
+
+
+
+≥ P
+
+\ Ee=1 C(e)3 (ϑ(t)) 
+
+
+
+≥ 1 − Eexp( −ϑ(t)) ≥ 1 − exp( −t)Letting C3(t) =: {∀ β ∈ S, F 3(β) ≤ U3(t)∥∆∥} , we obtain 
+
+P (C3(t)) ≥ 1 − exp( −t). (A.65) Upper bound for F4(β) := | 1
+
+> E
+
+PEe=1 T (e)4 (β)|. For every β ∈ S, we have 
+
+F4(β) = 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+DcH(e) 
+
+> S,T
+
+(β)∆T ,
+
+hcH(e) 
+
+> S,T
+
+(β) − bG(e) 
+
+> S,T
+
+(β)
+
+i
+
+∆T
+
+E
+
+≤ 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+DcH(e) 
+
+> S,T
+
+(β)∆T ,
+
+hcH(e) 
+
+> S,T
+
+(β) − bG(e) 
+
+> S,T
+
+(β)
+
+i
+
+∆T
+
+E
+
+≤ 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+∥∆∥2 cH(e) 
+
+> T,T
+
+(β) op 
+
+cH(e) 
+
+> T,T
+
+(β) − bG(e) 
+
+> T,T
+
+(β) op 
+
+≤ LψκU ∥∆∥2 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+Z 10
+
+∥H(e) 
+
+> T,T
+
+(θβ,r ) − G(e) 
+
+> T,T
+
+(θβ,r )∥op dr 
+
+≤ LψκU ∥∆∥2 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+He. (A.66) By Lemma 13, combining (A.32) and (A.66) and defining the event 
+
+C4(t) := ∀ β ∈ S, F 4(β) ≤ Θ( C4, 2, 2, 2, 0) WE (t)∥∆∥2
+
+55 we can conclude that 
+
+P (C4(t)) ≥ P 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+He ≤ Θ ( C4, 1, 1, 2, 0) WE (t)
+
+!
+
+≥ 1 − exp( −t). (A.67) Upper bound for F5(β) := | 1
+
+> E
+
+PEe=1 T (e)5 (β)|. Denote 
+
+N∗ := x ∈ Rs∗
+
+: ∥x∥ = 1 ,
+
+b(e)5 := 1
+
+neneX
+
+> i=1
+
+ε(e) 
+
+> i
+
+X(e) 
+
+> i,S ∗
+
+= 1
+
+neneX
+
+> i=1
+
+ε(e) 
+
+> i
+
+X(e) 
+
+> i,S ∗
+
+− E[ε(e)X(e) 
+
+> S∗
+
+] ∈ Rs∗
+
+,
+
+A(e)5 (β) := 
+
+Z 10
+
+ H(e)
+
+> S∗,:
+
+(β∗ + r∆) − G(e)
+
+> S∗,:
+
+(β∗ + r∆)dr. 
+
+It follows from (A.54) and I ⊆ S∗ that 
+
+F5(β) = 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+*cH(e) 
+
+> I,T
+
+(β)∆T − bG(e) 
+
+> I,T
+
+(β)∆T , 1
+
+neneX
+
+> i=1
+
+ε(e) 
+
+> i
+
+X(e)
+
+> i,I
+
++
+
+≤ 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+cH(e) 
+
+> I,T
+
+(β)∆T − bG(e) 
+
+> I,T
+
+(β)∆T
+
+1
+
+neneX
+
+> i=1
+
+ε(e) 
+
+> i
+
+X(e)
+
+> i,I
+
+≤ 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+cH(e) 
+
+> S∗,T
+
+(β)∆T − bG(e) 
+
+> S∗,T
+
+(β)∆T
+
+1
+
+neneX
+
+> i=1
+
+ε(e) 
+
+> i
+
+X(e)
+
+> i,S ∗
+
+≤ ∥ ∆∥ 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+b(e)5 ∥cH(e) 
+
+> T,T
+
+(β) − bG(e) 
+
+> T,T
+
+(β)∥op 
+
+≤ ∥ ∆∥ 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+b(e)5 He. (A.68) Let {wk}M3 
+
+> k=1
+
+be the 1 /4-covering of set N∗ with M3 ≤ 9s∗
+
+, by Lemma 7, we have 12 b(e)5 = 12 sup 
+
+> w∈N∗
+
+|⟨ w, b(e)5 ⟩| ≤ sup 
+
+> k∈[M3]
+
+|⟨ wk, b(e)5 ⟩| =: χ(e)51 , (A.69) Then for each k ∈ [M3], we have 
+
+⟨wk, b(e)5 ⟩ = 1
+
+neneX
+
+> i=1
+
+
+
+Z(e)51 ,ik − E[Z(e)51 ,ik ]
+
+
+
+,
+
+where 
+
+Z(e)51 ,ik := 
+
+D
+
+wk, ε (e) 
+
+> i
+
+X(e)
+
+> i,S ∗
+
+E
+
+.
+
+By Assumptions 2 and 3, there exist universal constants c51 , c 52 > 0 such that ∥ε(e) 
+
+> i
+
+∥ψ2 ≤ c51 σε
+
+and ∥⟨ wk, X(e) 
+
+> i,S ∗
+
+⟩∥ ψ2 ≤ c52 σx
+
+√κU . By Lemma 5, there exists a universal constant CZ5 > 056 such that 
+
+Z(e)51 ,ik ψ1
+
+≤ CZ5σεσx
+
+√κU .
+
+Therefore, applying Lemma 6, there exists a universal constant C51 > 0 such that, for every 
+
+u > 0 and every fixed ( e, k ), 
+
+P
+
+
+
+|⟨ wk, b(e)5 ⟩| ≤ D(e)51 (u)
+
+
+
+≥ 1 − 2exp( −u),
+
+where D(e)51 (u) is defined by 
+
+D(e)51 (u) := Θ ( C51 , 0, 1/2, 1, 1) 
+
+r une
+
++ une
+
+
+
+.
+
+Since M3 ≤ 9s∗
+
+, taking u = log(2 M3ev) ≤ 3( s∗ + v) and applying the union bound yields 
+
+P
+
+
+
+χ(e)51 ≤ D(e)51 (3( s∗ + v)) 
+
+
+
+≥ P
+
+
+
+χ(e)51 ≤ D(e)51 (log(2 M3ev)) 
+
+
+
+≥ 1 − 2M3exp( − log(2 M3ev)) = 1 − exp( −v).
+
+(A.70) We note that 
+
+D(e)51 (3( s∗ + v)) ≤ Θ (3 C51 , 0, 1/2, 1, 1) 
+
+r s∗ + vne
+
++ s∗ + vne
+
+
+
+=: U (e)51 (v).
+
+Combining (A.69) and (A.70) and defining event C(e)51 (v) := {∥ b(e)5 ∥ ≤ 2U (e)51 (v)}, we obtain 
+
+P
+
+
+
+C(e)51 (v)
+
+
+
+≥ 1 − exp( −v). (A.71) By Lemma 13, defining the event C(e)52 (v) := {H e ≤ Θ( C52 , 1, 1, 2, 0) W (e)(v)}, we have 
+
+P
+
+
+
+C(e)52 (v)
+
+
+
+≥ 1 − exp( −v). (A.72) Under the event TEe=1 
+
+n
+
+C(e)51 (v) ∩ C (e)52 (v)
+
+o
+
+, we have 
+
+F5(β) ≤ 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+Θ(3 C51 C52 , 1, 3/2, 3, 1) 
+
+r s∗ + vne
+
++ s∗ + vne
+
+
+
+W (e)(v)∥∆∥≤ 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+Θ(6 C5, 1, 3/2, 3, 1) 
+
+rs∗ + vne
+
+s
+
+V (v)
+
+ne
+
++ V (v)
+
+ne
+
+ ∥∆∥≤ Θ(6 C5, 1, 3/2, 3, 1) √s∗ + v
+
+pV (v)
+
+N1
+
++ V (v)
+
+N2
+
+!
+
+∥∆∥, (A.73) where C5 := C51 C52 and the second inequality uses √x + x ≤ 2√x for x = ( s∗ + v)/n e ∈ (0 , 1] 57 by ne ≥ N0 ≥ s∗ + v for all e ∈ [E]. The probability of the joint event is bounded as 
+
+P
+
+> E
+
+\
+
+> e=1
+
+n
+
+C(e)51 (v) ∩ C (e)52 (v)
+
+o!
+
+= 1 − P
+
+> E
+
+[
+
+> e=1
+
+n
+
+C(e)51 (v) ∪ C (e)52 (v)
+
+o!
+
+≥ 1 −
+
+> E
+
+X
+
+> e=1
+
+P
+
+
+
+C(e)51 (v) ∪ C (e)52 (v)
+
+
+
+≥ 1 −
+
+> E
+
+X
+
+> e=1
+
+
+
+P
+
+
+
+C(e)51 (v)
+
+
+
++ P
+
+
+
+C(e)52 (v)
+
+ 
+
+≥ 1 − 2E exp( −v), (A.74) where the last inequality is from (A.71) and (A.72). Specifying v = ϑ(t) and define 
+
+U5(t) := Θ(6 C5, 1, 3/2, 3, 1) ps∗ + ϑ(t)
+
+pV (ϑ(t)) 
+
+N1
+
++ V (ϑ(t)) 
+
+N2
+
+!
+
+,
+
+combining (A.73) and (A.74), we obtain 
+
+P
+
+
+
+∀β ∈ S, F 5(β) ≤ U5(t)∥∆∥
+
+
+
+≥ P
+
+\ Ee=1 
+
+n
+
+C(e)51 (ϑ(t)) ∩ C (e)52 (ϑ(t)) 
+
+o 
+
+≥ 1 − 2E exp( −ϑ(t)) = 1 − 2exp( −t).
+
+Define the event C5(t) := {∀ β ∈ S, F 5(β) ≤ U5(t)∥∆∥} , then we have 
+
+P
+
+
+
+C5(t)
+
+
+
+≥ 1 − 2exp( −t), (A.75) provided that 
+
+N0 ≥ s∗ + ϑ(t). (A.76) Upper bound for F6(β) := | 1
+
+> E
+
+PEe=1 T (e)6 (β)|. It follows from (A.55) that 
+
+F6(β) = 12E
+
+> E
+
+X
+
+> e=1
+
+1
+
+neneX
+
+> i=1
+
+ε(e) 
+
+> i
+
+X(e)
+
+> i,K
+> 2
+
+= 12E
+
+> E
+
+X
+
+> e=1
+
+1
+
+neneX
+
+> i=1
+
+ε(e) 
+
+> i
+
+X(e) 
+
+> i,K
+
+− E[ε(e)X(e) 
+
+> K
+
+]
+
+> 2
+
+= 12E
+
+> E
+
+X
+
+> e=1
+
+X
+
+> j∈K
+
+1
+
+neneX
+
+> i=1
+
+ε(e) 
+
+> i
+
+X(e) 
+
+> i,j
+
+− E[ε(e)X(e) 
+
+> j
+
+]
+
+> 2
+
+= 12E
+
+> E
+
+X
+
+> e=1
+
+X
+
+> j∈K
+
+b(e)
+
+> j
+> 2
+
+, (A.77) 58 where the second equation is from K ⊆ S∗ and E[ε(e)X(e) 
+
+> S∗
+
+] = 0, and Z(e)6,ij := ε(e) 
+
+> i
+
+X(e) 
+
+> i,j
+
+and 
+
+b(e) 
+
+> j
+
+:= 1
+
+neneX
+
+> i=1
+
+
+
+Z(e)6,ij − E[Z(e)6,ij ]
+
+
+
+.
+
+By Assumptions 2 and 3, there exist universal constants c61 , c 62 > 0 such that ∥ε(e) 
+
+> i
+
+∥ψ2 ≤ c61 σε
+
+and ∥X(e) 
+
+> i,j
+
+∥ψ2 ≤ c62 σx
+
+√κU . By Lemma 5, there exists a universal constant CZ6 > 0 such that 
+
+Z(e)6,ij ψ1
+
+≤ CZ6σεσx
+
+√κU .
+
+Therefore, by Lemma 6, there is a constant C61 > 0 such that, for every u > 0 and ( e, j ), 
+
+P
+
+
+
+C(e)6,j (u)
+
+
+
+= P
+
+
+
+b(e) 
+
+> j
+
+≤ D(e)6,j (u)
+
+
+
+≥ 1 − 2exp( −u),
+
+where C(e)6,j (u) and D(e)6,j (u) are defined by 
+
+C(e)6,j (u) := 
+
+n
+
+b(e) 
+
+> j
+
+≤ D(e)6,j (u)
+
+o
+
+,D(e)6,j (u) := Θ ( C61 , 0, 1/2, 1, 1) 
+
+r une
+
++ une
+
+
+
+.
+
+By the union bound, 
+
+P \
+
+> e∈[E],j ∈S∗
+
+C(e)6,j (u)
+
+!
+
+≥ 1 −
+
+> E
+
+X
+
+> e=1
+
+X
+
+> j∈S∗
+
+P
+
+
+
+C(e)6,j (u)
+
+
+
+≥ 1 − 2Es ∗exp( −u). (A.78) By letting C6 := C261 and (A.77), under the event T 
+
+> e∈[E],j ∈S∗
+
+C(e)6,j (u), since K ⊆ S∗ for every 
+
+β ∈ S, we have, simultaneously for every β ∈ S,
+
+F6(β) = 12E
+
+> E
+
+X
+
+> e=1
+
+X
+
+> j∈K
+
+b(e)
+
+> j
+> 2
+
+≤ 12E
+
+> E
+
+X
+
+> e=1
+
+X
+
+> j∈K
+
+(Θ( C61 , 0, 1/2, 1, 1)) 2
+
+r une
+
++ une
+
+2
+
+≤ 2|K|
+
+E Θ ( C6, 0, 1, 2, 2) 
+
+> E
+
+X
+
+> e=1
+
+une
+
+= Θ (2 C6, 0, 1, 2, 2) |K| uN1
+
+,
+
+where the second inequality is from u/n e ∈ (0 , 1] by ne ≥ N0 ≥ u for any e ∈ [E]. Taking 
+
+u = log(2 s∗Ee t), the above two facts lead to 
+
+P (C6(t)) ≥ P \
+
+> e∈[E],j ∈S∗
+
+C(e)6,j (log(2 s∗Ee t)) 
+
+!
+
+≥ 1 − exp( −t), (A.79) 59 provided that 
+
+N0 ≥ log(2 s∗Ee t), (A.80) where C6(t) := {∀ β ∈ S, F 6(β) ≤ U6(t)} and U6(t) is defined by 
+
+U6(t) := Θ (2 C6, 0, 1, 2, 2) |K|log(2 s∗Ee t)
+
+N1
+
+.
+
+Conclusion. Combining (A.59), (A.61), (A.65), (A.67), (A.75), (A.79) with the decomposition (A.56), and taking CJ := max {4C1, 2C2, 16 C3, 2C4, 12 C5, 4C6}, we obtain T6 
+
+> k=1
+
+Ck(t) ⊆ A 2,t .Therefore, by the union bound, 
+
+P(A2,t ) ≥ P
+
+\ 6
+
+> k=1
+
+Ck(t)
+
+
+
+≥ 1 −
+
+> 6
+
+X
+
+> k=1
+
+P
+
+
+
+Ck(t)
+
+
+
+≥ 1 − 7exp( −t),
+
+the inequality in (A.45) holds provided that s∗ ≥ 1 and 
+
+N0 ≥ max 
+
+n
+
+s∗ + ϑ(t), log(2 Es ∗et)
+
+o
+
+. (A.81) This completes the proof. 
+
+A.3.2 Proof of Theorem 1 
+
+Proof. Let B and κB be as in Assumption 5. For any β ∈ S, let S = Γ( β), T = S ∪ S∗, and ∆ = β − β∗. By (A.47), J(β∗) = 0. Hence 
+
+F (β) − F (β∗) = R(β) − R(β∗) + λJ (β). (A.82) When β ∈ NB , the segment from β∗ to β lies in NB due to β∗ ∈ NB , thereby β∗ + r∆ ∈ NB
+
+for every r ∈ [0 , 1]. By the integral form of Taylor expansion, 
+
+△R(β) := R(β) − R(β∗)= 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+ L(e)(β) − L(e)(β∗)
+
+= 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+
+
+∇L(e)(β∗), ∆ +
+
+Z 10
+
+(1 − r)
+
+D
+
+H(e)(β∗ + r∆)∆, ∆
+
+E
+
+dr 
+
+
+
+= ⟨− u, ∆⟩ +
+
+DfH∆, ∆
+
+E
+
+, (A.83) where 
+
+fH := 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+Z 10
+
+(1 − r)H(e)(β∗ + r∆) dr, 
+
+60 u := − 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+∇L(e)(β∗) = 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+E[ε(e)X(e)].
+
+By Assumption 5, 
+
+fHT,T = 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+Z 10
+
+(1 − r)H(e) 
+
+> T,T
+
+(β∗ + r∆) dr ⪰ κB
+
+2 I. (A.84) Thus fHT,T is positive definite, and Young’s inequality gives 
+
+△R(β) = ⟨− u, ∆⟩ +
+
+DfH∆, ∆
+
+E
+
+= ⟨− uT , ∆T ⟩ +
+
+DfHT,T ∆T , ∆T
+
+E
+
+≥ 12
+
+DfHT,T ∆T , ∆T
+
+E
+
+− 12
+
+DfH−1 
+
+> T,T
+
+uT , uT
+
+E
+
+, (A.85) where the inequality uses 
+
+⟨∆T , uT ⟩ =
+
+DfH1/2 
+
+> T,T
+
+∆T , fH−1/2 
+
+> T,T
+
+uT
+
+E
+
+≤ 12
+
+DfHT,T ∆T , ∆T
+
+E
+
++ 12
+
+DfH−1 
+
+> T,T
+
+uT , uT
+
+E
+
+.
+
+Write bS = ∥uS ∥2. The zero scores on S∗ in (A.47) imply uS∗ = 0, so the coordinates in 
+
+T \ S contribute zero, and ∥uT ∥2 = bS .Combining (A.82), (A.85), and (A.84) yields 
+
+F (β) − F (β∗) ≥ κB
+
+4 ∥∆∥2 + λJ (β) − bS
+
+κB
+
+. (A.86) If S ∩ TE = ∅, then bS = 0. If S ∩ TE̸ = ∅, then J(β) ≥ dS by the definition in Assumption 6. The definition of λ∗ 
+
+> B
+
+and the condition λ ≥ 2λ∗ 
+
+> B
+
+give 
+
+bS
+
+κB
+
+≤ λ∗ 
+
+> B
+
+dS ≤ λ
+
+2 J(β).
+
+Substitution into (A.86) proves (2.9) in both cases. When ∥β∥ > B , (2.5) gives R(β) > R (β∗). Since λJ (β) ≥ 0, (A.82) gives F (β) > F (β∗). Together with (2.9), this proves global uniqueness. 
+
+A.3.3 Empirical Localization and Attainment Lemma 16 (Empirical localization and attainment) . Suppose Assumption 5 and the assump-tions of Lemmas 14 and 15 hold. Let B and γ be as in Assumption 5, and let λ ≥ 0 and 
+
+61 t > 0. There exists a constant C > 0 such that, if 
+
+N0 ≥ C max 
+
+
+
+V (ϑ(t)) , B2(1 + B)2
+
+γ2 V (ϑ(t)) , log(2 Es ∗et), λs ∗ log(2 Es ∗et)
+
+γ
+
+
+
+, (A.87) 
+
+then, on the event A1,t ∩ C 6(t), which has probability at least 1 − 3e−t,
+
+{β ∈ S : bF (β) ≤ bF (β∗)} ⊆ { β ∈ S : ∥β∥ < B }.
+
+Moreover, bF attains its minimum over S, and every global minimizer satisfies ∥bβ∥ < B .Proof. The sample size condition ensures (A.80). Lemma 14 and (A.79) give P(A1,t ) ≤ 2e−t
+
+and P(C6(t)) ≤ e−t, respectively. The union bound yields P(A1,t ∩ C 6(t)) ≥ 1 − 3e−t. All inequalities below hold on this event. On A1,t , Lemma 14 gives 
+
+|△ R(β, β∗)| ≤ Θ( CR, 0, 1/2, 1, 1) W (t)∥β − β∗∥ + Θ( CR, 1, 1, 2, 0) WE (t)∥β − β∗∥2.
+
+For β = 0 and for every β ∈ S with ∥β∥ = B, Assumption 5 ∥β − β∗∥ ≤ B + ∥β∗∥ ≤ 2B.By (A.10), N1 ≥ N0 and ne ≥ N0 for each e. Since V (t) ≤ V (ϑ(t)) ≤ N0, we obtain 
+
+W (t) = 
+
+s
+
+V (t)
+
+EN 1
+
++ V (t)
+
+EN 0
+
+≤
+
+s
+
+V (t)
+
+EN 0
+
++ V (t)
+
+EN 0
+
+≤ 2
+
+s
+
+V (t)
+
+EN 0
+
+,WE (t) = 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+s
+
+V (ϑ(t)) 
+
+ne
+
++ V (ϑ(t)) 
+
+ne
+
+
+
+≤
+
+s
+
+V (ϑ(t)) 
+
+N0
+
++ V (ϑ(t)) 
+
+N0
+
+≤ 2
+
+s
+
+V (ϑ(t)) 
+
+N0
+
+.
+
+(A.88) The last inequality in each bound uses x ≤ √x for 0 ≤ x ≤ 1. Since 2 B + (2 B)2 ≤ 4B(1 + B), at the origin and on the sparse sphere we have 
+
+|△ R(β, β∗)| ≤ CB (1 + B)
+
+s
+
+V (ϑ(t)) 
+
+N0
+
+=: qn. (A.89) By (A.77), taking β = 0 gives K = S∗ \ Γ(0) = S∗ and 2F6(0) = 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+1
+
+neneX
+
+> i=1
+
+ε(e) 
+
+> i
+
+X(e)
+
+> i,S ∗
+> 2
+
+= bJ(β∗),
+
+where the last equality follows from the empirical score at β∗. The bound defining C6(t) in 62 (A.79), evaluated at β = 0, gives 
+
+bJ(β∗) ≤ C s∗ log(2 Es ∗et)
+
+N1
+
+≤ C s∗ log(2 Es ∗et)
+
+N0
+
+. (A.90) By (A.87), with a sufficiently large constant, (A.89) and (A.90) imply 
+
+qn ≤ γ/ 2, λ bJ(β∗) ≤ γ/ 2. (A.91) For any θ ∈ S with ∥θ∥ = B, the definition of △R gives 
+
+bR(θ) − bR(0) =  bR(θ) − bR(β∗) −  bR(0) − bR(β∗)
+
+= R(θ) − R(0) − △ R(θ, β∗) + △R(0 , β∗)
+
+≥ R(θ) − R(0) − |△ R(θ, β∗)| − |△ R(0 , β∗)|≥ R(θ) − R(0) − 2qn ≥ 2γ − 2qn ≥ γ. (A.92) where the last three inequalities follow from (A.89) applied at θ and 0, (2.5), and (A.91), respectively. For the same θ, we also have 
+
+bR(θ) − bF (β∗) = bR(θ) − bR(β∗) − λ bJ(β∗)= R(θ) − R(β∗) − △ R(θ, β∗) − λ bJ(β∗)
+
+≥ 2γ − qn − λ bJ(β∗) ≥ γ. (A.93) The first inequality uses (2.5) and (A.89). The second follows from qn ≤ γ/ 2 and λ bJ(β∗) ≤ γ/ 2in (A.91). Now take any β ∈ S with ∥β∥ ≥ B and set r = B/ ∥β∥ ∈ (0 , 1]. Since r > 0, we have Γ( rβ) = Γ( β) and hence rβ ∈ S. Also, ∥rβ∥ = B, so both (A.92) and (A.93) apply at rβ.By convexity of bR,
+
+bR(rβ) = bR((1 − r)0 + rβ) ≤ (1 − r) bR(0) + r bR(β).
+
+Rearranging and using (A.92), we obtain 
+
+bR(β) − bR(rβ) ≥ 1 − rr
+
+ bR(rβ) − bR(0)  ≥ 1 − rr γ ≥ 0. (A.94) It follows that 
+
+bF (β) ≥ bR(β) ≥ bR(rβ) ≥ bF (β∗) + γ, 
+
+where the first inequality follows from λ bJ(β) ≥ 0. The second follows from (A.94), and the last follows from (A.93) applied at rβ.63 Since γ > 0, every β ∈ S satisfying bF (β) ≤ bF (β∗) must have ∥β∥ < B .Finally, if βm → β in S, then Γ( β) ⊆ Γ( βm) for all sufficiently large m. By continuity of the empirical score, lim inf 
+
+> m→∞
+
+bJ(βm) ≥ lim 
+
+> m→∞
+
+1
+
+E
+
+> E
+
+X
+
+> e=1
+
+∥∇ Γ( β) bL(e)(βm)∥2 = bJ(β).
+
+Thus bF is lower semicontinuous on the closed set S. Its reference sublevel set is nonempty, closed, and bounded. Consequently, bF attains its minimum on that sublevel set. Every point outside it has objective value greater than bF (β∗), so this minimum is global. 
+
+A.3.4 Proof of Theorem 2 
+
+Proof. For any β ∈ S, let ∆ := β − β∗ and K := S∗ \ S. Recalling definitions of △R(β, β∗)in (A.38) and △J(β, β∗) in (A.46), we expand the difference of the objective function as 
+
+F (β) − F (β∗) = bF (β) − bF (β∗) + F (β) − bF (β) + bF (β∗) − F (β∗)= bF (β) − bF (β∗) + R(β) − R(β∗) −
+
+ bR(β) − bR(β∗)
+
+
+
++ λ
+
+h
+
+J(β) − J(β∗) −
+
+ bJ(β) − bJ(β∗)
+
+i 
+
+= bF (β) − bF (β∗) + △R(β, β∗) + λ△J(β, β∗). (A.95) It follows from (A.10) that N1 ≥ N0 and N2 ≥ N1
+
+√N0. Since 
+
+V (ϑ(t)) = ϑ(t) + s∗ + s log( ep/s ) ≥ s∗ + ϑ(t),
+
+there is ps∗ + ϑ(t)pV (ϑ(t)) ≤ V (ϑ(t)) .
+
+Denote 
+
+eV (t) := V (t)
+
+EN 0
+
+, eVϑ(t) := V (ϑ(t)) 
+
+N0
+
+.
+
+From (2.10) that 
+
+N0 ≥ max {V (ϑ(t)) , s ∗ + ϑ(t)} , (A.96) then we obtain V (t)
+
+EN 1
+
+≤ eV (t) ≤
+
+qeV (t)and 
+
+ps∗ + ϑ(t)
+
+pV (ϑ(t)) 
+
+N1
+
++ V (ϑ(t)) 
+
+N2
+
+!
+
+≤ V (ϑ(t)) 
+
+N1
+
++ V (ϑ(t)) 
+
+N1
+
+s
+
+s∗ + ϑ(t)
+
+N0
+
+≤ 2 eVϑ(t).
+
+64 By (A.88), W (t) ≤ 2
+
+qeV (t) and WE (t) ≤ 2
+
+qeVϑ(t). Hence, 
+
+W E (t) ≤ 2( σx + 1) 
+
+qeVϑ(t) + 2 σ2 
+
+> x
+
+eVϑ(t) ≤ 2( σ2 
+
+> x
+
++ σx + 1) 
+
+qeVϑ(t).
+
+Therefore, by Lemma 15, we can choose a universal constant 
+
+C := max 
+
+n
+
+2CJ , (2 + 2 /σ x)CJ , 2LψCJ , 2CR
+
+o
+
+such that the following event holds with probability at least 1 − 7exp( −t), 
+
+A3,t := 
+
+n
+
+∀β ∈ S, λ △J(β, β∗) ≤ I1 + I2 + I3 + I4 + I5
+
+o
+
+,
+
+where I1-I5 are defined by 
+
+I1 := Θ( λC, 0, 1/2, 1, 1) μS
+
+qeV (t),I2 := (Θ( λC, 1, 3/2, 2, 1) + Θ( λC, 1, 3/2, 3, 1)) 
+
+qeVϑ(t)∥∆∥,I3 := Θ( λC, 2, 2, 2, 0) 
+
+qeVϑ(t)∥∆∥2, (A.97) 
+
+I4 := Θ( λC, 0, 1, 1, 2) eV (t),I5 := Θ( λC, 0, 1, 2, 2) |K| log(2 s∗Ee t)
+
+N0
+
+.
+
+Similarly, by Lemma 14 and λ ≥ 1, the following event holds with probability at least 1 − 2exp( −t), 
+
+A4,t =
+
+n
+
+∀β ∈ S, △R(β, β∗) ≤ I6 + I7
+
+o
+
+, (A.98) where I6 and I7 are defined by 
+
+I6 := Θ( λC, 0, 1/2, 1, 1) 
+
+qeV (t)∥∆∥,I7 := Θ( λC, 1, 1, 2, 0) 
+
+qeVϑ(t)∥∆∥2.
+
+(A.99) Define Θ1 := Θ(16 C2, 2, 3, 2, 2) + Θ(1 .5C2, 0, 1, 2, 2) ,
+
+Θ21 := Θ( C, 0, 1/2, 1, 1) ,
+
+Θ22 := Θ( C, 1, 3/2, 2, 1) + Θ( C, 1, 3/2, 3, 1) ,
+
+Θ3 := Θ( C, 2, 2, 2, 0) + Θ( C, 1, 1, 2, 0) ,
+
+Θ4 := Θ( C, 0, 1, 1, 2) ,
+
+Θ5 := Θ(8 C2, 0, 2, 4, 4) (A.100) 65 By the definition of Θ( ·, ·, ·, ·, ·) in (A.11), these constants depend only on ( Lψ, κ U , σ x, σ ε, A, v 0), since the same is true of the concentration constant C.Since log(2 Es ∗et) ≤ s∗ + ϑ(t) ≤ V (ϑ(t)), the terms in N2(t) cover the complexity and sphere-risk requirements, and N1(t) covers the reference penalty requirement. For sufficiently large c1, (2.10) thus implies (A.81) and (A.87). The joint event A1,t ∩ T6 
+
+> k=1
+
+Ck(t) has probability at least 1 − 9e−t by the union bound in the proofs of Lemmas 14 and 15. On this event, both A3,t and A4,t hold, so the following event holds as well. 
+
+At =
+
+n
+
+∀β ∈ S, △R(β, β∗) + λ△J(β, β∗) ≤ I1 + I′ 
+
+> 2
+
++ I′ 
+
+> 3
+
++ I4 + I5
+
+o
+
+, (A.101) where I′ 
+
+> 2
+
+and I′ 
+
+> 3
+
+are defined by 
+
+I′ 
+
+> 2
+
+:= I6 + I2 = λΘ21 
+
+qeV (t)∥∆∥ + λΘ22 
+
+qeVϑ(t)∥∆∥,I′ 
+
+> 3
+
+:= I7 + I3 = λΘ3
+
+qeVϑ(t)∥∆∥2,
+
+(A.102) For I1, it follows that 
+
+I1 ≤ Θ( λC, 0, 1/2, 1, 1) 
+
+qeV (t)
+
+q
+
+2J(β) + 2 L2
+
+> ψ
+
+κ2 
+
+> U
+
+∥∆∥2
+
+≤ Θ( λC, 0, 1/2, 1, 1) 
+
+qeV (t)
+
+q 
+
+2L2
+
+> ψ
+
+κ2 
+
+> U
+
+∥∆∥2 + p2J(β)
+
+
+
+= Θ( λC, 1, 3/2, 1, 1) 
+
+qeV (t)p2∥∆∥2 + Θ( √λC, 0, 1/2, 1, 1) 
+
+qeV (t)p2λJ (β)
+
+≤ Θ(16 λ2C2, 2, 3, 2, 2) eV (t)
+
+κB
+
++ κB ∥∆∥2
+
+32 + Θ( λC 2, 0, 1, 2, 2) eV (t) + λJ (β)2
+
+≤ Θ1λ2 eV (t)
+
+κB
+
++ κB ∥∆∥2
+
+32 + λJ (β)2 , (A.103) where the first inequality is by Lemma 9, the second inequality uses √a + b ≤ √a + √b, and the third inequality follows from Young’s inequality 2 ab ≤ a2/τ + τ b 2 with τ = κB /32 and 
+
+τ = 1 /2, respectively, and the last inequality holds from λ ≥ κB .For I′
+
+> 2
+
+, it follows from Young’s inequality that 
+
+I′ 
+
+> 2
+
+≤ κB ∥∆∥2
+
+64 + 16Θ 221 λ2 eV (t)
+
+κB
+
++ κB ∥∆∥2
+
+64 + 16Θ 222 λ2 eVϑ(t)
+
+κB
+
+= κB ∥∆∥2
+
+32 + 16Θ 221 λ2 eV (t)
+
+κB
+
++ 16Θ 222 λ2 eVϑ(t)
+
+κB
+
+(A.104) 66 For I′
+
+> 3
+
+, it follows that 
+
+I′ 
+
+> 3
+
+= λΘ3
+
+qeVϑ(t)∥∆∥2 ≤ κB ∥∆∥2
+
+32 , (A.105) which is due to (2.10), namely, 
+
+N0 ≥ c1λ2V (ϑ(t)) (κB )2 with c1 ≥ (32Θ 3)2. (A.106) For I4, it follows from λ ≥ κB that 
+
+I4 = Θ 4λ eV (t) ≤ Θ4λ2 eV (t)
+
+κB
+
+. (A.107) For I5, it follows from Young’s inequality that 
+
+I5 = Θ( λC, 0, 1, 2, 2) |K| log(2 s∗Ee t)
+
+N0
+
+≤ Θ5|K|
+
+(β∗ 
+
+> 0
+
+)2
+
+ λ2
+
+κB
+
+  log(2 s∗Ee t)
+
+N0
+
+2
+
++ κB |K|(β∗ 
+
+> 0
+
+)2
+
+32 
+
+≤ Θ5s∗
+
+(β∗ 
+
+> 0
+
+)2
+
+ λ2
+
+κB
+
+  log(2 s∗Ee t)
+
+N0
+
+2
+
++ κB ∥∆∥2
+
+32 , (A.108) where the last inequality follows from |K| ≤ s∗ and 
+
+|K|(β∗ 
+
+> 0
+
+)2 ≤ ∥ β∗ 
+
+> K
+
+∥2 = ∥βK − β∗ 
+
+> K
+
+∥2 ≤ ∥ β − β∗∥2.
+
+Putting (A.101)–(A.108) together, the following bound 
+
+△R(β, β∗) + λ△J(β, β∗) ≤ κB ∥∆∥2
+
+8 + λJ (β)2+ (Θ 1 + 16Θ 221 + Θ 4)λ2 eV (t)
+
+κB
+
++ 16Θ 222 λ2 eVϑ(t)
+
+κB
+
++ Θ5s∗λ2
+
+(β∗ 
+
+> 0
+
+)2κB
+
+log(2 s∗Ee t)
+
+N0
+
+2
+
+, (A.109) holds for all β ∈ S on the joint event. The joint event above is contained in A1,t ∩ C 6(t). By Lemma 16, the empirical minimum is attained and every global minimizer lies in the ball of radius B. Applying (2.9) at bβ and using (A.95), we obtain 
+
+κB
+
+4 ∥bβ − β∗∥2 + λ
+
+2 J(bβ) ≤ F (bβ) − F (β∗) ≤ △ R(bβ, β∗) + λ△J(bβ, β∗), (A.110) where the second inequality is from bF (bβ) ≤ bF (β∗) because bβ minimizes bF (β) over S by (SEIG) and s∗ ≤ s. Combining (A.109) and (A.110), the terms λJ (bβ)/2 cancel. Subtracting 67 κB ∥bβ − β∗∥2/8 from both sides and taking square roots gives 
+
+κB
+
+Cerr λ∥bβ − β∗∥ ≤ 
+
+qeV (t) + 
+
+qeVϑ(t) + 
+
+√s∗
+
+β∗
+
+> 0
+
+log(2 s∗Ee t)
+
+N0
+
+,
+
+where Cerr := √8 max {pΘ1 + 16Θ 221 + Θ 4, 4Θ 22 , √Θ5}. This completes the proof. 
+
+A.3.5 Proof of Theorem 3 
+
+Proof. The first two terms in (2.12) imply (2.10), so the joint event and the localization conclusion from the proof of Theorem 2 apply. By Lemma 16, it suffices to consider β ∈ S
+
+with ∥β∥ < B . Let dS = 0 for S / ∈ Ts. Similar to the decomposition in (A.95), we have 
+
+bF (β) − bF (β∗) = F (β) − F (β∗) − △ R(β, β∗) − λ △J(β, β∗). (A.111) Now define three constants Θ7 := Θ(16 C2, 2, 3, 2, 2) + Θ(3 C2, 0, 1, 2, 2) ,
+
+Θ8 := Θ( C, 0, 1, 2, 2) ,c2 := max 32Θ 8, 24(Θ 7 + 16Θ 221 + Θ 4), 384Θ 222 .
+
+and 
+
+eV (t) := V (t)
+
+EN 0
+
+, eVϑ(t) := V (ϑ(t)) 
+
+N0
+
+.
+
+Since V (t)/E ≤ V (ϑ(t)), the condition N0 ≥ c2N3(t) implies all five bounds below. 
+
+N0 ≥ c2 max 
+
+λV (ϑ(t)) 
+
+κB (β∗ 
+
+> 0
+
+)2 , λV (t)
+
+Eκ B inf S∈Ts dS
+
+, λV (ϑ(t)) 
+
+κB inf S∈Ts dS
+
+, λ2V (t)
+
+E(κB β∗ 
+
+> 0
+
+)2 , λ2V (ϑ(t)) (κB β∗ 
+
+> 0
+
+)2
+
+
+
+. (A.112) We have shown At defined in (A.101) occurs with probability at least 1 − 9exp( −t). Next we refine the bounds for I1 in (A.103) and for I5 in (A.108). It follows from (A.103) that 
+
+I1 ≤ Θ( λC, 1, 3/2, 1, 1) 
+
+qeV (t)p2∥∆∥2 + Θ( √λC, 0, 1/2, 1, 1) 
+
+qeV (t)p2λJ (β)
+
+≤ Θ(16 λ2C2, 2, 3, 2, 2) eV (t)
+
+κB
+
++ κB ∥∆∥2
+
+32 + Θ(3 λC 2, 0, 1, 2, 2) eV (t) + λJ (β)6
+
+≤ Θ7λ2 eV (t)
+
+κB
+
++ κB ∥∆∥2
+
+32 + λJ (β)6 , (A.113) where the last inequality follows from λ ≥ κB . For I5, it follows from (A.108) that 
+
+I5 = λΘ8|K| log(2 s∗Ee t)
+
+N0
+
+≤ λΘ8 log(2 s∗Ee t)
+
+N0(β∗ 
+
+> 0
+
+)2 ∥∆∥2 ≤ κB
+
+32 ∥∆∥2, (A.114) 68 where the first inequality holds by 
+
+|K|(β∗ 
+
+> 0
+
+)2 ≤ ∥ β∗ 
+
+> K
+
+∥2 = ∥βK − β∗ 
+
+> K
+
+∥2 ≤ ∥ β − β∗∥2,
+
+and the last inequality is due to (A.112) that 
+
+N0 ≥ 32Θ 8λV (ϑ(t)) 
+
+κB (β∗ 
+
+> 0
+
+)2 ≥ 32Θ 8λ log(2 s∗Ee t)
+
+κB (β∗ 
+
+> 0
+
+)2 .
+
+Combining (A.101), (A.104), (A.105), (A.107), (A.113), and (A.114) yields 
+
+△R(β, β∗) + λ△J(β, β∗) ≤ κB ∥∆∥2
+
+8 + λJ (β)6+ (Θ 7 + 16Θ 221 + Θ 4)λ2 eV (t)
+
+κB
+
++ 16Θ 222 λ2 eVϑ(t)
+
+κB
+
+. (A.115) Inserting (A.115) into the decomposition (A.111) gives 
+
+bF (β) − bF (β∗) ≥ F (β) − F (β∗) − (△R(β, β∗) + λ△J(β, β∗)) 
+
+≥ κB ∥∆∥2
+
+4 + λJ (β)6 + λd S
+
+6 − (△R(β, β∗) + λ△J(β, β∗)) 
+
+≥ κB ∥∆∥2
+
+8 + λd S
+
+6 − (Θ 7 + 16Θ 221 + Θ 4)λ2 eV (t)
+
+κB
+
+− 16Θ 222 λ2 eVϑ(t)
+
+κB
+
+,
+
+where the second inequality follows from (2.9) and J(β) ≥ dS . Then for any β such that 
+
+S ∩ TE̸ = ∅,
+
+bF (β) − bF (β∗) ≥ κB ∥∆∥2
+
+8 +
+
+λ
+
+6 − 2λ
+
+24 
+
+
+
+inf 
+
+> S∈Ts
+
+dS > 0,
+
+where the first inequality is due to (A.112) that 
+
+N0 ≥ 24(Θ 7 + 16Θ 221 + Θ 4)λV (t)
+
+Eκ B inf S∈Ts dS
+
+and N0 ≥ 384Θ 222 λV (ϑ(t)) 
+
+κB inf S∈Ts dS
+
+By (SEIG), such a β cannot be a minimizer, so Γ( bβ) ⊆ TE . For any β with S∗̸ ⊆ Γ( β), it holds ∥∆∥ ≥ β∗ 
+
+> 0
+
+> 0, which by (A.112) indicates that 
+
+N0 ≥ 24(Θ 7 + 16Θ 221 + Θ 4)λ2V (t)
+
+E(κB β∗ 
+
+> 0
+
+)2 and N0 ≥ 384Θ 222 λ2V (ϑ(t)) (κB β∗ 
+
+> 0
+
+)2
+
+Therefore, 
+
+bF (β) − bF (β∗) ≥ κB ∥∆∥2
+
+8 − 2κB (β∗ 
+
+> 0
+
+)2
+
+24 ≥ κB (β∗ 
+
+> 0
+
+)2
+
+24 > 0.
+
+By (SEIG), it follows that S∗ ⊆ Γ( bβ). Under (2.12), it follows that 
+
+S∗ ⊆ Γ( bβ) ⊆ TE when s∗ < s, 
+
+69 S∗ = Γ( bβ) when s∗ = s, 
+
+holds with probability at least 1 − 9exp( −t), showing the desired result. 
+
+A.4 Proofs of Theorems in Section 3 
+
+A.4.1 Proof of Theorem 4 
+
+Proof. (a) By the objective functions in (SEIG) and (SBIP), there are 
+
+bF (β) = 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+bL(e)(β) + λ 1{β̸ = 0} ⊙ ∇ bL(e)(β) 2
+
+,H(a, b) = 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+bL(e)(a ⊙ b) + λ a ⊙ ∇ bL(e)(a ⊙ b) 2
+
++ η∥(1 − a) ⊙ b∥2.
+
+(A.116) Note from Table 1 that Γ( a) = {i ∈ [p] | ai̸ = 0 } and Γ( b) = {i ∈ [p] | bi̸ = 0 }, thereby Γ( a ⊙ b) = Γ( a) ∩ Γ( b) ⊆ Γ( a),
+
+which by (A.116), T := Γ( a) \ Γ( a ⊙ b), J := Γ( b) \ Γ( a), and a ∈ F ⊆ { 0, 1}p yields that 
+
+H(a, b) − bF (a ⊙ b) = 1
+
+E
+
+> E
+
+X
+
+> e=1
+
+λ aT ⊙ (∇bL(e)(a ⊙ b)) T
+
+> 2
+
++ η ∥bJ ∥2 ≥ 0. (A.117) (b) Let ( ba, bb) be a minimizer of (SBIP) and let bβ = ba ⊙ bb. By (A.117), 
+
+bF (bβ) ≤ H(ba, bb).
+
+Suppose bβ is not a minimizer of (SEIG). Then there is a β ∈ S such that bF (β) < bF (bβ). Now let a = 1(β̸ = 0) ∈ F and b = β, it follows ( 1 − a) ⊙ b = 0. Substituting these into (A.116) leads to H(a, b) = bF (β). Consequently, 
+
+H(a, b) = bF (β) < bF (bβ) ≤ H(ba, bb).
+
+As a ∈ F, the above condition contradicts the optimality of ( ba, bb). (c) Let bβ be a minimizer of (SEIG), ba = 1(bβ̸ = 0) ∈ F, and bb = bβ. Then ( 1 − ba) ⊙ bb = 0.
+
+Substituting these into (A.116) yields H(ba, bb) = bF (bβ). Suppose that ( ba, bb) is not a minimizer of (SBIP). Then there exists ( a, b) ∈ F × Rp such that 
+
+bF (bβ) = H(ba, bb) > H (a, b) ≥ bF (a ⊙ b),
+
+70 where the last inequality holds due to (A.117). Since a ⊙ b ∈ S from ( a, b) ∈ F × Rp, the above condition contradicts with the optimality of bβ.
+
+A.4.2 Proof of Lemma 1 
+
+Proof. For any a ∈ K and b ∈ Rp, define 
+
+β := a ⊙ b, r := ( 1 − a) ⊙ b. (A.118) Since a ∈ K ⊆ S, we have Γ( β) ⊆ Γ( a) and ∥β∥0 ≤ ∥ a∥0 ≤ s, thereby β ∈ S. By Assumption 8 (P1), bR is continuous and coercive on the closed set S, hence bounded below there. Namely, there is a constant R ∈ R such that for all β ∈ S,
+
+bR(β) ≥ R. (A.119) We prove (3.8) by contradiction. Suppose that (3.8) does not hold. Then there exist a constant M ∈ R and a sequence {(ak, bk)} ⊆ K × Rp such that 
+
+∥bk∥ → ∞ , H(ak, bk) ≤ M. 
+
+Let βk := ak ⊙ bk and rk := ( 1 − ak) ⊙ bk. Clearly, βk ∈ S. By the definition of H and the nonnegativity of the squared terms, 
+
+bR(βk) ≤ H(ak, bk) ≤ M. 
+
+Since bR(·) is coercive on S, the sequence {βk} must be bounded. In addition, (A.119) yields 
+
+M ≥ H(ak, bk) = bR(βk) + λE
+
+> E
+
+X
+
+> e=1
+
+ak ⊙ ∇ bL(e)(βk) 2
+
++ η∥rk∥2 ≥ R + η∥rk∥2.
+
+Therefore, ∥rk∥2 ≤ (M − R)/η, so {rk} is bounded, which by b = β + r from (A.118) implies that {bk} is bounded. This contradicts ∥bk∥ → ∞ . Hence, (3.8) holds, which immediately shows the compactness of Lα.
+
+A.4.3 Useful Lemmas Lemma 17. Let (aP , bP ) be a P-stationary point of (SNLP) with τ > 0. Then 
+
+aPi̸ = 12, ∀ i ∈ [p].
+
+Proof. Suppose that aPi = 1 /2 for some i ∈ [p]. Let gP := ∇aH(aP , bP ) and ei denote the 71 ith column of the identity matrix. Since aP is a minimizer of problem min 
+
+> a∈K
+
+12 a −  aP − τ gP  2
+
++ τ μφ (a), (A.120) for all sufficiently small t > 0, aP ± tei ∈ K and 0 ≤ 12 aP + tei −  aP − τ gP  2
+
++ τ μφ (aP + tei)
+
+− 12 aP −  aP − τ gP  2
+
++ τ μφ (aP )= 12
+
+h
+
+(t + τ g i)2 − (τ g i)2
+
+i
+
++ τ μ 
+
+
+
+ϕ
+
+12 + t
+
+
+
+− ϕ
+
+12
+
+ 
+
+= 12
+
+h
+
+(t + τ g i)2 − (τ g i)2
+
+i
+
++ τ μ 
+
+15t2 − 65t
+
+
+
+.
+
+Dividing by t and letting t ↓ 0 yields gi ≥ 6μ/ 5. Similarly, using aP − tei gives gi ≤ − 6μ/ 5, a contradiction. Hence aPi̸ = 1 /2 for every i ∈ [p]. Let bNBp (a) be the regular normal cone [18] of Bp at a. Then any v ∈ bNBp (a) satisfies 
+
+vi ∈
+
+
+
+(−∞ , 0] , if ai = 0 ,
+
+{0}, if ai ∈ (0 , 1) ,
+
+[0 , +∞), if ai = 1 .
+
+(A.121) Let bNS(a) be the regular normal cone [18] of S at a. Then any w ∈ bNS(a) satisfies 
+
+wi ∈
+
+
+
+{0}, if ∥a∥0 < s, 
+
+{0}, if ∥a∥0 = s and i ∈ Γ( a),
+
+R, if ∥a∥0 = s and i / ∈ Γ( a).
+
+(A.122) 
+
+Lemma 18. A P -stationary point (aP , bP ) ∈ K × Rp of (SNLP) with τ > 0 satisfies 
+
+0 ∈ ∇ aH(aP , bP ) + μb∂φ (aP ) + bNBp (aP ) + bNS(aP ), (A.123) 
+
+0 = ∇bH(aP , bP ). (A.124) 
+
+Conversely, (aP , bP ) satisfying the above conditions is also a P -stationary point of (SNLP) with some sufficiently small τ > 0.Proof. We first prove the necessity. Let ( aP , bP ) be a P-stationary point of (SNLP). By Lemma 17, aPi̸ = 1 /2, for any i ∈ [p]. Hence, by the definition of ϕ in (3.2), φ(a) = Ppi=1 ϕ(ai)is continuously differentiable in a neighborhood of aP , and therefore b∂φ (aP ) = {∇ φ(aP )}.
+
+72 By Definition 1, aP is a global, and hence local, minimizer of min 
+
+> a∈K
+
+12 a −  aP − τ ∇aH(aP , bP ) 2 + τ μφ (a).
+
+Since the smooth part of the above objective is continuously differentiable around aP , the regular Fermat rule gives 
+
+0 ∈ b∂a
+
+12∥a − (aP − τ ∇aH(aP , bP )) ∥2 + τ μφ (a) + δK(a)
+
+
+
+> a=aP
+
+= τ ∇aH(aP , bP ) + τ μ ∇φ(aP ) + bNK(aP ).
+
+Since bNK(aP ) is a cone and τ > 0, we obtain 
+
+0 ∈ ∇ aH(aP , bP ) + μb∂φ (aP ) + bNK(aP )= ∇aH(aP , bP ) + μb∂φ (aP ) + bNS(aP ) + bNBp (aP ). (A.125) where the second equation follows from Corollary 2.9 of Pan et al. [27] that, for any a ∈ K,
+
+bNK(a) = bNS(a) + bNBp (a). (A.126) Thus, (A.123) follows from (A.125). We next prove the converse. Suppose that ( aP , bP ) satisfies (A.123) and (A.124). Since 
+
+b∂ϕ (1 /2) = ∅ and the separability gives b∂φ (aP ) = b∂ϕ (aP 
+
+> 1
+
+) × b∂ϕ (aP 
+
+> 2
+
+) × . . . × b∂ϕ (aPp ), (A.123) implies aPi̸ = 1 /2, for any i ∈ [p]. So φ is continuously differentiable in a neighborhood of aP ,and there is 
+
+v := ∇φ(aP ) ∈ b∂φ (aP ), namely , v i ∈ b∂ϕ (aPi ), ∀i ∈ [p].
+
+Let gP := ∇aH(aP , bP ). By the expressions (A.121) and (A.122) of bNBp and bNS, condition (A.123) is equivalent to the following coordinatewise conditions. If ∥aP ∥0 < s , then 
+
+gPi + μv i ∈
+
+
+
+[0 , +∞), aPi = 0 ,
+
+{0}, aPi ∈ (0 , 1) ,
+
+(−∞ , 0] , aPi = 1 .
+
+(A.127) If ∥aP ∥0 = s, then 
+
+gPi + μv i ∈
+
+
+
+R, aPi = 0 ,
+
+{0}, aPi ∈ (0 , 1) ,
+
+(−∞ , 0] , aPi = 1 .
+
+(A.128) We show the first condition in Definition 1 holds for every sufficiently small τ > 0. Let 
+
+wτ ∈ Prox K
+
+> τ μφ
+
+ aP − τ gP  .
+
+73 Such a point exists because K is compact and the proximal objective is lower semicontinuous. By the definition of the proximal mapping and the feasibility of aP , we have 12 wτ −  aP − τ gP  2 + τ μφ (wτ ) ≤ 12 aP −  aP − τ gP  2 + τ μφ (aP ). (A.129) Let dτ := ∥wτ − aP ∥. Expanding the above condition, using φ(wτ ) ≥ 0, and applying the Cauchy–Schwarz inequality give 
+
+d2 
+
+> τ
+
+≤ 2τ ∥gP ∥dτ + 2 τ μφ (aP ).
+
+Solving this quadratic inequality yields 
+
+dτ ≤ τ ∥gP ∥ + pτ 2∥gP ∥2 + 2 τ μφ (aP ) −→ 0 as τ ↓ 0. (A.130) Since aPi̸ = 1 /2 for all i ∈ [p], there exists δ1 > 0 such that whenever ∥a − aP ∥ < δ 1, each pair (ai, a Pi ) lies in the same convex branch of ϕ. Thus, for all sufficiently small τ > 0, (A.130) ensures that wτ and aP lie in the same local convex region of φ. Therefore, 
+
+φ(wτ ) − φ(aP ) ≥ ⟨ v, wτ − aP ⟩. (A.131) We next show 
+
+gP + μv, wτ − aP ≥ 0 for all sufficiently small τ > 0. (A.132) Case 1, ∥aP ∥0 < s : Since wτ ∈ K ⊆ Bp, we have 0 ≤ wτ ≤ 1, which by (A.127) allows us to show that ⟨gP + μv, wτ − aP ⟩ ≥ 0, proving (A.132) in this case. Case 2, ∥aP ∥0 = s: If s = 0, then K = {0} and the desired conclusion is immediate. Consider 
+
+s ≥ 1. Since |Γ( aP )| = s and aPi > 0 for every i ∈ Γ( aP ), define δ2 := min i∈Γ( aP ) aPi /2 > 0.
+
+By (A.130), for all sufficiently small τ > 0, ∥wτ − aP ∥∞ < δ 2. Consequently, wτ,i > a Pi /2 > 0for any i ∈ Γ( aP ), so that Γ( aP ) ⊆ Γ( wτ ). Due to wτ ∈ S and |Γ( aP )| = s, we necessarily have Γ( wτ ) = Γ( aP ). Therefore, this condition and (A.128) result in 
+
+gP + μv, wτ − aP = (gP + μv)Γ( aP ), (wτ − aP )Γ( aP ) ≥ 0.
+
+Hence (A.132) also holds when ∥aP ∥0 = s. Finally, expanding (A.129) gives 
+
+−∥ wτ − aP ∥2 ≥ 2τ gP , wτ − aP + 2 τ μ  φ(wτ ) − φ(aP )
+
+≥ 2τ gP + μv, wτ − aP
+
+≥ 0,
+
+where the last two inequalities follow from (A.131) and (A.132). Therefore, wτ = aP . As wτ
+
+74 was an arbitrary proximal solution, it follows that for every sufficiently small τ > 0, 
+
+aP ∈ Prox K
+
+> τ μφ
+
+ aP − τ ∇aH(aP , bP ) .
+
+Together with (A.124), this is precisely Definition 1. 
+
+A.4.4 Proof of Lemma 2 
+
+Proof. Suppose aP /∈ { 0, 1}p and let gP := ∇aH(aP , bP ). Then there is an index i such that aPi ∈ (0 , 1). By (A.127) and (A.128), there is vi ∈ ∂ bϕ(aPi ) satisfying gPi = −μv i, thereby 
+
+|gPi | ≥ μ from (A.7). As ( aP , bP ) ∈ Ω( u, v), the definition of μ(u, v) in (3.10) yields 
+
+μ(u, v) ≥ ∥ gP ∥∞ ≥ | gPi | ≥ μ, 
+
+which contradicts μ > μ (u, v). Therefore, aP must be binary. 
+
+A.4.5 Proof of Theorem 5 
+
+Proof. (a) Let ( ba, bb) be a local minimizer of (SNLP). We first show that 
+
+bai̸ = 12, i ∈ [p].
+
+Suppose, to the contrary, that bai = 1 /2 for some i ∈ [p]. Since bai ∈ (0 , 1), for all sufficiently small t > 0, both ba + tei ∈ K and ba − tei ∈ K, where ei denotes the ith column of the identity matrix. Moreover, by the definition of ϕ in (3.2), 
+
+ϕ
+
+12 ± t
+
+
+
+− ϕ
+
+12
+
+
+
+= −6t
+
+5 + t2
+
+5 .
+
+Let bg := ∇aH(ba, bb). Since H is continuously differentiable, 
+
+Q(ba + tei, bb; μ) − Q(ba, bb; μ) = t (bgi − 6μ/ 5) + o(t),Q(ba − tei, bb; μ) − Q(ba, bb; μ) = t (−bgi − 6μ/ 5) + o(t).
+
+Note that the two coefficients bgi − 6μ/ 5 and −bgi − 6μ/ 5 cannot both be nonnegative. Thus one of the above two feasible directions strictly decreases Q for all sufficiently small t > 0, contradicting the local optimality of ( ba, bb). Hence, bai̸ = 1 /2 for any i ∈ [p]. Consequently, φ
+
+is continuously differentiable in a neighborhood Ω of ba and b∂φ (ba) = {∇ φ(ba)}. Since ( ba, bb)is a local minimizer of (SNLP), the regular Fermat rule yields 
+
+0 ∈ b∂(a,b) [H(a, b) + μφ (a) + δK×Rp (a, b)] (a,b)=( ba,bb)
+
+75 = ∇aH(ba, bb) + μ∇φ(ba)
+
+∇bH(ba, bb)
+
+!
+
++ bNK×Rp (ba, bb).
+
+where the equation holds because H(·, ·) + μφ (·) is continuously differentiable around ( ba, bb). In addition, condition (A.126) gives 
+
+bNK×Rp (ba, bb) = bNK(ba) × { 0} =
+
+ bNS(ba) + NBp (ba)
+
+
+
+× { 0}.
+
+These give (A.123) and (A.124), which by Lemma 18 shows ( ba, bb) is a P-stationary point. (b) According to (a), the minimizer ( ba, bb) is also a P-stationary point. Suppose ba /∈ { 0, 1}p
+
+and let bg := ∇aH(ba, bb). Then there is an index i such that bai ∈ (0 , 1). By conditions (A.127) and (A.128), there is vi ∈ ∂ϕ (bai) satisfying bgi = −μv i, thereby |bgi| ≥ μ due to (A.7). Since (ba, bb) is a minimizer of (SNLP) and φ(u) = 0 for any ( u, v) ∈ F × Rp,
+
+H(u, v) = H(u, v) + μφ (u) ≥ H(ba, bb) + μφ (ba) ≥ H(ba, bb),
+
+thereby ( ba, bb) ∈ Ω( u, v) due to (3.9). This and the definition of μ(u, v) in (3.10) yield 
+
+μ(u, v) ≥ ∥ bg∥∞ ≥ | bgi| ≥ μ, 
+
+which contradicts μ > μ (u, v). Therefore, ba must be binary. 
+
+A.4.6 Proof of Theorem 6 
+
+Proof. Let ( ba, bb) ∈ K × Rp and ( ea, eb) ∈ F × Rp be a minimizer of (SNLP) with μ > μ (u, v)and problem (3.4), respectively. It follows from Theorem 5 (b) that ba ∈ { 0, 1}p, thereby (ba, bb) ∈ F × Rp. Note that the feasible region of problem (3.4) is F × Rp. So, 
+
+H(ea, eb) ≤ H(ba, bb) = H(ba, bb) + μφ (ba).
+
+As both ea, ba ∈ F ⊆ { 0, 1}p, φ(ea) = φ(ba) = 0, which by the above condition yields 
+
+Q(ba, bb; μ) ≤ Q(ea, eb; μ) = H(ea, eb) + μφ (ea) = H(ea, eb)
+
+≤ H(ba, bb) = H(ba, bb) + μφ (ba) = Q(ba, bb; μ),
+
+where the first inequality is because ( ba, bb) is a minimizer of problem (SNLP) and ( ea, eb) ∈
+
+F × Rp is feasible to problem (SNLP). The above condition implies 
+
+Q(ba, bb; μ) = Q(ea, eb; μ) = H(ea, eb) = H(ba, bb),
+
+establishing the equivalence. 76 A.5 Proofs of Theorems in Section 4 
+
+A.5.1 Proof of Lemma 3 
+
+Proof. By (A.119), for all β ∈ S,
+
+bR(β) ≥ R. (A.133) We first prove that Λ 1 is compact. Define 
+
+h(b) := min  
+
+> a∈K
+
+H(a, b), βk := ak ⊙ bk, rk := ( 1 − ak) ⊙ bk. (A.134) Since K is compact and H is continuous, h is continuous. Therefore, 
+
+B1 := b ∈ Rp h(b) ≤ H(a0, b0)
+
+is closed. To show the compactness of Λ 1 = K × B 1, it remains to show that B1 is bounded because K is compact. Suppose, to the contrary, that B1 is unbounded. Then there exists a sequence {bk} ⊆ B 1 such that ∥bk∥ → +∞. Since K is compact, for each k there exists 
+
+ak ∈ K satisfying 
+
+H(ak, bk) = min  
+
+> a∈K
+
+H(a, bk) ≤ H(a0, b0).
+
+From (A.134), one has 
+
+bk = βk + rk. (A.135) Since ak ∈ K, we have Γ( βk) ⊆ Γ( ak) and thus ∥βk∥0 ≤ s, which implies βk ∈ S. By the definition of H and the nonnegativity of the squared regularization terms, 
+
+bR(βk) ≤ H(ak, bk) ≤ H(a0, b0). (A.136) Since bR is coercive on S, (A.136) implies that {βk} is bounded. Moreover, by (A.133) and 
+
+η > 0, 
+
+H(a0, b0) ≥ H(ak, bk) ≥ bR(βk) + η∥rk∥2 ≥ R + η∥rk∥2. (A.137) Therefore, {rk} is bounded. It follows from (A.135) that {bk} is bounded, contradicting 
+
+∥bk∥ → +∞. Hence, B1 is bounded. Thus, B1 is compact, showing Λ 1 is compact. Under Assumption 8, H is continuously differentiable, and hence ∇bH is continuous, which implies that function ( a, b) 7 → ∥ b∥ + cb∥∇ bH(a, b)∥ is continuous on the compact set Λ 1,thereby 0 ≤ δ0 < +∞. Since K is compact and {b ∈ Rp : ∥b∥ ≤ δ0} is compact, so is Λ 2.Finally, we establish the Lipschitz continuity of ∇H on Λ. Let β := a ⊙ b. Under Assumption 8, bL(e) is twice continuously differentiable and ∇2 bL(e) is locally Lipschitz continuous (LLC). Hence, ∇bL(e) and ∇2 bL(e) are LLC. By the definition of H, both ∇aH and ∇bH consist of finite sums and products of a, b, ∇bL(e)(β), and ∇2 bL(e)(β). Therefore, ∇H is LLC on R2p.77 Since both Λ 1 and Λ 2 are compact, so is conv(Λ 1 ∪ Λ2). Then a standard finite-cover argument yields that ∇H is Lipschitz continuous on conv(Λ 1 ∪ Λ2). 
+
+A.5.2 Proof of Proposition 1 
+
+Proof. On the event A1,t of Lemma 14, which has probability at least 1 − 2e−t, the risk deviation bound (A.37) holds at the origin and on NB . At these points ∥β − β∗∥ ≤ 2B
+
+because ∥β∗∥ < B . By (3.7), N0 ≥ V (ϑ(t)) for C ≥ 1, so the bounds in (A.88) and 2B + (2 B)2 ≤ 4B(1 + B) give 
+
+|△ R(β, β∗)| ≤ C′B(1 + B)
+
+s
+
+V (ϑ(t)) 
+
+N0
+
+≤ γ
+
+2for sufficiently large C. Thus for every θ ∈ S with ∥θ∥ = B, (A.38) and (2.5) give 
+
+bR(θ) − bR(0) = R(θ) − R(0) − △ R(θ, β∗) + △R(0 , β∗) ≥ 2γ − γ = γ. 
+
+For β ∈ S \ NB , let r = B/ ∥β∥, so that rβ ∈ NB . By convexity of bR,
+
+r bR(β) − r bR(0) ≥ bR(rβ) − bR(0) ≥ γ. 
+
+Dividing by r gives the claimed lower bound and proves coercivity. 
+
+A.5.3 Proof of Lemma 4 
+
+Proof. We prove the results by induction with first decomposing the following gap, 
+
+Gk+1 := Q(ak+1 , bk+1 ; μk+1 ) − Q(ak, bk; μk) = Gk+1  
+
+> a
+
++ Gk+1  
+
+> b
+
++ Gk+1  
+
+> μ
+
+, (A.138) where 
+
+Gk+1  
+
+> a
+
+:= Q(ak+1 , bk; μk) − Q(ak, bk; μk),Gk+1  
+
+> b
+
+:= Q(ak+1 , bk+1 ; μk) − Q(ak+1 , bk; μk),Gk+1  
+
+> μ
+
+:= Q(ak+1 , bk+1 ; μk+1 ) − Q(ak+1 , bk+1 ; μk) = ( μk+1 − μk)φ(ak+1 ).
+
+In addition, we denote 
+
+B1 := 
+
+n
+
+b ∈ Rp inf  
+
+> a∈K
+
+H(a, b) ≤ H(a0, b0)
+
+o
+
+, Λ1 = K × B 1.
+
+▶ k = 0: By the definition of Ω 0 in (4.6) and ( a0, b0) ∈ (F × Rp) ⊆ (K × Rp), it follows that (a0, b0) ∈ Ω0 ⊆ Λ1. (A.139) 78 For G1
+
+> a
+
+, consider point a1(τ ) satisfying 
+
+a1(τ ) ∈ Prox K
+
+> τ μ 0φ
+
+ a0 − τ ∇aH(a0, b0) , (A.140) for any τ > 0. Then a1(τ ) ∈ K. Moreover, as a0 ∈ K, it has b0 ∈ B 1 and thus (a1(τ ), b0) ∈ Λ1. (A.141) The optimality of (A.140) suffices to 
+
+μ0φ(a1(τ )) − μ0φ(a0) + ⟨∇ aH(a0, b0), a1(τ ) − a0⟩ ≤ − 12τ ∥a1(τ ) − a0∥2.
+
+From (A.139) and (A.141), specifying a = a1(τ ), a′ = a0, and b = b′ = b0 in (4.7) yields 
+
+Q(a1(τ ), b0; μ0) − Q(a0, b0; μ0)
+
+≤ μ0φ(a1(τ )) − μ0φ(a0) + ⟨∇ aH(a0, b0), a1(τ ) − a0⟩ + ( L0/2) ∥a1(τ ) − a0∥2
+
+≤ (L0/2 − 1/(2 τ )) ∥a1(τ ) − a0∥2.
+
+Therefore, as long as τ satisfies 0 < τ ≤ 1/(L0 + 2 σa), there is 
+
+Q(a1(τ ), b0; μ0) − Q(a0, b0; μ0) ≤ − σa∥a1(τ ) − a0∥2.
+
+This indicates that if 0 < τ 0 ≤ min 
+
+
+
+ca, 1
+
+L0 + 2 σa
+
+
+
+=: τ , (A.142) then point a1 = a1(τ0) satisfies condition (4.2), namely, 
+
+G1 
+
+> a
+
+= Q(a1, b0; μ0) − Q(a0, b0; μ0) ≤ − σa∥a1 − a0∥2. (A.143) According to the updating rule (4.2), τ0 = caβs0 
+
+> a
+
+. Since condition (A.142) is guaranteed whenever τ ≤ ¯τ , it must be satisfied no later than s = log βa (¯ τ /c a) , where ⌈t⌉ is the ceiling of t. As s0 is the smallest integer satisfying the line-search condition, we have s0 ≤ s, which by 0 < β a < 1 leads to 
+
+τ0 = caβs0 
+
+> a
+
+≥ caβ⌈log βa (¯ τ /c a)⌉ 
+
+> a
+
+=: τ > 0. (A.144) Hence, (A.141) implies (a1, b0) ∈ Λ1. (A.145) For G1 
+
+> b
+
+, for any given α ∈ (0 , c b], consider point b1(α) satisfies 
+
+b1(α) = b0 − α∇bH(a1, b0), (A.146) 79 which results in ∥b1(α)∥ ≤ ∥ b0∥ + α∥∇ bH(a1, b0)∥ ≤ δ0, where the second inequality is from 
+
+α ∈ (0 , c b] and (A.145) and (4.6). Therefore, (a1, b1(α)) ∈ Λ2. (A.147) Using this and (A.145), specifying a = a′ = a1, b = b1(α), and b′ = b0 in (4.7) yields 
+
+Q(a1, b1(α); μ0) − Q(a1, b0; μ0)= H(a1, b1(α)) − H(a1, b0)
+
+≤ ⟨∇ bH(a1, b0), b1(α) − b0⟩ + ( L0/2) ∥b1(α) − b0∥2
+
+= ( L0/2 − 1/α ) ∥b1(α) − b0∥2,
+
+where the last equality is from (A.146). Therefore, as long as 0 < α ≤ 2/(L0 + 2 σb), 
+
+Q(a1, b1(α); μ0) − Q(a1, b0; μ0) ≤ − σb∥b1(α) − b0∥2.
+
+This indicates that if 0 < α 0 ≤ min 
+
+
+
+cb, 2
+
+L0 + 2 σb
+
+
+
+=: α, (A.148) then point b1 = b1(α0) satisfies condition (4.3), namely, 
+
+G1 
+
+> b
+
+= Q(a1, b1; μ0) − Q(a1, b0; μ0) ≤ − σb∥b1 − b0∥2. (A.149) According to the updating rule (4.3), α0 = cbβt0 
+
+> b
+
+. Since condition (A.148) is guaranteed whenever α ≤ ¯α, it must be satisfied no later than t = log βb (¯ α/c b). As t0 is the smallest integer satisfying the line-search condition, we have t0 ≤ t, which by 0 < β b < 1 leads to 
+
+α0 = cbβt0 
+
+> b
+
+≥ cbβ⌈log βb (α/c b)⌉ 
+
+> b
+
+=: α > 0, (A.150) For G1
+
+> μ
+
+, according to update rule (4.4) for μk, if mod(1 , k 0) = 0 and φ(a1)̸ = 0, then (μ1 − μ0)φ(a1) ≤ σa
+
+2 ∥a1 − a0∥2.
+
+Otherwise, μ1 = μ0, the above inequality still holds. Hence, in both cases, 
+
+G1 
+
+> μ
+
+= ( μ1 − μ0)φ(a1) ≤ σa
+
+2 ∥a1 − a0∥2. (A.151) Now combining (A.143), (A.149), (A.151), and (A.138), we obtain 
+
+G1 = G1 
+
+> μ
+
++ G1 
+
+> b
+
++ G1 
+
+> a
+
+≤ − σa
+
+2 ∥a1 − a0∥2 − σb
+
+2 ∥b1 − b0∥2.
+
+80 This suffices to 
+
+H(a1, b1) ≤ Q(a1, b1; μ1) ≤ Q(a0, b0; μ0) = H(a0, b0)which implies that ( a1, b1) ∈ Ω0.
+
+▶ k ≥ 1: Since we have shown H(a1, b1) ≤ H(a0, b0) and a1 ∈ K, it follows inf  
+
+> a∈K
+
+H(a, b1) ≤ H(a1, b1) ≤ H(a0, b0)this means that b1 ∈ B 1. Consequently, ( a1, b1) ∈ Λ1. Then repeating the proof for the case 
+
+k = 0 can derive statements (a) and (b). Moreover, from (A.142), (A.144), (A.148), and (A.150), 
+
+τk ∈ [τ , c a], αk ∈ [α, c b], ∀ k ≥ 0. (A.152) (c) As ( ak, bk) ∈ Ω0 for any k ≥ 0 and Ω 0 is compact, then 
+
+Q(ak, bk; μk) ≥ bR(ak ⊙ bk) ≥ R > −∞ ,
+
+where the two inequalities are from (SNLP) and (A.119), which by (4.8) shows the convergence of {Q(ak, bk; μk)}. Then taking the limit of both sides of (4.8) results in lim  
+
+> k→∞
+
+∥(ak+1 , bk+1 ) − (ak, bk)∥ = 0 .
+
+Finally, by update rule (4.4), if mod( k + 1 , k 0) = 0 and φ(ak+1 )̸ = 0, it follows 
+
+μk+1 − μk ≤ (σa/ε )∥ak+1 − ak∥2.
+
+Otherwise μk+1 = μk. Hence, the above condition holds for both cases for any k ≥ 0, thereby 
+
+μk − μ0 =
+
+> k−1
+
+X
+
+> j=0
+
+(μj+1 − μj ) ≤
+
+> k−1
+
+X
+
+> j=0
+
+(σa/ε )∥aj+1 − aj ∥2
+
+≤
+
+> k−1
+
+X
+
+> j=0
+
+2σa
+
+εσ 
+
+
+
+Q(aj , bj ; μj ) − Q(aj+1 , bj+1 ; μj+1 )
+
+
+
+= 2σa
+
+εσ 
+
+
+
+Q(a0, b0; μ0) − Q(ak, bk; μk)
+
+
+
+< ∞,
+
+where σ := min {σa, σ b} and the second inequality is from (4.8). Therefore, sequence {μk} is upper bounded and non-decreasing, so it converges. 81 A.5.4 Proof of Theorem 7 
+
+Proof. Let ( a∞, b∞) be an arbitrary accumulation point of {(ak, bk)}. Then there exists a subsequence {kj } such that (akj , bkj ) → (a∞, b∞). (A.153) By Lemma 4, lim k→∞ ∥ak+1 −ak∥ = 0, thereby akj +1 → a∞. By (A.152), τkj ∈ [τ , c a]. Hence, by further extracting a subsequence if necessary, there exists τ∞ ∈ [τ , c a] such that τkj → τ∞.
+
+Moreover, Lemma 4 (c) gives μk → μ∞. Then by the update of ak in (4.2), we have 
+
+akj +1 ∈ Prox K  
+
+> τkjμkjφ
+
+ akj − τkj ∇aH(akj , bkj )
+
+= Prox τkj μkj (φ+δK)
+
+ akj − τkj ∇aH(akj , bkj ) ,
+
+where the last equality is due to (3.11). Now by Theorem 1.25 of Rockafellar and Wets [18], taking the limit of both sides of the above inclusion yields the inclusion, 
+
+a∞ ∈ Prox τ∞μ∞(φ+δK) (a∞ − τ∞∇aH(a∞, b∞)) = Prox K 
+
+> τ∞μ∞φ
+
+(a∞ − τ∞∇aH(a∞, b∞)) .
+
+Lemma 4 (c) shows lim k→∞ ∥bk+1 − bk∥ = 0, which by (4.3) and αk ∈ [α, c b] leads to 
+
+∥∇ bH(a∞, b∞)∥ = lim   
+
+> kj→∞
+
+∥∇ bH(akj +1 , bkj )∥ ≤ lim   
+
+> kj→∞
+
+∥bkj +1 − bkj ∥/α = 0 .
+
+The above two conditions and Definition 1 mean that ( a∞, b∞) is a P -stationary point of problem (4.9), where τ = τ∞. Finally, a∞ is binary if μ∞ > μ 0 from Lemma 2. 
+
+A.5.5 Proof of Theorem 8 
+
+Proof. By Lemma 4 (c), μk → μ∞ and ∥ak+1 − ak∥ → 0, there is k0 ≥ 0 and ϵ > 0 such that 
+
+μk > μ 0 + ϵ, ∥ak+1 − ak∥∞ ≤ τkϵ, ∀ k ≥ k0 (A.154) due to μ∞ > μ 0 and τk ∈ [τ , c a] from (A.152). It follows from (4.2) that 
+
+ak+1 ∈ Prox K  
+
+> τkμkφ
+
+ ak − τk∇aH(ak, bk) ,
+
+for any k ≥ 0. By the definition of Prox K  
+
+> τkμkφ
+
+(·), we have 
+
+ak+1 ∈ arg min 
+
+> w∈K
+
+12∥w − (ak − τk∇aH(ak, bk)) ∥2 + τkμkφ(w).
+
+Similar reasoning to prove Lemma 17 enables us to conclude that ak+1 
+
+> i
+
+̸ = 1 /2 for any i ∈ [p]. Then using this and the reason to derive (A.125), we have the following optimality condition 82 of the above problem, 
+
+0 ∈ ak+1 − ak + τk∇aH(ak, bk) + τkμk b∂φ (ak+1 ) + bNBp (ak+1 ) + bNS(ak+1 ).
+
+If there is i such that ak+1  
+
+> i
+
+∈ (0 , 1), then 
+
+ak+1  
+
+> i
+
+− aki + τk
+
+∇aH(ak, bk) 
+
+> i
+
++ τkμkvi = 0 ,
+
+where v ∈ b∂φ (ak+1 ). Hence, |vi| ≥ 1 by (A.7) and 
+
+τkμk ≤ | τkμkvi| = ak+1  
+
+> i
+
+− aki + τk
+
+∇aH(ak, bk)
+
+> i
+
+≤ ak+1  
+
+> i
+
+− aki + τk
+
+∇aH(ak, bk)
+
+> i
+
+≤ ak+1  
+
+> i
+
+− aki + τkμ0 < τ kμk,
+
+where the last two inequalities follow from (3.10) because of ( ak, bk) ∈ Ω( a0, b0) and (A.154) for any k ≥ k0. This contradiction indicates that ak+1 is binary for any k ≥ k0. Moreover, Lemma 4(c) gives ∥ak+1 − ak∥ → 0, which implies that ak+1 ≡ ak ≡ a∞.
+
+A.5.6 Proof of Theorem 9 
+
+Proof. Let ( a∞, b∞) be an accumulation point of {(ak, bk)}. Since μ∞ > μ 0, Theorem 8 implies that there exists an integer k1 > 0 such that 
+
+ak = a∞ ∈ { 0, 1}p, ∀k ≥ k1. (A.155) Moreover, by Lemma 4, {(ak, bk)} is bounded and lim  
+
+> k→∞
+
+∥bk+1 − bk∥ = 0 . (A.156) We next show that b∞ is the unique accumulation point of {bk} in a neighborhood of b∞. By Assumption 9, there exist γ > 0 and a neighborhood N ∞ of b∞ such that the local structure condition holds. Consider a small convex open neighborhood 
+
+N ∞ 
+
+> r
+
+:= {b ∈ Rp : ∥b − b∞∥ < r } ⊂ N ∞. (A.157) Combining Assumption 9 and (4.11) gives 
+
+∇2
+
+> bb
+
+H(a∞, b) ⪰ ℓ0I, ∀b ∈ N ∞ 
+
+> r
+
+, (A.158) where ℓ0 := min {γ, 2η} > 0. Define g(b) := H(a∞, b). Since ( a∞, b∞) is an accumulation 83 point, Theorem 7 implies that it is a P-stationary point. Hence, 
+
+∇g(b∞) = ∇bH(a∞, b∞) = 0. (A.159) Now let ¯b ∈ N ∞ 
+
+> r
+
+be any accumulation point of {bk}. By (A.155), ( a∞, ¯b) is also an accumulation point of {(ak, bk)}. Therefore, Theorem 7 again yields 
+
+∇g(¯b) = ∇bH(a∞, ¯b) = 0. (A.160) Since N ∞ 
+
+> r
+
+is convex, for every b ∈ N ∞ 
+
+> r
+
+, (A.158) gives 
+
+⟨∇ g(b) − ∇ g(b∞), b − b∞⟩
+
+=
+
+Z 10
+
+∇2g b∞ + t(b − b∞)(b − b∞), b − b∞ dt ≥ ℓ0∥b − b∞∥2. (A.161) Applying (A.161) with b = ¯b and using (A.159) and (A.160) yield 0 ≥ ℓ0∥¯b − b∞∥2 and thus ¯b = b∞. (A.162) Thus, b∞ is the only accumulation point of {bk} in N ∞ 
+
+> r
+
+.It remains to show that the whole sequence {bk} converges to b∞. Suppose, to the contrary, that bk ↛ b∞. Then there exists ε > 0 and infinitely many indices k such that 
+
+∥bk − b∞∥ ≥ ε. (A.163) Set δ := min {ε/ 2, r/ 4} > 0. Since b∞ is an accumulation point of {bk}, there are infinitely many indices n such that 
+
+∥bn − b∞∥ < δ
+
+2. (A.164) On the other hand, (A.163) implies that there are infinitely many indices at which ∥bk −b∞∥ ≥ 
+
+2δ. By (A.156), for all sufficiently large k,
+
+∥bk+1 − bk∥ < δ
+
+2. (A.165) We may therefore choose infinitely many sufficiently large indices nj satisfying (A.164), and for each nj let mj > n j be the first index such that ∥bmj − b∞∥ ≥ δ. By the definition of mj ,
+
+∥bmj −1 − b∞∥ < δ. Combining this with (A.165) gives 
+
+∥bmj − b∞∥ ≤ ∥ bmj − bmj −1∥ + ∥bmj −1 − b∞∥ < δ
+
+2 + δ = 3δ
+
+2 .
+
+Hence, 
+
+δ ≤ ∥ bmj − b∞∥ < 3δ/ 2 < r, ∀j. 
+
+84 Therefore, {bmj } lies in the compact annulus 
+
+{b : δ ≤ ∥ b − b∞∥ ≤ 3δ/ 2} ⊂ N ∞ 
+
+> r
+
+.
+
+It therefore admits a convergent subsequence, still denoted by {bmj }, such that bmj → eb for some eb satisfying 
+
+δ ≤ ∥ eb − b∞∥ ≤ 3δ/ 2. (A.166) Thus eb is an accumulation point of {bk} contained in N ∞ 
+
+> r
+
+, while (A.166) gives eb̸ = b∞. This contradicts (A.162). Therefore, bk → b∞, which by (A.155) yields ( ak, bk) → (a∞, b∞).
+
+A.5.7 Proof of Theorem 10 
+
+Proof. By Theorem 8, there exists an integer k1 > 0 such that 
+
+ak = a∞, ∀k ≥ k1. (A.167) Moreover, Theorem 9 yields bk → b∞. Let N ∞ be the neighborhood of b∞ specified in Assumption 9. Similar to (A.157), consider a convex neighborhood N ∞ 
+
+> r
+
+⊂ N ∞. It follows from bk → b∞ that there exists k2 ≥ k1 such that 
+
+bk ∈ N ∞ 
+
+> r
+
+, ∀k ≥ k2.
+
+Define g(b) := H(a∞, b) and ℓ0 := min {γ, 2η} > 0. By Assumption 9 and (4.11), 
+
+∇2g(b) = ∇2
+
+> bb
+
+H(a∞, b) ⪰ ℓ0I, ∀b ∈ N ∞ 
+
+> r
+
+.
+
+Therefore, g is ℓ0-strongly convex on N ∞ 
+
+> r
+
+. By Theorem 7 and Definition 1, 
+
+∇g(b∞) = ∇bH(a∞, b∞) = 0. (A.168) For any b ∈ N ∞ 
+
+> r
+
+, the strong convexity of g gives 
+
+g(b) − g(b∞) ≤ ⟨∇ g(b), b − b∞⟩ − ℓ0
+
+2 ∥b − b∞∥2 ≤ 12ℓ0
+
+∥∇ g(b)∥2,
+
+where the last inequality follows from Young’s inequality. Consequently, 
+
+∥∇ g(b)∥2 ≥ 2ℓ0
+
+ g(b) − g(b∞), ∀b ∈ N ∞ 
+
+> r
+
+. (A.169) For k ≥ k2, it follows from (A.167) and the update (4.3) that bk+1 = bk − αk∇g(bk). Since 85 ak = ak+1 = a∞ and φ(a∞) = 0, the line-search condition (4.3) reduces to 
+
+g(bk+1 ) ≤ g(bk) − σb∥bk+1 − bk∥2 ≤ g(bk) − σbα2
+
+> k
+
+∥∇ g(bk)∥2,
+
+which by (A.169) results in 
+
+g(bk+1 ) − g(b∞) ≤  1 − 2σbℓ0α2
+
+> k
+
+   g(bk) − g(b∞). (A.170) From (A.152), αk ∈ [α, c b] for any k ≥ 0. Define 
+
+bα := min 
+
+
+
+α, 12√σbℓ0
+
+
+
+> 0, q := 1 − 2σbℓ0 bα 2.
+
+It is easy to see that q ∈ (0 , 1) and αk ≥ α ≥ bα. Therefore, 1 − 2σbℓ0α2 
+
+> k
+
+≤ 1 − 2σbℓ0 bα 2 = q. 
+
+This and (A.170) derive 
+
+g(bk+1 ) − g(b∞) ≤ q g(bk) − g(b∞), ∀k ≥ k2.
+
+By induction, 
+
+g(bk) − g(b∞) ≤ q k−k2  g(bk2 ) − g(b∞), ∀k ≥ k2.
+
+On the other hand, by the ℓ0-strong convexity of g and (A.168), 
+
+g(bk) − g(b∞) ≥ ℓ0
+
+2 ∥bk − b∞∥2, ∀k ≥ k2.
+
+Combining the above two conditions gives 
+
+∥bk − b∞∥ ≤ Cq (k−k2)/2, ∀k ≥ k2, (A.171) where 
+
+C := 
+
+r 2
+
+ℓ0
+
+ g(bk2 ) − g(b∞).
+
+Let ρ := √q ∈ (0 , 1) . Then (A.171) becomes 
+
+∥bk − b∞∥ ≤ Cρ k−k2 , ∀k ≥ k2.
+
+Finally, by (A.167), ak = a∞ for every k ≥ k2. Hence, 
+
+∥(ak, bk) − (a∞, b∞)∥ = ∥bk − b∞∥ ≤ Cρ k−k2 , ∀k ≥ k2.
+
+Therefore, the sequence {(ak, bk)} converges to ( a∞, b∞) at least R-linearly. 86

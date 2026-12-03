@@ -48,17 +48,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-02</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-03</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 3 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 7 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>0</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>3</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>7</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-02 15:48:30 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-03 20:28:19 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,7 +69,9 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>今日速读 3 篇（均 6.0 分、无精读），聚焦 MoE 高效化与 OOD 泛化两条主线。最值得看的是 LoRA-MoE 用“正交性”兼顾专家多样性与专精化，以及 KEEP 对 MoE 专家做动态稀疏化以降本。普通读者可先读这两篇的方法与实验设置，再判断是否值得投入精读。</p>
+<p>今天扫读了 7 篇论文，全部为速读，整体聚焦于混合专家（MoE）模型：既分析专家结构，也讨论剪枝与持续学习。</p>
+<p>最值得关注的是两件事：MoE 语言模型可能出现类似“认知分块”的功能特异性专家集，以及按领域条件对专家进行剪枝以降低模型规模。</p>
+<p>普通读者可先看前两篇，了解“专家如何分工、哪些可以裁掉”，再判断多模态持续学习那篇是否与你的应用场景相关。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -91,12 +93,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">速读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">3 篇</strong>
+    <strong class="dpr-home-dashboard-count">7 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Collaboration through Diversity and Specialization via Orthogonality for Improved LoRA-based MoE">Collaboration through Diversity and Specialization via Orthogonality for Improved LoRA-based MoE</span></li><li><span class="dpr-home-dashboard-paper-title" title="KEEP: Dynamic Expert Sparsification for Mixture-of-Experts Models">KEEP: Dynamic Expert Sparsification for Mixture-of-Experts Models</span></li><li><span class="dpr-home-dashboard-paper-title" title="OOD Generalization using Confidence Aware Multi-Teacher Knowledge Distillation">OOD Generalization using Confidence Aware Multi-Teacher Knowledge Distillation</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Cognitive Chunking in Digital Brains? Function-Specific Expert Sets in Mixture of Experts Language Models (Preliminary Report)">Cognitive Chunking in Digital Brains? Function-Specific Expert Sets in Mixture of Experts Language Models (Preliminary Report)</span></li><li><span class="dpr-home-dashboard-paper-title" title="Laying Off Experts: Domain-Conditioned Pruning of Mixture-of-Experts Models">Laying Off Experts: Domain-Conditioned Pruning of Mixture-of-Experts Models</span></li><li><span class="dpr-home-dashboard-paper-title" title="Mixing Expertise with Confidence: A Mixture of Experts Framework for Robust Multi-Modal Continual Learning">Mixing Expertise with Confidence: A Mixture of Experts Framework for Robust Multi-Modal Continual Learning</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">ddi-moe <strong>2</strong></span><span class="dpr-home-dashboard-tag">ood-inv <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">ddi-moe <strong>6</strong></span><span class="dpr-home-dashboard-tag">ood-inv <strong>1</strong></span></div>
 </section>
 </div>
 

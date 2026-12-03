@@ -1,0 +1,481 @@
+Title: 2612.01722v1.pdf
+
+URL Source: https://arxiv.org/pdf/2612.01722v1
+
+Published Time: Wed, 02 Dec 2026 03:53:51 GMT
+
+Number of Pages: 21
+
+Markdown Content:
+> 1
+
+# Laying Off Experts: Domain-Conditioned Pruning of Mixture-of-Experts Models 
+
+# Chinmayee Raman, Haolin Yang, Reza Rawassizadeh 
+
+Department of Computer Science, Metropolitan College, Boston University 
+
+# Abstract 
+
+Whether the experts of sparse Mixture-of-Experts (MoE) language models specialize by domain is debated. We study OLMoE-1B-7B with disjoint biomedical, legal and general-text corpora, using two saliency scores, activation rate and REAP. We test layer-wise routing divergence against a resampled noise floor, prune experts by domain at ratios from 2% to 50%, and ablate routing-defined expert groups against matched controls. Biomedical and legal routing diverge from general text and from each other in every layer. Under uniform allocation, removing 25% of the experts by a domain's own ranking raises in-domain perplexity by only 7% to 15% over the unpruned model, whereas random pruning raises it by about 52%. Accuracy holds up less well. It shows no clear loss up to 12.5% to 16% removal in most cases, but at 25% it is 7 to 13 points below the unpruned model, so a small perplexity increase does not guarantee task accuracy. In both ablation designs, removing a domain's own expert group raises its perplexity 2 to 15 times more than removing matched controls. Physical pruning reduces memory nearly in proportion to the experts removed, without changing per-token compute. 
+
+Keywords: mixture-of-experts, pruning, domain adaptation, model compression 
+
+# 1. Introduction 
+
+Sparse Mixture-of-Experts (MoE) language models replace each dense feed-forward block with a pool of experts, of which a router selects a few for every token [1, 2, 3]. The experts hold most of a model's parameters, so every expert that a target domain does not need is memory that could be saved. Whether such experts exist, that is, whether experts specialize by domain, remains contested. Interpretability work attributes routing to a domain-invariant “standing committee” [4] or to hidden-state geometry [5]. Compression studies point the other way: calibration data matched to the target domain preserves in-domain quality under pruning [6, 7], and the OLMoE release itself reports high routing specialization [3]. Our MoEXViz platform [2] showed biomedical and legal prompts diverging on 6 of the 8 top experts in the final layer of OLMoE-1B-7B. That observation rested on five prompts per domain, too few to rule out sampling noise, verify consistency across layers or establish causality. OLMoE-1B-7B is a widely used open testbed for MoE interpretability and compression [8, 9, 10], but to our knowledge no prior study combines null-tested routing statistics, multi-ratio pruning, group-level ablation and hardware measurement on the same router traces. This paper does so on OLMoE-1B-7B-0924, with one set of corpora and traces analyzed in a three-domain and a two-domain design (Section 3). We ask five questions: (1) whether 60 documents per domain are enough to stabilize routing statistics; (2) whether biomedical and legal text route distinctly from general text (C4) and from each other; (3) whether domain-matched pruning outperforms random, general-text and cross-domain baselines; (4) which saliency score and allocation best preserve perplexity and accuracy; and (5) whether removing shared and domain-specific expert groups degrades performance more than removing controls of the same size matched on routing load or importance. We also measure the memory and latency of the physically pruned models. The answers quantify both the gains and the limits of domain-conditioned pruning: 
+
+• Sixty documents per domain are sufficient under our stability criterion. 
+
+• Biomedical and legal routing diverge from general text and from each other in every layer, although the domains share many of their top-ranked experts. 
+
+• Removing 25% of the experts by a domain's own ranking raises in-domain perplexity by only 7% to 15% over the unpruned model, against about 52% for random pruning. 
+
+• Accuracy holds up less well: no clear loss up to 12.5% to 16% removal in most cases, but 7 to 13 points below the unpruned model at 25%. 
+
+• Pruning with a domain's own text gives the lowest perplexity on that domain at every ratio. For accuracy, both domains' texts outperform general-text calibration: on biomedical questions legal text gives nearly two thirds of the biomedical text's gain under both scores, and on legal questions biomedical text gives nearly the same gain as legal text under activation rate. 
+
+• Activation rate with uniform allocation is the most reliable combination up to 25% removal when the calibration text matches the domain. 
+
+• Each domain depends selectively on its own expert group. 
+
+# 2. Related Work 
+
+Expert pruning. REAP [6] and EASY-EP [11] prune experts by a saliency score computed on calibration data. Usage frequency, our activation rate, is the simplest such score and was the weakest baseline in early work on Mixtral [12]; which score is best depends on whether pruning is task-2
+
+agnostic or task-specific [9]. Domain-matched calibration improves in-domain retention [6], and routing statistics stabilize within dozens of sequences [13]. Perplexity can misrepresent task capability after pruning [7, 14], and in biomedical pruning factual reliability can fall before benchmark utility does [15]. On OLMoE-1B-7B, renormalizing the surviving router gates costs 0.8 to 8.5 accuracy points relative to keeping the trained gate scale [10]. 
+
+Routing and specialization. Some work questions domain modularity: routing is attributed to a domain-invariant standing committee [4] or to hidden-state geometry [5], and the unit of specialization is argued to be finer than a domain [16, 17]. Other work finds domain structure: experts that dominate activation within one domain [11], domain-specific computation concentrated in 13% to 23% of experts [18], and medical and mathematical text diverging from general text in OLMoE's middle layers [19]. None of the OLMoE studies [16, 18, 19] tests divergence against a resampling noise floor, studies legal text, or ablates routing-defined expert groups. 
+
+Causal interventions. Single-expert audits on OLMoE-1B-7B, Qwen1.5-MoE [20] and DeepSeek-V2-Lite [21] find utilization and activation norm poor predictors of ablation damage [8]. A pre-registered test on a 218B-parameter MoE ablates routing-defined expert families against size-matched random controls and finds selective modularity in one to three of six families, depending on its decision rule [22]. Neither study removes domain-specific groups with controls matched on routing load or importance, and the 218B model has a dedicated shared expert that OLMoE lacks. Several of these studies are preprints or non-archival workshop papers [5, 7, 8, 10, 14, 15, 18, 22]; we cite them as the closest work on our questions. 
+
+# 3. Methods 
+
+All experiments share one set of router traces, saliency scores (activation rate and REAP score) and evaluation sets, analyzed in two designs. The three-domain study compares biomedical and legal routing, pruning and ablation groups against general text (C4), which finds what a domain uses beyond general text. The two-domain study compares the two domains directly with each other, which removes any dependence on that reference; a pattern that appears in both designs is not an artifact of either. 
+
+# 3.1 Model, Corpora, and Router Traces 
+
+All experiments use OLMoE-1B-7B-0924 [3] in bfloat16 precision. Each of its 16 layers (numbered 0 to 15) routes every token to 8 of 64 experts, activating about 1.3 of its 6.9 billion parameters. 
+
+Corpora. We use eight disjoint corpora of 60 documents × 4,096 tokens each (245,760 tokens per corpus, 1.97 million in total), drawn from three sources. Disjointness is enforced by document identifier, exact-match filtering and 13-word shingle deduplication. 
+
+Biomedical. PubMed abstracts from 2000 to 2025 [23]. A document joins randomly drawn abstracts until it reaches exactly 4,096 tokens. 
+
+Legal. U.S. court opinions from a public case-law dataset [24]. A document is the first 4,096 tokens of an opinion of at least that length. 
+
+General text. Cleaned English web pages from Common Crawl (C4) [25]. A document is the first 4,096 tokens of a page of at least that length. 
+
+Null A and null B. Two further general-text corpora from the same source, built like the general-text corpus. They serve as empirical null references: text with no domain content, used for the noise floors of Section 3.3 and as a check that the domain-specific rule rarely fires on them. 
+
+Splits. Each of the three sources provides a calibration corpus, used for routing statistics and pruning scores, and a hold-out corpus, used only for perplexity; with the two null corpora that makes eight. 
+
+Router traces. In a single forward pass over the calibration and null corpora, PyTorch hooks capture, for every layer, the hidden states entering the expert block, the indices of the 8 selected experts, their gate weights and the block's output. The gate weight is the softmax probability over all 64 experts as the model applies it; OLMoE does not rescale the 8 selected weights. We then recompute each selected expert's output from the captured hidden states and take its L2 norm. As a check, the gate-weighted sum of the recomputed outputs matches the captured block output to within 0.5% relative error. 
+
+# 3.2 Expert Saliency Scores 
+
+For each expert e in layer l and corpus D we compute two scores. 
+
+Activation rate. The fraction of the tokens of D that layer l
+
+routes to e, that is, how often the expert is chosen: 
+
+𝑟 !(𝑙, 𝑒) = "#$% !(',)) +!
+
+(1) where hits is the number of tokens of D that layer l routes to 
+
+e and T the number of tokens in D.
+
+REAP score. The router gate weight times the L2 norm of the expert's output, averaged over the tokens routed to e, that is, how much the expert contributes when chosen [6]: 
+
+𝑅𝐸𝐴𝑃 !(𝑙, 𝑒) = ∑" → % -",% ‖0 %(1 ")‖ ' 
+
+> "#$% !(',))
+
+(2) where g is the gate weight of token t on expert e and f the output of expert e on token x.
+
+Expert usage distribution. Because every token selects 8 experts, dividing the activation rates of a layer by their sum (8) gives a distribution that sums to 1 over the 64 experts: 
+
+𝑝 !(𝑙, 𝑒) = "#$% !(',)) ∑%( "#$% !(',)2) (3) For REAP score the distribution is the REAP score divided by the sum of REAP scores in the layer; entropy and divergence “by REAP score” use it. 
+
+Minimum token count. An expert that receives fewer than 50 tokens from a corpus would have no REAP score for it and would be removed first under pruning and left out of rankings. No expert in any full calibration corpus falls below this (the least-routed expert receives 79 tokens from 3
+
+biomedical text, 193 from legal text and 5,710 from general text), so the rule affects only the small subsets of the corpus-size check, and the two scores remain distinct at every pruning ratio. 
+
+Two scores throughout. We report every analysis under both scores, because part of our aim is to see which score suits which purpose. 
+
+# 3.3 Routing Divergence and Corpus-Size Stability 
+
+From these distributions we compute two statistics per layer: the Shannon entropy, which measures how evenly a corpus spreads over the experts (maximum 6 bits), and the Jensen-Shannon (JS) divergence between two corpora (between 0 and 1 bit). 
+
+Noise floors. A divergence is meaningful only if it exceeds what two samples of the same text would show. For comparisons of a domain with general text, we combine the 120 documents of null A and null B, split them at random into two halves of 60 documents 1,000 times, and take the 95th and 99th percentiles of the layer-wise JS divergence between the halves: 
+
+𝑓𝑙𝑜𝑜𝑟 3(𝑙) = 𝑄 3{𝐽𝑆(𝑝 4, 𝑝 5)} (4) where p A and p B are the distributions of the two halves and Qq is the q-th quantile over the 1,000 splits. For biomedical against legal text there is no same-text reference, so we use a permutation test: the 120 biomedical and legal calibration documents are combined and split at random 1,000 times in the same way. A layer is classed as divergent only if its JS divergence exceeds the 99th-percentile floor. 
+
+Corpus-size stability. We recompute entropy and pairwise JS divergence on subsets of 5, 10, 15, 20, 30, 40, 50 and 60 documents, averaged over 200 random document orders. A statistic has stabilized at a subset size if every later step changes it by less than 5%. This criterion measures small step-to-step changes; it does not guarantee that a value is within 5% of its full-corpus value. 
+
+# 3.4 Pruning Protocol 
+
+Experts are ranked by one of the two saliency scores of Section 3.2, activation rate or REAP score, computed on one calibration corpus (biomedical, legal or general text), and the lowest-ranked are removed. Removal is by masking: the router logits of removed experts are set to negative infinity before the softmax, so the gate weights are computed over the remaining experts only and the top 8 are chosen among them. This is equivalent to deleting the experts and their router rows, which is how the hardware measurements of Section 4.6 are made. Masking before the softmax leaves OLMoE's top-8 weights unnormalized, as in the original model, but the softmax now runs over the surviving experts only, so each surviving gate weight is larger than its trained value (see Section 5). 
+
+Allocation. Uniform allocation removes the same number of lowest-scoring experts in every layer. Global allocation divides each score by its layer median, ranks all 1,024 experts together and removes the lowest-ranked overall, keeping at least 8 experts in every layer, so layers may lose different numbers. At 50% the two coincide, because the globally lowest half is then the lower half of each layer. 
+
+Ratios. We prune at 15 nominal ratios: 2, 4, 6, 8, 10, 12, 12.5, 14, 16, 18, 20, 22.5, 25, 37.5 and 50%. Under uniform allocation the number removed per layer is the nominal ratio times 64, rounded to the nearest integer, so the realized ratio equals the nominal ratio only at 12.5%, 25%, 37.5% and 50% (10% removes 6 of 64 experts per layer, 9.4%; 20% removes 13, 20.3%), and 12% and 12.5% both remove 8 per layer and are the same model. Global allocation removes the nominal ratio times 1,024, rounded to the nearest integer, so its totals differ from uniform allocation at the other 11 nominal ratios, by up to 8 experts (184 against 192 at 18%), and 12% and 12.5% differ there. Counts over ratios in Section 4 use all 15 nominal ratios, of which 14 give distinct models under uniform allocation. 
+
+Models evaluated. The pruned models cover every combination of three calibration corpora (biomedical, legal and general text), two scores (activation rate and REAP score), two allocations (uniform and global) and 15 ratios, which gives 180 configurations. Six of these are duplicates, because uniform and global allocation coincide at 50%, leaving 174 domain-pruned models. Six more repeat a model already counted, because 12% and 12.5% are the same model under uniform allocation, so 168 are distinct. We also evaluate 45 random-pruned baselines (three random expert sets per ratio, drawn independently, under uniform allocation) and the unpruned model. 
+
+# 3.5 Evaluation and Statistical Testing 
+
+Accuracy. We evaluate zero-shot accuracy on 3,600 four-choice questions, 1,200 per domain, drawn once with a fixed seed; chance is about 25%. 
+
+Biomedical. 600 questions from the validation split of MedMCQA [26] and 100 from each of six MMLU [27] subjects: anatomy, clinical knowledge, college medicine, college biology, medical genetics and professional medicine. 
+
+Legal. The three MMLU law subjects: professional law (971), jurisprudence (108) and international law (121). 
+
+General. 700 existing questions, ARC-Easy (200) and ARC-Challenge (200) [28] and three MMLU high-school subjects (100 each: geography, government and politics, macroeconomics), and 500 next-sentence items built from the general-text hold-out documents. The next-sentence items ensure that the general set also tests the text on which general perplexity is measured. Each next-sentence item presents a passage of three to five consecutive sentences from a hold-out document and asks which sentence comes next. The four options, in random order, are the true next sentence and three distractors drawn at random from the 25 sentences of other hold-out documents that are within 50% of the true sentence's length and share the most words with the passage. One ARC-Easy item has five options and is scored over all five. 
+
+Scoring. Each question is presented in the standard MMLU prompt format, and the prediction is the option letter with the highest next-token logit at the final position, so no text is generated and scoring is deterministic. The unpruned model 4
+
+scores 46.3% on biomedical, 41.8% on legal and 62.4% on general questions. Every model in both studies is scored on the same 3,600 questions in the same batches. Accuracy differences are reported in percentage points. 
+
+Perplexity. Perplexity is the exponential of the mean negative log-likelihood that the model assigns to each next token of the hold-out text, taken over all N scored tokens of a domain: 
+
+𝑃𝑃𝐿 = 𝑒𝑥𝑝 7− 67 ∑7$86 𝑙𝑜𝑔 𝑝(𝑥 $ | 𝑥 9$ )< (5) 
+
+N is 245,700 per domain, because the first token of each document is not scored. Unpruned perplexity is 7.96 (biomedical), 5.77 (legal) and 8.80 (general text). We report the relative increase over the unpruned model in percent: 
+
+𝛥𝑃𝑃𝐿 = 7 ::; )*+,%-
+
+> ::; +,)*+,%-
+
+− 1< × 100% (6) 
+
+Confidence intervals. For a difference between two models we use a paired bootstrap with 1,000 resamples, of the questions of one domain for accuracy and of the 60 documents of one hold-out text for perplexity. Each resample is scored for both models: for perplexity, each model's perplexity is recomputed by Equation 5 over the resampled documents and its relative increase (Equation 6) is taken against the unpruned model on the same resample; for accuracy, each model's score is recomputed on the resampled questions. The 2.5th and 97.5th percentiles of the 1,000 differences give the 95% interval. A difference is called clear, and one model ahead of another, only when the whole interval lies on one side of zero. An interval that includes zero means that no difference was detected, not that the models are equivalent. All intervals are pointwise and unadjusted for the number of comparisons, so counts of ratios at which one model is ahead are descriptive. A random pruning baseline (three random sets per ratio) or random ablation control (three draws per group) enters a comparison as the mean of its three models, per question for accuracy and as the mean of the three relative increases for perplexity, in both studies and on each of the 1,000 resamples. The random models are fixed for this experiment; the interval would differ if different random models had been drawn. In the ablation study, a matched control is a single model, so no averaging is needed. 
+
+Gap and specificity. The ablation study tests two quantities, each with its own interval. The gap of a target group on a hold-out text is the group's relative perplexity increase on that text minus its control's; it says how much more the group's removal hurts than removing the control. The specificity of a domain target group is its gap on its own domain's text minus the mean of its gaps on the other hold-out texts, or minus the single other domain's gap in the two-domain study; it says how much of the extra damage falls on the group's own domain rather than elsewhere. A positive specificity means the group's removal hurts its own domain more than it hurts the other texts, beyond what the control does. The shared core has no own domain, so specificity is reported for the domain groups only. Both are expressed in percentage points of relative perplexity increase. The same two quantities are computed for accuracy, with the accuracy loss relative to the control in place of the perplexity increase, in percentage points of accuracy. 
+
+Reproducibility. No model is trained: every result comes from inference with the released checkpoint, with experts masked. The routing traces, scores, masks, question sets and hold-out documents were generated once and saved. Random numbers are used in four places, each with a fixed seed: the random pruning baselines, the random ablation controls (three draws per group), the resampled noise floors and the 200 random document orders of the corpus-size check (Section 3.3). One source of variation remains. Accuracy is scored in bfloat16, with questions sorted by length into batches of 16 that mix the three domains, and a near-tied question can change its predicted answer when the batch around it changes. Every model in both studies is therefore scored on the same 3,600 questions in the same batches, which reproduced every number exactly in our environment. 
+
+# 3.6 Ablation Groups and Controls 
+
+The ablations test whether the expert groups identified from routing statistics are necessary for domain performance. Each group is removed intact from the unpruned model by router masking (Section 3.4), and the damage is compared with that of removing control groups of the same size in every layer. Groups are built once per score from the calibration corpora, and all damage is measured on the hold-out text and the question sets of Section 3.5. We call the shared core and the two domain groups the target groups; every other expert in a layer is a non-target expert. Each study comprises 30 ablated models (three groups, two scores, and for each the targeted removal, three random controls and one matched control) plus the unpruned model. 
+
+Groups in the three-domain study. The shared core is the experts in the top 16 of all three calibration corpora in a layer: 80 over the 16 layers by activation rate, 146 by REAP score. An expert is domain-specific to biomedical (or legal) text if (i) the domain's score for it is at least X times its general-text score, with X = 1.5 for activation rate and X = 1.2 for REAP score, which varies less between texts; (ii) the gap between the two scores is at least three times σ null , the standard deviation of the same gap between two random halves of the combined general-text null documents over the 1,000 re-splits of Section 3.3, computed separately for each expert and layer; and (iii) at least 50 tokens of the domain and 50 of general text reach it (every expert meets this on the full corpora; see Section 3.2). With r the activation rate: 
+
+𝑟 ! ≥ 1.5 𝑟 <= 𝑎𝑛𝑑 𝑟 ! − 𝑟 <= ≥ 3 𝜎 >?'' (7) Applied to the two null corpora, the rule flags 2 and 0 of the 1,024 experts by activation rate (1 and 0 by REAP score), so it rarely fires on text without domain content. On the domain corpora it flags 131 biomedical and 110 legal experts by activation rate (81 and 61 by REAP score). Experts flagged for both domains (21 by activation rate and 7 by REAP score) and experts in the shared core are excluded, leaving 91 biomedical-specific and 85 legal-specific experts by 5
+
+activation rate (62 and 47 by REAP score). The three groups are therefore disjoint. 
+
+Groups in the two-domain study. General text plays no part. In every layer we list the 16 experts with the highest biomedical score and the 16 with the highest legal score, 256 per domain over the 16 layers. Experts on both lists form the 
+
+shared group (115 by activation rate, 168 by REAP score); experts on only one list form that domain's unique group (141 per domain by activation rate, 88 by REAP score). 
+
+Controls. For every target group we remove the same number of experts in every layer from the non-target experts: three random draws, and one matched control chosen layer by layer by an optimal assignment. For the matched control, each target expert is paired with the non-target expert whose combined score is closest to its own combined score, the combined score being computed over the study's calibration corpora together (token count summed over the corpora for activation rate, REAP score computed over them for REAP score). The pairing in each layer is the one-to-one assignment that minimizes the total absolute difference in combined score. This is the stricter of the two controls, but it is only approximately matched: for the shared core, whose experts are by definition the busiest in their layers, the match is necessarily looser than for the domain groups: the matched controls fall 24% to 27% below the core on the matching score in the three-domain study and 33% to 43% in the two-domain study. In the two-domain study the domain-unique target groups are also defined by rank, so their matches are looser as well: the matched controls fall 9% to 35% below the domain-unique groups on the matching score, against 3% to 20% for the domain-specific groups of the three-domain study. The remaining imbalance may account for part of the damage gap. Each ablated model is compared with its controls by the paired bootstrap of Section 3.5. 
+
+# 4. Results 
+
+# 4.1 Corpus-Size Stability 
+
+Routing statistics stabilize well before 60 documents (Figure 1). The corpora used here are two to twelve times larger than the size at which they stabilize. 
+
+Entropy. Entropy stabilizes at the first step, 5 documents (20,480 tokens), for all three corpora and both scores. 
+
+JS divergence. Under activation rate, the layer-averaged JS divergence stabilizes by 5 documents for biomedical versus legal text (0.125 bits at 5 documents, 0.121 at 60), by 10 for biomedical versus general text (0.098, 0.083) and by 15 for legal versus general text (0.066, 0.045). Under REAP score it stabilizes by 10 documents for all three pairs. Divergence is overestimated on small subsets and falls as documents are added, most for the pair with the smallest divergence. 
+
+Expert rankings. The expert ranking, the order of a layer's 64 experts by score that pruning removes from the bottom of, stabilizes as well. By the same criterion applied to rankings, a Spearman correlation of at least 0.95 between the rankings from successive subset sizes, biomedical and legal text stabilize at 5 documents under both scores: their ranking from 5 documents already correlates with the full ranking at 0.96 to 0.99. General text stabilizes later, at 30 documents under activation rate and 15 under REAP score; its ranking from 5 documents correlates with the full ranking at only 0.68 and 0.85, so general-text rankings need more documents to stabilize.  
+
+> Figure 1. Corpus-size stability: JS divergence between each pair of texts as documents are added, by activation rate (left) and REAP score (right), with 95% intervals over 200 random document orders. Dotted lines mark where each series has stabilized (every later step changes it by less than 5%).
+
+# 4.2 Routing Divergence Against the Noise Floor 
+
+Three-domain study: domains versus general text (Figure 2). Under activation rate, the divergence of biomedical text from general text ranges from 0.036 bits (layer 1) to 0.120 bits (layer 14), and that of legal text from 0.014 to 0.072 bits, also highest at layer 14. In every layer the biomedical divergence is at least 6.0 times, and the legal divergence at least 3.0 times, the 99th-percentile noise floor. The late peak differs from the middle-layer peak reported for medical and mathematical text against general text on OLMoE [19], whose domain corpora were instruction data rather than prose; the divergence is significant in every layer regardless of where it peaks. Under REAP score the divergences are an order of magnitude smaller, 0.005 to 0.017 bits for biomedical and 0.004 to 0.020 bits for legal text, and still exceed the 99th-percentile floor in every layer, though by as little as 1.1 times at layer 15. 6
+
+The two null corpora, compared with the general-text calibration corpus in the same way, stay below the 95th-percentile floor in every layer under REAP score and in all but two layers under activation rate, where one of them exceeds it by at most 1.2 times, and never cross the 99th, which confirms that the floor reflects sampling noise and that the test does not flag text without domain content. 
+
+Two-domain study: biomedical versus legal text. Under activation rate the two domains diverge from each other in all 16 layers, by 0.043 to 0.181 bits, 18 to 23 times the 99th-percentile noise floor obtained by re-splitting the combined biomedical and legal documents. They differ more from each other in every layer than either differs from general text. Under REAP score they diverge in all 16 layers by 0.007 to 0.017 bits, 11 to 24 times that floor. 
+
+# 4.3 Routing Concentration and Expert Overlap 
+
+Large divergence could arise in two ways. Each domain could send its tokens to a few experts of its own, or the domains could use largely the same experts in different proportions. Entropy and the overlap of top-ranked experts tell these apart.  
+
+> Figure 2. JS divergence of expert usage from general text in each of the 16 layers (log scale), for biomedical and legal text, by activation rate (left) and REAP score (right). The noise floor is the 95th and 99th percentiles of 1,000 random re-splits of the two null general-text corpora; the null corpora themselves sit at or below the floor. Shaded bands: 95% intervals over 1,000 document resamples.
+
+Concentration. Routing is not concentrated (Appendix Figure A1). Entropy stays close to its maximum of 6 bits in every layer, for all three corpora and under both scores. Even at its lowest, for biomedical text under activation rate, it is 5.3 bits, which is what about 40 equally used experts out of 64 would give. Each corpus therefore spreads its tokens over most of the experts, and the two domains are only slightly more concentrated than general text. 
+
+Overlap. The domains also share many of their top-ranked experts. Of the 16 highest-scoring experts in each layer, biomedical and legal text have about two thirds in common by REAP score and just under half by activation rate, against a quarter expected for two random sets of 16. Domain routing therefore differs in degree and not in kind: the two domains route to much the same experts and differ mainly in how heavily they use each one. 
+
+# 4.4 Domain-Conditioned Pruning 
+
+We next test whether these routing differences are useful for compression. Experts are ranked by activation rate or REAP score, computed on one calibration text (biomedical, legal or general), and removed from the lowest score up, under uniform or global allocation (Section 3.4). Each pruned model is evaluated on question-answering accuracy (Figure 3) and hold-out perplexity (Figure 4). For each domain and at every pruning ratio, we make three comparisons: with the unpruned model, with random pruning, and with the models pruned with the other two calibration texts at the same ratio, on that domain's hold-out text and questions. The figures show uniform allocation. Section 4.5 compares scores and allocations. There are three main results. Against the unpruned model, in-domain perplexity rises only modestly up to 25% removal, while accuracy falls as the ratio grows. Against random pruning, the domain-pruned model outperforms it on in-domain perplexity at every ratio, for both domains. On accuracy it outperforms random pruning only from 4% to 22.5%, and consistently only for biomedical questions. Against the other calibration texts, the matching text gives the lowest in-domain perplexity at every ratio. For accuracy, much of its advantage over general-text calibration is shared by the other domain's text. 
+
+Three-domain study. 
+
+Comparison with the unpruned model. 
+
+Accuracy (Figure 3; Appendix Figure A2). Under uniform allocation, accuracy falls as experts are removed, but not at once. 
+
+Activation rate. Biomedical accuracy is not clearly below the unpruned model's 46.3% up to 14% removal (144 experts), with losses of at most 1.8 points, and legal accuracy is not clearly below the unpruned model's 41.8% up to 12.5% (128 experts). At 25% (256 experts) biomedical accuracy has fallen by 9.6 points (to 36.7%) and legal accuracy by 7.7 points (to 34.1%). At 50% (512 experts) all models are at chance. 
+
+REAP score. Biomedical accuracy is not clearly below the unpruned model up to 16% removal (160 experts), with losses of at most 2.2 points; legal accuracy shows clear losses of 2.5 to 3.0 points at 6% to 10% (64 to 96 experts) and none from 12% to 22.5% (128 to 224 experts). At 25% biomedical 7
+
+accuracy has fallen by 12.8 points (to 33.5%) and legal accuracy by 6.9 points (to 34.9%). At 50% all models are at chance. 
+
+Perplexity (Figure 4). Under uniform allocation, in-domain perplexity rises slowly. 
+
+Activation rate. The increase stays below 2% with up to 10% of the experts removed (96 experts) for both domains, and below 5% up to 22.5% (224 experts) for biomedical and 16% (160 experts) for legal text. At 25% (256 experts) biomedical perplexity rises by 7.4% and legal perplexity by 14.5%. 
+
+REAP score. The increase stays below 2% up to 10% for both domains, and below 5% up to 18% (192 experts) for biomedical and 14% (144 experts) for legal text. At 25% biomedical perplexity rises by 10.0% and legal perplexity by 14.4%. 
+
+What this means. Up to 12.5% removal (128 experts) under uniform allocation, a domain's ranking removes experts at little cost to that domain: perplexity rises by under 5% and accuracy shows no clear loss, except on legal questions under REAP score, which lose 2.5 to 3.0 points at 6% to 10%. At 25% (256 experts) the pruned model still predicts its domain's text well, with perplexity only 7% to 15% higher, but it answers that domain's questions 7 to 13 points worse. 
+
+Comparison with random pruning. 
+
+Accuracy (Figure 3; Appendix Figure A2). Under uniform allocation, the random baseline is the same for both scores. 
+
+Activation rate. Biomedical-pruned models are ahead of random pruning on biomedical questions at every ratio from 4% to 22.5% (48 to 224 experts); the largest gain is +9.1 points at 18% (192 experts). Legal-pruned models are ahead on legal questions at 5 of the 15 ratios. At 25% (256 experts) the biomedical-pruned model is no longer ahead of random pruning (35.2%), and the legal-pruned model sits 1.6 points above it (32.5%), a difference whose interval includes zero. 
+
+REAP score. Biomedical-pruned models are ahead at every ratio from 4% to 22.5%; the largest gain is +9.6 points at 18% (95% CI [+6.9, +12.3]). Legal-pruned models are ahead at 6 of the 15 ratios, from 12% to 22.5% except 14%. At 25% the biomedical-pruned model is no longer ahead of random pruning, and the legal-pruned model sits 2.4 points above it, a difference whose interval includes zero. 
+
+Perplexity (Figure 4). On in-domain perplexity the domain-pruned model outperforms random pruning at all 15 ratios under both scores and both allocations. Under uniform allocation, random pruning raises biomedical perplexity by 12.1% at 10% removal (96 experts), 23.9% at 12.5% (128 experts), 51.6% at 25% (256 experts) and 511% at 50% (512 experts), and legal perplexity by 13.0%, 16.9%, 52.9% and 416%. 
+
+Activation rate. The biomedical-pruned model rises by 0.8%, 1.8%, 7.4% and 85% at those four ratios, and the legal-pruned model by 1.1%, 3.0%, 14.5% and 208%. 
+
+REAP score. The biomedical-pruned model rises by 1.7%, 2.7%, 10.0% and 65%, and the legal-pruned model by 1.7%, 4.0%, 14.4% and 126%. 
+
+What this means. Under uniform allocation, random pruning at 12.5% (128 experts) already costs more in-domain perplexity than domain-conditioned pruning at 25% (256 experts), so the domain ranking at least doubles the number of experts removable for the same perplexity cost. On accuracy the advantage is bounded: the biomedical-pruned model scores 2 to 10 points above random pruning from 4% to 22.5%, but no better at 25%, where it still predicts biomedical text far better.  
+
+> Figure 3. Accuracy on biomedical questions of the models pruned with biomedical (blue), legal (orange), general-text (magenta) and random (gray, dashed) expert rankings at the 15 nominal pruning ratios (evenly spaced), uniform allocation, by activation rate (left) and REAP score (right). Shaded bands: 95% intervals over 1,000 question resamples; brown dotted line: the unpruned model (46.3%). The legal and general-text question sets are in Appendix Figure A2.
+
+Comparison with other calibration texts. Perplexity. For biomedical and legal text, the model pruned with the matching text always wins: the biomedical-pruned model has the smallest increase on biomedical text and the legal-pruned model on legal text at all 15 ratios, under both scores and both allocations, ahead of the models pruned with the other two texts and of random pruning (Figure 4; Appendix Figures A3 and A4). General text behaves differently. 
+
+Activation rate. Under uniform allocation, the general-text-pruned model is best on general text at only 1 of 15 ratios; the biomedical-pruned model is best at 12. We do not have an explanation for this. 8
+
+REAP score. The general-text-pruned model is best on general text at 10 of 15 ratios. 
+
+Accuracy. Pruning with a domain's text improves accuracy over pruning with general text at most ratios, and much of the gain does not require the matching domain. 
+
+Activation rate. At 12.5% removal (128 experts) under uniform allocation, the gain over the general-text-pruned model is +12.9 points for the biomedical-pruned model on biomedical questions (95% CI [+9.5, +16.4]) and +10.7 for the legal-pruned model on legal questions ([+7.6, +13.8]). The model pruned with the other domain's text also gains: on biomedical questions the legal-pruned model gains +8.2 points ([+4.8, +11.4]), and on legal questions the biomedical-pruned model gains +10.5 ([+7.3, +13.7]). Across the 15 ratios under uniform allocation, the model pruned with the other domain's text is clearly ahead of the general-text-pruned model at 12 ratios on each question set and is never clearly behind it; the model pruned with the matching text is ahead at 11. 
+
+REAP score. At 12.5% the gains are +5.5 points for biomedical ([+2.6, +8.2]) and +3.5 for legal questions ([+0.6, +6.2]). On biomedical questions the legal-pruned model gains +3.4 ([+0.8, +5.9]), but on legal questions the biomedical-pruned model shows no clear gain (+0.8, [−2.3, +3.7]). Across the 15 ratios the model pruned with the other domain's text is clearly ahead at 7 ratios on each question set and never clearly behind; the model pruned with the matching text is ahead at 8 to 10. 
+
+What this means. Three things stand out. First, both domain-pruned models gain over the general-text-pruned model, and the gains are larger under activation rate because the general-text-pruned model loses more accuracy there. Second, the other domain's text delivers much of the gain. On biomedical questions the legal-pruned model, whose pruning was calibrated without any biomedical text, gains nearly two thirds of what the biomedical-pruned model gains under both scores; on legal questions under activation rate the two domain-pruned models gain almost the same (+10.5 and +10.7 points), so there calibrating on the same domain adds almost nothing. Third, the one case where same-domain calibration clearly matters is legal questions under REAP score, where biomedical text gives no clear gain (+0.8 points). Much of the accuracy benefit of pruning with domain text therefore comes from not pruning with general text, and less from matching the domain.   
+
+> Figure 4a. Relative perplexity increase over the unpruned model (%, log scale) at every pruning ratio for the biomedical-pruned (blue), legal-pruned (orange), general-text-pruned (magenta) and random-pruned (gray, dashed) models, activation rate with uniform allocation, on biomedical, legal and general hold-out text (left to right). Shaded bands: 95% intervals over 1,000 document resamples. On biomedical and legal text the model pruned with that text has the smallest increase; on general text the biomedical-pruned model is lower at most ratios. 9
+> Figure 4b. Relative perplexity increase over the unpruned model (%, log scale) at every pruning ratio, as in Figure 4a, with experts ranked by REAP score under uniform allocation. On all three texts the model pruned with that text has the smallest increase at most ratios.
+
+Two-domain study (Appendix Figures A5 and A6). 
+
+Comparison of the biomedical-pruned and legal-pruned models. The two-domain study uses the same pruned and random models and the same evaluation sets as the three-domain study, so its comparisons with the unpruned model and with random pruning are those reported above. What it adds is the direct comparison of the two domain-pruned models, without a general-text reference. It confirms the perplexity result and gives a weaker accuracy result. 
+
+Perplexity. Each model predicts its own domain's text better than the other model does, at all 15 ratios and in all four combinations of score and allocation. The damage from the other domain's ranking is uneven. 
+
+Activation rate. Under uniform allocation at 12.5% (128 experts), the legal-pruned model raises biomedical perplexity by 34.9%, against 1.8% for the biomedical-pruned model, whereas the biomedical-pruned model raises legal perplexity by 6.0%, against 3.0% for the legal-pruned model. At 25% (256 experts) the figures are 78.9% against 7.4% on biomedical text and 25.5% against 14.5% on legal text. On biomedical text the legal ranking is worse than random pruning, clearly so at 13 of 15 ratios (+34.9% against +23.9% at 12.5%). 
+
+REAP score. At 12.5% the legal-pruned model raises biomedical perplexity by 9.4%, against 2.7%, and the biomedical-pruned model raises legal perplexity by 7.4%, against 4.0%; at 25% the figures are 41.3% against 10.0% and 23.4% against 14.4%. On biomedical text the legal ranking is better than random pruning at all 15 ratios. 
+
+Accuracy. 
+
+Activation rate. Under uniform allocation, the biomedical-pruned model is ahead of the legal-pruned model on biomedical questions at 11 of 15 ratios, by +4.8 points at both 12.5% and 25% ([+2.2, +7.5] and [+2.2, +7.8]). The legal-pruned model is ahead on legal questions at only 2 ratios, and the two models are within 2 points of each other at 12.5% and 25%. Both models are ahead on their own questions at the same ratio at no ratio under uniform allocation and at three under global. 
+
+REAP score. The biomedical-pruned model is ahead on biomedical questions at 6 of 15 ratios, and the legal-pruned model is ahead on legal questions at 5, by +2.8 points at 12.5% ([+0.1, +5.2]) and +3.2 at 25% ([+0.3, +6.2]). Both models are ahead on their own questions at the same ratio once under uniform allocation and never under global. 
+
+What this means. Pruning with the other domain's ranking costs biomedical text far more than legal text: on biomedical text the legal-pruned model's perplexity increase is 3.5 to 19 times the biomedical-pruned model's, while on legal text the biomedical-pruned model's increase is at most twice the legal-pruned model's. This suggests that biomedical text relies on experts that legal calibration discards, whereas the experts legal text needs are largely kept by biomedical calibration. On accuracy the own-domain advantage is small and appears mainly on biomedical questions, consistent with the three-domain finding that much of the accuracy benefit of domain calibration comes from avoiding general text rather than from matching the domain. 10 
+
+# 4.5 Comparison of Saliency Scores and Allocations 
+
+Table 1 compares the four combinations of score and allocation on each pruned model's own domain. 
+
+Table 1. Score and allocation combinations on each pruned model's own domain, at 25% of experts removed. “Best” counts the ratios, of the 13 from 2% to 25%, at which that combination had the smallest perplexity increase or the highest accuracy of the four. Uniform and global allocation remove different numbers of experts at 11 of the 13 ratios (Section 3.4). Two accuracy ties on biomedical questions (at 6% and 8%) are shown as ties.                                                              
+
+> Score Allocation
+> Relative perplexity increase at 25%
+> Best (of 13)
+> Accuracy at 25%
+> Best (of 13)
+> Biomedical-pruned model on biomedical text and questions
+> Activation rate uniform +7.4% 13 36.7% 3
+> Activation rate global +8.8% 038.2% 3 (+1 tie)
+> REAP score uniform +10.0% 033.5% 5 (+1 tie)
+> REAP score global +11.1% 032.0% 0 (+2 ties)
+> Random –+51.6% –35.2% –
+> Unpruned –0% –46.3% –
+> Legal-pruned model on legal text and questions
+> Activation rate uniform +14.5% 734.1% 2
+> Activation rate global +23.5% 434.8% 6
+> REAP score uniform +14.4% 234.9% 3
+> REAP score global +16.8% 035.2% 2
+> Random –+52.9% –32.5% –
+> Unpruned –0% –41.8% –
+
+Perplexity. On biomedical text, activation rate with uniform allocation gives the smallest increase at all 13 ratios up to 25% (+7.4% at 25%, against +10.0% for REAP score with uniform allocation). On legal text it is best at 7 of the 13 ratios, with activation rate and global allocation best at 4 and REAP score with uniform allocation at 2; at 25% the two uniform combinations are nearly identical (+14.5% and +14.4%). At 25%, uniform allocation gives a smaller increase than global allocation under both scores and for both domains, and the cost of global allocation is largest for legal text under activation rate (+23.5% against +14.5%). Allocation comparisons are like for like only at 12.5%, 25%, 37.5% and 50%, where the two remove equal numbers of experts (Section 3.4). Beyond 25% the order of the scores reverses: at 37.5% (384 experts) REAP score gives the lower in-domain perplexity for both domains and both allocations (biomedical +23.3% against +27.5%, legal +40.3% against +54.8% under uniform allocation), and it does so at 50% as well (+65% against +85%, +126% against +208%). 
+
+Accuracy. At 25% the four combinations range from 32.0% to 38.2% on biomedical questions and from 34.1% to 35.2% on legal questions. Each combination is best or tied for best at some ratios (Table 1; Appendix Figure A7), but the differences are within the confidence intervals at almost every ratio, so these counts should not be read as a ranking. One pattern is larger: REAP score with uniform allocation keeps legal accuracy highest from 18% to 22.5% (40.6% to 41.6%, against 33% to 39% for the other combinations). 
+
+Summary. When the calibration text matches the domain, activation rate with uniform allocation is the most reliable combination: it gives the lowest biomedical perplexity at all 13 ratios up to 25% and the lowest legal perplexity at 7 of them, and its accuracy is largely indistinguishable from that of the alternatives. Its rankings transfer less safely. On biomedical text the legal ranking is clearly worse than random pruning at 13 of 15 ratios under activation rate, but better than random pruning at all 15 under REAP score (Section 4.4). The two scores therefore suit different purposes. Activation rate is the better score for in-domain perplexity up to 25% removal, and REAP score beyond it. REAP score also appears the safer choice when the calibration text may not match the domain. On accuracy the two are largely indistinguishable. The choice of calibration text has a larger effect than the choice of score or allocation (Appendix Figures A3 and A4). 
+
+# 4.6 Model Size and Hardware Savings 
+
+Memory. OLMoE-1B-7B activates 8 experts per token whatever the size of the pool, so pruning saves memory and not per-token compute. Physically removing the pruned experts and their router rows shrinks the bfloat16 checkpoint, calculated from the parameter count, from 13.84 GB to 12.63 GB (−8.7%) at 10% removed, 10.62 GB (−23.3%) at 25% and 7.39 GB (−46.6%) at 50% (Figure 5). The weights measured in GPU memory agree within 0.3% (Table 2). Peak GPU memory while reading a prompt falls from 14.46 GB to 11.24 GB (−22.3%) at 25% and to 8.01 GB (−44.6%) at 50%. For a 512-token prompt at batch size 1 in this implementation, the half-pruned model would therefore fit a 12 GB GPU comfortably, and the 25%-pruned model's peak of 11.24 GB leaves little margin. 
+
+Latency. On an NVIDIA A100 GPU, physical pruning reduces prefill latency by 5.4%, 15.0% and 23.0% at 10%, 25% and 50%. Decode latency per generated token is unchanged within ±1%, and the calculated compute per token is likewise flat (2.626 GFLOPs for the unpruned model against 2.624 at 50%). The prefill gain comes from the implementation, not from less arithmetic. The expert block calls each expert that received a token in turn, so a 512-token prompt invokes nearly all 64 experts per layer. After 50% pruning it invokes half as many, each on a larger group of tokens. A single decoded token invokes 8 experts whatever 11 
+
+the pool size, which is why decoding does not speed up. Consistent with this, the prefill gain at 50% falls from 23% at batch size 1 to 8% at batch size 8 (not shown). 
+
+Scope. Under uniform allocation these costs depend on how many experts are removed and not on which ones: size and memory follow the parameter count, and a 512-token prompt invokes nearly every surviving expert. They should therefore hold for any score or calibration text; we measured one model per ratio. Ratios in this section are nominal: the 10% row removes 6 experts per layer, 9.4% (Section 3.4).          
+
+> Figure 5. Checkpoint size in bfloat16 of the uniformly pruned models by pruning ratio, with the reduction against the unpruned model (13.8 GB).
+> Table 2. Measured cost of the physically pruned models on an NVIDIA A100 (bfloat16, uniform allocation): weights in GPU memory, peak GPU memory while reading a prompt, and latency to read a 512-token prompt and to generate one token, both at batch size 1. Brackets: change against the unpruned model.
+> Experts removed
+> Size (GB)
+> Peak memory (GB)
+> Prefill (ms)
+> Decode (ms/token)
+> 0% (unpruned) 13.85 14.46 67.1 31.4
+> 10% 12.64 (−8.7%)
+> 13.25 (−8.4%)
+> 63.5 (−5.4%)
+> 31.4 (+0.1%)
+> 25% 10.63 (−23.3%)
+> 11.24 (−22.3%)
+> 57.0 (−15.0%)
+> 31.2 (−0.7%)
+> 50% 7.41 (−46.5%)
+> 8.01 (−44.6%)
+> 51.7 (−23.0%)
+> 31.7 (+1.0%)
+
+# 4.7 Group Ablation, Three-Domain Study 
+
+We remove each target group of Section 3.6 from the unpruned model and compare the damage with two same-size controls: a random control and a matched control, matched on the combined score of Section 3.6 (token count for activation rate, REAP score for REAP score). All increases are relative to the unpruned model. Under both activation rate and REAP score, removing a domain-specific target group raises that domain's perplexity 4 to 15 times more than the matched control and 5 to 21 times more than the random control (ratios computed from unrounded values), while the other texts stay at control level; removing the shared core raises perplexity on every text. 
+
+Perplexity (Figure 6a; Appendix Figure A9). 
+
+Activation rate. Removing the 91 biomedical-specific experts raises biomedical perplexity by 122% (random +6%, matched +8%), and removing the 85 legal-specific experts raises legal perplexity by 41% (random +9%, matched +10%). In each case the other texts stay at control level. Removing the 80 shared experts raises perplexity on all three texts, by 15% to 23% (random +4% to +9%, matched +7% to +14%). 
+
+REAP score. Removing the 62 biomedical-specific experts raises biomedical perplexity by 42% (random +3%, matched +7%), and removing the 47 legal-specific experts raises legal perplexity by 29% (random +3%, matched +5%), again with the other texts at control level. The 146 shared experts cause the broadest damage in the study, 71% to 86% on all three texts (random +13% to +20%, matched +23% to +38%). 
+
+Specificity. Specificity (Section 3.5) is clearly positive for every domain group under both scores. Against the matched control it is 118 points for the biomedical-specific group (95% CI [+112, +124]) and 31 for the legal-specific group ([+28, +34]) under activation rate, and 34 ([+32, +35]) and 27 ([+25, +30]) under REAP score. Against the random control it is 115, 30, 36 and 25 points, and all eight intervals lie above zero. 12   
+
+> Figure 6a. Three-domain group ablation with target groups defined by activation rate: relative perplexity increase over the unpruned model (%) on hold-out text after removing the shared core (80 experts), biomedical-specific (91) and legal-specific (85) target groups (coral), against the random control (gray) and the control matched on activation rate (hatched). Black whiskers: 95% intervals over 1,000 document resamples, the random bar's whisker being the interval of the mean of its three random draws. The same views for target groups defined by REAP score are in Appendix Figure A9 for space only; the text discusses both scores equally.
+> Figure 6b. Two-domain group ablation with target groups defined by activation rate: relative perplexity increase after removing the shared group (115 experts) and the biomedical-unique and legal-unique groups (141 each), against the same controls. Whiskers as in Figure 6a.
+
+Accuracy (Appendix Figure A8). Accuracy is a less sensitive measure: with 1,200 questions per set, the 95% intervals of paired differences extend about 3 points on each side, so smaller differences are not resolved here. 
+
+Activation rate. Removing the biomedical-specific experts lowers biomedical accuracy from 46.3% to 35.8% (random 43.7%, matched 42.9%), while legal and general-text accuracy stay at control level. Removing the legal-specific experts leaves legal accuracy within the controls' range (35.6%; random 38.7%, matched 34.4%). Removing the shared experts lowers biomedical and legal accuracy below the random control but not below the matched control. The accuracy specificity of the biomedical-specific group is clear against both controls (+9.4 and +10.4 points; random control first, then matched, here and below); that of the legal-specific group is not (+0.4 and +1.5). 
+
+REAP score. Accuracy is selective for both domains. Removing the biomedical-specific experts lowers biomedical accuracy to 37.4% (random 42.8%, matched 40.8%), and removing the legal-specific experts lowers legal accuracy to 38.1% (random 41.8%, matched 42.2%), with the other question sets at control level. Removing the shared experts does not lower accuracy below the matched control. Accuracy specificity is clear against both controls for both groups: +5.3 and +6.9 points for the biomedical-specific group, +4.3 and +7.0 for the legal-specific group. 
+
+Which groups matter most. Among the six groups, the biomedical-specific experts identified by activation rate are the most important for a single domain: their removal causes 15 times the damage of the matched control. The shared core identified by REAP score does the most damage across all three texts. Biomedical-specific groups cause more damage than legal-specific groups under both scores. Because the groups differ in size, these comparisons indicate relative importance and are not a size-matched ranking of the two scores. 
+
+# 4.8 Group Ablation, Two-Domain Study 
+
+The two-domain study builds the target groups from biomedical and legal text alone (Section 3.6), so it does not depend on general text as a reference. Controls are as in Section 4.7. 
+
+Perplexity (Figure 6b; Appendix Figure A9). 
+
+Activation rate. Removing the 141 biomedical-unique experts raises biomedical perplexity by 146% (random +9%, matched +23%) and legal perplexity by only 13%. Removing the 141 legal-unique experts raises legal perplexity by 59% (random +12%, matched +25%) and biomedical perplexity 13 
+
+by 9%. Removing the 115 shared experts raises both, by 40% and 51% (random +7% to +10%, matched +17% to +19%). 
+
+REAP score. Removing a domain's 88 unique experts raises its own perplexity by 101% for biomedical (random +4%, matched +12%) and 38% for legal text (random +7%, matched +10%), with the other domain close to the controls. The 168 shared experts cause the largest damage across both texts, +111% (random +12%, matched +24%) and +122% (random +16%, matched +28%). 
+
+Specificity. Specificity is clearly positive for both domain groups under both scores. Against the matched control it is 135 points for the biomedical-unique group ([+128, +141]) and 49 for the legal-unique group ([+46, +52]) under activation rate, and 89 ([+84, +93]) and 34 ([+32, +36]) under REAP score. Against the random control it is 136, 46, 93 and 30 points, and all eight intervals lie above zero. 
+
+Accuracy. 
+
+Activation rate. Removing the biomedical-unique experts lowers biomedical accuracy from 46.3% to 33.8% (random 39.1%, matched 40.3%), with accuracy specificity clear against both controls (+5.9 and +13.0 points), the only unique group for which this holds. Removing the legal-unique experts leaves legal accuracy within the controls' range (38.2%; random 39.8%, matched 31.8%). Removing the shared experts lowers legal accuracy below both controls (31.9% against 38.7% and 36.5%) and biomedical accuracy below the matched control (37.8% against 42.0%) but not clearly below the random control (39.6%). 
+
+REAP score. Removing the biomedical-unique experts lowers biomedical accuracy to 35.2% (random 43.0%, matched 40.3%); its accuracy specificity is clear against the random control (+4.6 points) but not the matched control (+3.5, [−1.1, +8.1]). Removing the legal-unique experts lowers legal accuracy to 37.0% (random 39.5%, matched 39.6%); its accuracy specificity is clear against the matched control (+6.1) but not the random control (+0.6). Removing the shared experts leaves accuracy at control level on both domains (biomedical 36.7% against random 37.4% and matched 38.8%; legal 34.8% against random 34.0% and matched 36.4%). 
+
+Which groups matter most. As in the three-domain study, the biomedical groups cause more damage than the legal groups under both scores, and the REAP-score shared group does the most damage across both texts; the groups differ in size, so these are relative rankings. Because the groups are defined without general text, the structure found in Section 4.7 is not an artifact of that reference. 
+
+# 5. Discussion and Conclusion 
+
+What the experiments show. In OLMoE-1B-7B, biomedical and legal text are routed differently from general text and from each other in every layer, yet the domains share about two thirds of their top-ranked experts by REAP score and just under half by activation rate. The difference still matters: in both ablation designs, removing a domain's own expert group raises its perplexity 2 to 15 times more than removing a matched control, while removing the shared group damages every text. 
+
+What this means for pruning. Under uniform allocation, when a domain's own ranking removes up to 12.5% of the experts, in-domain perplexity rises by under 5% and we detect no accuracy loss in most cases. Biomedical accuracy holds further, to 14% under activation rate and 16% under REAP score. At 25% the model is 23% smaller and perplexity is up only 7% to 15%, against about 52% for random pruning, but accuracy is down 7 to 13 percentage points and is no longer clearly better than under random pruning. For question answering, we detected no accuracy loss up to about 12.5% for legal text and 14% to 16% for biomedical text. This does not establish equivalence, and legal accuracy under REAP score is non-monotonic, with clear losses at 6% to 10%. For predicting or scoring in-domain text, 25% is reasonable, and for biomedical text even 37.5% costs only 23% to 28%. In either case, measure task accuracy on the pruned model, because perplexity stays low after accuracy has fallen. 
+
+Choice of calibration text and score. The matching calibration text always gives the lowest in-domain perplexity, but for accuracy much of the gain comes from avoiding general text. Activation rate with uniform allocation gives the lowest biomedical perplexity at every ratio up to 25% and the lowest legal perplexity at 7 of the 13. REAP score is lower at 37.5% and 50%, and its rankings transfer better to the other domain. 
+
+Limitations. We study one architecture, one checkpoint and two specialist domains. Accuracy differences under about 3 percentage points are not resolved, each random baseline rests on three fixed expert sets, and the matched controls fall 3% to 43% short of the target groups on the matching score. The biomedical corpus joins many abstracts per document, unlike the other corpora. Our masking raises the surviving gate weights above their trained values, which is reported to lower accuracy on OLMoE [10]. The prefill speed-up shrinks at larger batch sizes. 
+
+Next steps. We cannot yet say why accuracy falls: questions may need more capacity than text prediction, or scores calibrated on prose may rank experts poorly for question prompts. Calibrating on question-format text would separate the two. Whether the same structure holds in other MoE architectures remains open. 14 
+
+# References 
+
+[1] Shazeer, N., Mirhoseini, A., Maziarz, K., Davis, A., Le, Q., Hinton, G., & Dean, J. (2017). Outrageously large neural networks: The sparsely-gated mixture-of-experts layer. In International Conference on Learning Representations. arXiv preprint arXiv:1701.06538. 
+
+[2] Raman, C., Bajamal, H. H., & Rawassizadeh, R. (2026). MoEXViz: Interactive visualizations of sparse mixture-of-experts. In Workshop on Visualization for AI Explainability (VISxAI 2026). arXiv preprint arXiv:2611.35407. https://github.com/Resource-Efficient-AI-Lab/MoEXViz 
+
+[3] Muennighoff, N., Soldaini, L., Groeneveld, D., Lo, K., Morrison, J., Min, S., Shi, W., Walsh, P., Tafjord, O., Lambert, N., Gu, Y., Arora, S., Bhagia, A., Schwenk, D., Wadden, D., Wettig, A., Hui, B., Dettmers, T., Kiela, D., Farhadi, A., Smith, N. A., Koh, P. W., Singh, A., & Hajishirzi, H. (2025). OLMoE: Open mixture-of-experts language models. In International Conference on Learning Representations. arXiv preprint arXiv:2409.02060. 
+
+[4] Wang, Y., Xu, Y., Shen, N., Su, J., Huang, J., & Zhu, Z. (2026). The illusion of specialization: Unveiling the domain-invariant "standing committee" in mixture-of-experts models. In Proceedings of the 64th Annual Meeting of the Association for Computational Linguistics (Long Papers) (pp. 14601-14618). arXiv preprint arXiv:2601.03425. 
+
+[5] Wang, X., Hayou, S., & Nalisnick, E. (2026). The myth of expert specialization in MoEs: Why routing reflects geometry, not necessarily domain expertise. arXiv preprint arXiv:2604.09780. 
+
+[6] Lasby, M., Lazarevich, I., Sinnadurai, N., Lie, S., Ioannou, Y., & Thangarasa, V. (2026). REAP the experts: Why pruning prevails for one-shot MoE compression. In International Conference on Learning Representations. arXiv preprint arXiv:2510.13999. 
+
+[7] Jha, A. (2026). Half the experts, all the code: One-shot domain pruning of mixture-of-experts LLMs for coding. arXiv preprint arXiv:2607.16721. 
+
+[8] Engmann, L., Medeiros Adriano, C., & Giese, H. (2026). From observation to intervention: A causal audit of expert importance in mixture-of-experts models. ICML 2026 Workshop on Philosophy of Science Meets Machine Learning (PhilML), non-archival. arXiv preprint arXiv:2606.10703. 
+
+[9] Liu, Z., Zhang, J., Ma, Z., Chen, G., & Yuan, X. (2026). How to score experts for one-shot MoE expert pruning: A systematic formulation and selection principle. arXiv preprint arXiv:2606.15716. To appear in Findings of EMNLP 2026. 
+
+[10] Ali, E., Bibi, S., Moetesum, M., & Shafait, F. (2026). What we keep of what we forget: Replacement operators and routing semantics in training-free MoE expert pruning. arXiv preprint arXiv:2610.41366. 
+
+[11] Dong, Z., Peng, H., Liu, P., Zhao, W. X., Wu, D., Xiao, F., & Wang, Z. (2025). Domain-specific pruning of large mixture-of-experts models with few-shot demonstrations. In Advances in Neural Information Processing Systems, 38. arXiv preprint arXiv:2504.06792. 
+
+[12] Lu, X., Liu, Q., Xu, Y., Zhou, A., Huang, S., Zhang, B., Yan, J., & Li, H. (2024). Not all experts are equal: Efficient expert pruning and skipping for mixture-of-experts large language models. In Proceedings of the 62nd Annual Meeting of the Association for Computational Linguistics (Long Papers) (pp. 6159-6172). arXiv preprint arXiv:2402.14800. 
+
+[13] Salim, L. F., Wu, C.-C., Van Nhiem, T., Ku, L.-W., & Li, Y.-H. (2026). Expert calibration lens for pruning mixture of experts. In Proceedings of the 64th Annual Meeting of the Association for Computational Linguistics: System Demonstrations (pp. 736-742). 
+
+[14] Kapusuzoglu, B., Pryor, C., Cho, S., Chakraborty, S., Zhang, S.-X., Sahu, S., & Naphade, M. (2026). When load-balancing goes too far: Expert pruning in over-dispersed mixture-of-experts models. arXiv preprint arXiv:2609.04453. 
+
+[15] Yamaguchi, A., Palucha, S., Bijar, L., Villavicencio, A., & Aletras, N. (2026). On the utility and factual reliability of pruned mixture-of-experts models in the biomedical domain. arXiv preprint arXiv:2607.01444. 
+
+[16] Lasy, I., Cai, N. Y., & Ayonrinde, K. (2026). RouterInterp: Understanding superposed specialisation in mixture of experts routing. In Proceedings of the 43rd International Conference on Machine Learning, PMLR 306, 62858-62883. arXiv preprint arXiv:2610.11775. 
+
+[17] Herbst, J., Wermter, S., & Lee, J. H. (2026). The expert strikes back: Interpreting mixture-of-experts language models at expert level. In Proceedings of the 43rd International Conference on Machine Learning, PMLR 306, 42781-42820. arXiv preprint arXiv:2604.02178. 
+
+[18] Zhou, Z., Zheng, M., Song, M., Li, Q., Wang, K., & Fang, J. (2026). Understanding mixture-of-experts language models beyond expert boundaries. arXiv preprint arXiv:2611.13975. 
+
+[19] Bandarkar, L., Yang, C., Fayyaz, M., Hu, J., & Peng, N. (2026). Multilingual routing in mixture-of-experts. In International Conference on Learning Representations. arXiv preprint arXiv:2510.04694. 
+
+[20] Qwen Team (2024). Qwen1.5-MoE: Matching 7B model performance with 1/3 activated parameters. https://qwenlm.github.io/blog/qwen-moe/ 
+
+[21] DeepSeek-AI (2024). DeepSeek-V2: A strong, economical, and efficient mixture-of-experts language model. arXiv preprint arXiv:2405.04434. 
+
+[22] Salomone, T., Gandhi, D., & Asaria, A. (2026). How modular is a frontier mixture-of-experts? A pre-registered causal test in which apparent expert modularity mostly dissolves. arXiv preprint arXiv:2606.25092. 
+
+[23] National Library of Medicine (2026). PubMed. https://pubmed.ncbi.nlm.nih.gov/. Abstracts with publication dates 2000 to 2025, retrieved through the NCBI E-utilities in November 2026. 
+
+[24] Brulé Naudet, L., & Dolan, T. (2024). The case-law, centralizing legal decisions for better use (US split). Hugging Face dataset HFforLegal/case-law. https://huggingface.co/datasets/HFforLegal/case-law 
+
+[25] Raffel, C., Shazeer, N., Roberts, A., Lee, K., Narang, S., Matena, M., Zhou, Y., Li, W., & Liu, P. J. (2020). Exploring the limits of transfer learning with a unified text-to-text transformer. Journal of Machine Learning Research, 21(140), 1-67. 
+
+[26] Pal, A., Umapathi, L. K., & Sankarasubbu, M. (2022). MedMCQA: A large-scale multi-subject multi-choice dataset for medical domain question answering. In Proceedings of the Conference on Health, Inference, and Learning, PMLR 174, 248-260. 
+
+[27] Hendrycks, D., Burns, C., Basart, S., Zou, A., Mazeika, M., Song, D., & Steinhardt, J. (2021). Measuring massive multitask language understanding. In International Conference on Learning Representations. arXiv preprint arXiv:2009.03300. 
+
+[28] Clark, P., Cowhey, I., Etzioni, O., Khot, T., Sabharwal, A., Schoenick, C., & Tafjord, O. (2018). Think you have solved question answering? Try ARC, the AI2 Reasoning Challenge. arXiv preprint arXiv:1803.05457. 15 
+
+# Appendix A. Additional Figures 
+
+The figures give the full views summarized in Section 4: routing entropy by layer (A1), accuracy of every pruned model on every question set for both saliency scores (A2), the cross-domain perplexity matrices at four ratios (A3, A4), the two-domain pruning comparison (A5, A6), the comparison of saliency scores and allocations (A7), accuracy under group ablation in the three-domain study (A8) and perplexity under group ablation for REAP-score groups (A9). 
+
+Figure A1. Entropy of the expert distribution in each layer for biomedical, legal and general text (maximum 6 bits), by activation rate (left) and REAP score (right). Routing is spread over many experts in every layer, and the domain texts are a little more concentrated than general text. 16 
+
+Figure A2. Three-domain study: accuracy of every pruned model at the 15 nominal pruning ratios (evenly spaced) on biomedical (top), legal (middle) and general-text questions (bottom), for the biomedical-pruned (blue), legal-pruned (orange), general-text-pruned (magenta) and random-pruned (gray, dashed) models under uniform allocation; left: activation rate, right: REAP score. Brown dotted line: the unpruned model (46.3%, 41.8%, 62.4%). The top row repeats Figure 3. 17 
+
+Figure A3. Relative perplexity increase over the unpruned model (%) of every pruned model (rows) on every hold-out text (columns) at 10%, 14%, 20% and 25% pruning, REAP score with uniform allocation. Cells are tinted in the color of the text, deeper as the increase grows; the frame marks the smallest increase on that text and, under REAP score, sits on the diagonal at all four ratios. 
+
+Figure A4. As Figure A3, for activation rate with uniform allocation; here the frame on general text sits on the biomedical-pruned row at all four ratios. 18 
+
+Figure A5. Two-domain study: accuracy on biomedical (left) and legal questions (right) of the biomedical-pruned (blue), legal-pruned (orange) and random-pruned (gray, dashed) models; top row REAP score, bottom row activation rate, both with uniform allocation. 19 
+
+Figure A6. Two-domain study: relative perplexity increase over the unpruned model (%, log scale) with 95% intervals, on biomedical (left) and legal hold-out text (right), for the biomedical-pruned (blue), legal-pruned (orange) and random-pruned (gray, hatched) models; top row REAP score, bottom row activation rate, both with uniform allocation. 
+
+Figure A7. Accuracy on biomedical questions of the biomedical-pruned models, REAP score (teal) against activation rate (coral), under uniform (left) and global (right) allocation, with 95% intervals. 20 
+
+Figure A8. Three-domain ablation: accuracy on biomedical, legal and general-text questions after removing the shared, biomedical-specific and legal-specific groups (colored bars), against the random control (gray) and the matched control (hatched). Top: groups defined by, and controls matched on, activation rate (80 shared, 91 biomedical-specific, 85 legal-specific experts); bottom: REAP score (146, 62, 47). Black whiskers: 95% intervals over 1,000 question resamples, the random bar's whisker being the interval of the mean of its three random draws; brown dashes: the unpruned model. 21 
+
+Figure A9. Group ablation with target groups defined by REAP score: relative perplexity increase over the unpruned model (%) on hold-out text after removing each target group (teal), against the random control (gray) and the control matched on REAP score (hatched). Top: three-domain study (146 shared, 62 biomedical-specific, 47 legal-specific experts). Bottom: two-domain study (168 shared, 88 unique per domain). Whiskers as in Figure 6a.
