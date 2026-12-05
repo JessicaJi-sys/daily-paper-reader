@@ -1,0 +1,1055 @@
+PAIR: Depiction-Invariant Representation Learning for Optical Chemical
+Structure Recognition
+Christina Yi Jin1
+Yuan Jin1
+Ziyang Chen2
+Baochen Wang2
+Qing Zhang1,*
+1Research Center for Frontier Fundamental Studies
+2Research Center for Scientific Data Hub
+Zhejiang Lab
+{cyj,jin.yuan,chenzy,wangbc,qing.zhang}@zhejianglab.org
+*Corresponding author: qing.zhang@zhejianglab.org
+Abstract
+Optical chemical structure recognition (OCSR) must recover
+the same molecular structure from drawings that vary widely
+in style, layout, and image quality. Several leading methods
+address this task through explicit atom and bond predic-
+tion, supervising the structure recovered from each image.
+We explore a complementary form of structural supervision:
+encouraging representations of different depictions of the
+same molecule to agree, so that recognition depends less
+on appearance and more on shared molecular identity. We
+propose Paired-view Alignment for Invariant Recognition
+(PAIR), a framework that learns representations insensitive
+to variations in molecular depiction while preserving dis-
+tinctions between chemical structures. PAIR achieves this
+through shared learnable queries and cross-view contrastive
+learning on paired real and rendered molecular images. To
+complement the query-based representations, residual fusion
+preserves fine-grained spatial evidence for accurate SMILES
+decoding. Evaluated on six OCSR benchmarks with three
+diverse backbones, PAIR consistently improves recognition
+performance, with PAIR-2B achieving a mean exact molecu-
+lar accuracy of 85.92%. Specifically, on the task of Markush
+structure recognition, PAIR-2B surpasses the current state-
+of-the-art OCSR model by 10 percentage points. Further
+analyses demonstrate improved cross-view alignment and
+retrieval, while ablation studies support the contributions
+of the proposed components. These results confirm that
+learning depiction invariance provides effective structural
+supervision that complements molecular reconstruction for
+robust OCSR.
+1. Introduction
+Optical chemical structure recognition (OCSR) converts
+molecular drawings into machine-readable structures, en-
+abling computational search and analysis of chemical in-
+formation in scientific documents. Although the goal is to
+recover the underlying molecular graph, visual depictions
+vary substantially in layout, typography, and image qual-
+ity. Learning molecular identity across these variations is
+therefore essential for reliable OCSR.
+Existing OCSR methods explicitly model molecular struc-
+ture. For example, MolScribe predicts atoms and bonds [14],
+while MolGrapher employs graph-based recognition and syn-
+thetic training data [13]. These approaches encourage rea-
+soning about molecular components and connectivity rather
+than relying entirely on implicit image-to-SMILES trans-
+lation. However, explicit structural supervision does not
+necessarily constrain the encoder’s dependence on draw-
+ing style. Models may recognize familiar depictions while
+remaining sensitive to unfamiliar fonts, layouts, or image
+degradation.
+We focus on learning representations organized around
+molecular identity across visual appearances. Different de-
+pictions of the same molecule provide complementary obser-
+vations of a shared chemical graph. Their shared identity pro-
+vides implicit structural supervision: representations should
+remain consistent when appearance changes without altering
+the graph, yet distinguish chemically different structures.
+Aligning these observations while retaining the information
+needed for SMILES reconstruction therefore encourages
+embeddings that reflect the underlying molecular structure.
+This motivates the following idealized proposition:
+A representation uniquely identifies a molecular
+graph if it is invariant across its depictions and
+1
+arXiv:2611.40395v1  [cs.AI]  30 Nov 2026
+
+
+discriminative across distinct graphs.
+We propose Paired-view Alignment for Invariant Recog-
+nition (PAIR) for OCSR. Paired real and rendered molec-
+ular images are processed by a shared image encoder and
+learnable-query module to produce compact visual token
+sequences. A query-wise contrastive objective encourages
+alignment across depiction variations while separating dif-
+ferent molecular identities. A shared autoregressive decoder
+predicts the same SMILES target from either view, encour-
+aging preservation of chemical information. At inference,
+only a single input image is required.
+PAIR combines cross-view contrastive learning with
+query-based residual refinement. Contrastive learning pro-
+motes depiction consistency and molecular discrimination,
+while residual fusion integrates query-derived representa-
+tions with spatial image features needed for accurate struc-
+tural reconstruction. Together, these components aim to bal-
+ance depiction invariance with chemical information preser-
+vation.
+The main contributions are summarized as follows:
+• We propose PAIR, a paired-view representation learning
+framework that encourages depiction invariance while pre-
+serving chemically discriminative information for OCSR.
+• We introduce residual query refinement, which aug-
+ments spatial image features through a residual connec-
+tion with query-derived representations. Cross-view con-
+trastive learning encourages these representations to cap-
+ture molecular identity across depictions, while the spatial
+features support chemically precise decoding.
+• We validate PAIR across six OCSR benchmarks and
+three diverse backbones, consistently improving recogni-
+tion performance. PAIR-2B achieves a mean exact molecu-
+lar accuracy of 85.92% and outperforms Mobile-V2 by 10
+percentage points on Markush recognition. Representation
+analyses and ablations further establish the contributions
+of individual components and highlight the trade-off be-
+tween depiction invariance and chemical fidelity.
+2. Related Work
+2.1. Optical Chemical Structure Recognition
+Existing OCSR approaches broadly fall into two cate-
+gories: image-to-sequence methods, which directly gen-
+erate SMILES or related representations, including DEC-
+IMER [16, 17], SwinOCSR [24], and MolParser [4]; and
+graph-based methods, which explicitly reconstruct atoms
+and bonds, including MolGrapher [13] and MolScribe [14].
+MolParser. MolParser combines a streamlined recogni-
+tion architecture with E-SMILES and extensive synthetic
+and manually annotated data. It addresses challenging real-
+document depictions and Markush structures beyond conven-
+tional SMILES representations. On WildMol-10K, it reports
+76.9% accuracy, compared with 66.4% for MolScribe and
+45.5% for MolGrapher, while emphasizing inference effi-
+ciency and Markush coverage.
+MolGrapher. MolGrapher reconstructs molecular graphs
+from localized atom and bond evidence, offering advantages
+for complex structures where global sequence prediction
+may omit components. However, its multi-stage pipeline
+depends on accurate keypoint detection and bond candidate
+generation. Errors in these stages, as well as OCR and
+abbreviation expansion, may propagate through subsequent
+reconstruction.
+MolScribe. MolScribe combines atom and coordinate gener-
+ation, explicit bond prediction, and symbolic stereochemical
+reasoning. Its graph-based outputs enable atom-level in-
+spection and alignment with molecular images. It reports
+approximately 76–93% accuracy across public benchmarks,
+demonstrating the effectiveness of explicit structural predic-
+tion.
+While these approaches provide molecular recognition
+and structural supervision, PAIR additionally enforces repre-
+sentation consistency across different depictions of the same
+molecular structure.
+2.2. Invariant Visual Representation Learning and
+Feature Adaptation
+Cross-View Contrastive Learning.
+Cross-view contrastive learning encourages agreement
+between observations sharing underlying content while pre-
+serving discriminability. SimCLR learns representations
+from augmented image views [3], while supervised con-
+trastive learning extends positive-pair supervision to samples
+sharing a class label [9]. Wang and Isola characterize con-
+trastive learning through alignment and uniformity [21], and
+theoretical work examines conditions under which invari-
+ant content can be separated from changing style [20]. In
+document recognition, SCOB combines online text render-
+ing with character-wise contrastive supervision to reduce
+appearance differences across domains [10].
+Related approaches have also been explored in molecu-
+lar learning. MolCLR applies contrastive learning to aug-
+mented molecular graphs [22], while ImageMol combines
+molecular-image contrastive learning with structural pretext
+tasks [25]. CGIP employs image–image and graph–image
+contrastive objectives to capture chemical information [23],
+and AdaptMol introduces bond-level feature alignment for
+domain adaptation in molecular image recognition [8].
+These studies motivate learning representations that re-
+main consistent across depictions of the same molecu-
+lar structure. PAIR applies this principle to paired real
+and rendered images, combining molecular identity-based
+contrastive supervision with recognition objectives. The
+aligned query representations augment spatial image features
+2
+
+
+through residual fusion, supporting depiction consistency
+and chemically precise structure reconstruction.
+Query-Based Feature Extraction and Residual Adapta-
+tion.
+Learnable queries provide an efficient mechanism for ag-
+gregating visual information. BLIP-2 introduces a Q-Former
+that extracts compact visual representations through cross-
+attention [11]. TokenLearner’s TokenFuser reintegrates ag-
+gregated tokens into spatial representations using residual
+connections [18]. Residual learning facilitates feature re-
+finement [7], while CLIP-Adapter demonstrates residual
+blending of adapted and pretrained representations [6].
+Inspired by these approaches, PAIR extracts query-
+derived visual representations, aligns them across molecular
+depictions, and integrates them with spatial image features
+through residual fusion. This combination promotes de-
+piction consistency while retaining the visual information
+required for accurate molecular reconstruction.
+3. Methodology
+3.1. Problem Formulation
+Suppose a chemical image is generated from molecular struc-
+ture G, depiction choices A, and noise η:
+I = Render(G, A) + η.
+(1)
+In other words, a molecular structure G defines a family of
+possible images:
+IG = {I : I depicts G}.
+(2)
+Images within this family share a common molecular iden-
+tity:
+I1 ∼I2 ⇐⇒G(I1) ∼= G(I2),
+(3)
+where G(I) denotes the molecular graph depicted in image
+I, and ∼= denotes graph isomorphism preserving atom and
+bond attributes, including stereochemistry where specified.
+Thus, equivalent images may differ in layout, drawing style,
+or image quality while representing the same molecular iden-
+tity. Each family IG forms an equivalence class under this
+relation.
+This shared identity corresponds to the same recognition
+target Y = CanonicalSMILES(G). Ideally, the representa-
+tion preserves everything needed to recover G while ignoring
+irrelevant variation in A:
+Z(I) ≈h(G).
+(4)
+Such an ideal representation satisfies
+Z(I1) = Z(I2) ⇐⇒G(I1) ∼= G(I2).
+(5)
+The forward implication ensures that identical representa-
+tions correspond to the same molecular structure, while the
+reverse implication ensures invariance across depictions of
+that structure. Together, these conditions make the repre-
+sentation sufficient to identify the molecular graph. The
+OCSR problem is thus viewed as recognition over equiva-
+lence classes of drawings.
+3.2. Main Method
+The training framework of PAIR is illusrated in Fig. 1
+3.2.1. Compute the query representations
+For each view v ∈{r, s}, the visual representations are
+computed as
+Fv = Eθ(Iv),
+(6)
+Zv = Tϕ(Q, Fv) ∈RK×d,
+Q ∈RK×d
+(7)
+Hv = Zv + Fv ∈RK×d.
+(8)
+in which, Eθ is the shared image encoder, Q contains K
+learned query embeddings, shared across views, Tϕ uses
+query self-attention and cross-attention to image features, Zv
+contains the image-dependent query outputs, Hv represents
+the residual-enhanced visual features, which serve as the
+input to the SMILES decoder.
+Different from explicit chemical structural learning such
+as MolGrapher and MolScrbie, our work learned chemical
+structure implicitly; the input to the SMILES decoder are
+latent visual tokens, with no pre-determined atom or bond
+interpretation.
+3.2.2. Decode both views into SMILES
+The same autoregressive decoder is used for both views:
+pψ(Y | Hv) =
+L
+Y
+t=1
+pψ (Yt | Y<t, Hv) .
+(9)
+The SMILES reconstruction objective becomes
+LSMILES = −
+X
+v∈{r,s}
+L
+X
+t=1
+log pψ (Yt | Y<t, Hv) .
+(10)
+Here, S denotes the ground-truth SMILES sequence and L
+is its token length. This decodes the molecular sequence
+from the latent visual representations.
+3.2.3. Alignment of Zr and Zs
+To encourage consistent molecular representations across
+real and rendered images, we introduce a symmetric cross-
+view contrastive learning objective.
+Given the image-
+dependent query representations Zv for each view v ∈{r, s},
+we first aggregate the query tokens through a pooling op-
+eration, followed by a learnable projection head Pω and ℓ2
+normalization:
+gv = normalize (Pω (Pool(Zv))) ,
+(11)
+3
+
+
+Figure 1. The framework of Depiction-Invariant Representation Learning (PAIR).
+where gv denotes the normalized global representation of
+view v. Following the paired contrastive learning formula-
+tion of CLIP, we treat real and rendered images correspond-
+ing to the same molecule as positive pairs, while images as-
+sociated with different molecules within a mini-batch serve
+as negative pairs. Specifically, for a mini-batch containing
+B paired samples, the real-to-rendered contrastive loss is
+formulated as
+Lr→s = −1
+B
+B
+X
+i=1
+log
+exp
+ g⊤
+r,igs,i/τ
+
+PB
+j=1 exp
+ g⊤
+r,igs,j/τ
+,
+(12)
+where τ is a temperature parameter controlling the sharpness
+of the similarity distribution. The rendered-to-real loss Ls→r
+is defined analogously by reversing the two views. The
+overall symmetric contrastive objective is then given by
+Lcontrast = 1
+2 (Lr→s + Ls→r) .
+(13)
+3.2.4. Joint Optimization of Depiction Invariance and
+Chemical Sufficiency
+The overall objective of our framework is to jointly learn
+depiction-invariant and chemically sufficient molecular rep-
+resentations. To this end, we combine the SMILES recon-
+struction objective with the cross-view contrastive alignment
+objective:
+Ltotal = LSMILES(Hr, Y ) + LSMILES(Hs, Y )
+|
+{z
+}
+Chemical sufficiency
++ λ Lcontrast(Zr, Zs)
+|
+{z
+}
+Depiction invariance
+.
+(14)
+The two objectives provide complementary supervision. The
+weighting coefficient λ controls the trade-off between depic-
+tion invariance and chemical sufficiency. A larger λ places
+greater emphasis on learning consistent molecular represen-
+tations across different visual depictions, whereas a smaller
+λ emphasizes preserving fine-grained chemical information
+necessary for accurate SMILES reconstruction. By adjusting
+λ, the framework balances cross-view molecular consistency
+with the retention of detailed structural information.
+3.3. Experimental Design
+We evaluate PAIR from three complementary perspectives:
+benchmark recognition performance, representation proper-
+ties, and component contributions
+3.3.1. Experimental Setup
+Training and model selection.. We first adapt each back-
+bone using a three-stage single-view training strategy. In the
+first stage, only the newly introduced Q-Former and residual
+gate are optimized, while the visual encoder and language
+decoder remain frozen. In the second stage, the Q-Former,
+residual gate, and language decoder are jointly optimized,
+with the visual encoder kept frozen. In the third stage, all
+components are jointly fine-tuned. Following this adapta-
+tion, PAIR is trained on paired real and rendered molecular
+images, combining recognition supervision for both views
+with a cross-view contrastive objective.
+Training uses MolGallery [5] and the real-image super-
+vised fine-tuning (SFT) split of MolParser-7M [4]. Within
+each training stage, including paired-view training, check-
+4
+
+
+points are selected according to the lowest validation loss
+on a fixed 403-image validation split of MolParser-7M. The
+checkpoint available at the beginning of each stage is in-
+cluded among the candidates.
+Evaluation datasets.. To assess generalization across de-
+piction sources and structural complexity, we evaluate on
+six OCSR test sets covering real-world documents, syn-
+thetic molecular depictions, and structurally challenging
+molecules. The real-world benchmarks include patent im-
+ages from USPTO, chemical catalog images from UOB, and
+scientific journal images from ACS [14, 15, 19]. The In-
+digo dataset evaluates recognition on synthetically rendered
+molecular structures [14]. Additionally, the Simple and
+Markush subsets of WildMol assess recognition of conven-
+tional molecular structures and more challenging Markush
+representations [4]. Together, these datasets provide a di-
+verse evaluation of recognition robustness across depiction
+styles, document sources, and molecular complexity.
+Base models.. We instantiate PAIR on three backbones span-
+ning different architectures and model scales: MolParser-
+Mobile-V2 (PAIR-V2; approximately 10M parameters) [4],
+SmolVLM-256M (PAIR-SMOL; 256M parameters) [12],
+and Qwen3-VL-2B (PAIR-2B; approximately 2B parame-
+ters) [2]. MolParser-Mobile-V2 is a compact, task-specific
+OCSR model, whereas SmolVLM-256M and Qwen3-VL-
+2B are pretrained vision–language models. For SmolVLM-
+256M, we retain its native SigLIP vision encoder, visual
+connector, and SmolLM2 language model, introducing the
+PAIR module without replacing these components. This
+selection enables us to examine whether PAIR’s benefits
+extend across backbone architectures and model scales.
+3.3.2. Benchmark Recognition Performance
+Exact Molecular Accuracy.. We compared PAIR with rep-
+resentative state-of-the-art (SOTA) OCSR methods and a
+matched backbone baseline. The primary evaluation metric
+is exact molecular accuracy:
+1
+N
+N
+X
+i=1
+1!
+h
+ˆGi ∼= Gi
+i
+,
+(15)
+where Gi and ˆGi denote the reference and predicted
+SMILES expression after canonical conversion through
+RDKit[1]. Exact molecular accuracy is determined by molec-
+ular graph equivalence after normalization and abbreviation
+expansion. Stereochemistry is disregarded, while atom iden-
+tities, formal charges, isotopes, connectivity, and bond types
+are preserved. For E-SMILES predictions, extended annota-
+tions must additionally match under semantic equivalence.
+Invalid predictions and unresolved comparisons are counted
+as incorrect.
+Secondary metric is Tanimoto similarity, node recall, and
+edge recall. Tanimoto similarity.. Tanimoto similarity
+measures fingerprint-based structural similarity between the
+predicted and reference molecules:
+|F( ˆG) ∩F(G)|
+|F( ˆG) ∪F(G)|
+,
+(16)
+where F(·) denotes the set of active bits in a binary molecu-
+lar fingerprint.
+Node and Edge Recall.. Node and edge recall quantify par-
+tial recovery of the reference molecular graph. We establish
+a one-to-one atom correspondence using a fixed maximum-
+common-substructure procedure, matching atom elements
+while allowing bond-order differences during alignment.
+Node recall is the number of matched reference atoms di-
+vided by the total number of reference atoms:
+Nmatched atoms
+|V |
+.
+(17)
+Edge recall is the proportion of reference bonds whose
+mapped endpoints are connected by a predicted bond of
+the correct type:
+Ncorrectly recovered bonds
+|E|
+.
+(18)
+Thus, an incorrect bond order does not necessarily prevent
+atom matching, but it does count as an edge-recovery er-
+ror. Because recall does not penalize additional predicted
+atoms or bonds, these metrics are interpreted alongside exact
+molecular accuracy.
+3.3.3. Representation Analysis
+Similarity Separation.. We evaluate whether PAIR learns
+representations that remain consistent across different de-
+pictions of the same molecule while distinguishing different
+molecular identities. The analysis uses a fixed held-out col-
+lection of (N) real–rendered image pairs, with one pair per
+distinct molecular identity. All models are evaluated using
+the same images and retrieval candidate pool.
+For molecule i, we extract the query representations
+Zr,i, Zs,i ∈RK×d. Each image-level embedding is obtained
+by averaging the query outputs and applying L2 normaliza-
+tion:
+uv,i = 1
+K
+K
+X
+k=1
+zv,i,k ∈Rd,
+(19)
+gv,i =
+uv,i
+max (∥uv,i∥2, ϵ).
+(20)
+where ϵ prevents division by zero. We then construct the
+cross-view cosine-similarity matrix:
+Sij = g⊤
+r,igs,j.
+(21)
+5
+
+
+We report the mean matched similarity S+, mean mis-
+matched similarity S−, and their difference ∆S:
+S+ = 1
+N
+N
+X
+i=1
+Sii,
+(22)
+S−=
+1
+N(N −1)
+N
+X
+i=1
+N
+X
+j̸=i
+Sij,
+(23)
+∆S = S+ −S−.
+(24)
+Higher S+ indicates stronger cross-depiction agreement,
+while a larger ∆S indicates greater separation between
+matched and mismatched molecular pairs. These quanti-
+ties are interpreted jointly: high matched similarity alone is
+insufficient, because embeddings of different molecules may
+also become similar.
+Cross-View Retrieval.. We further assess whether an em-
+bedding identifies the corresponding molecular depiction
+among competing candidates. For real-to-rendered retrieval,
+each row of S is ranked in descending order. Recall at rank
+q is defined as:
+1
+N
+N
+X
+i=1
+1 [i ∈S[i, : q]] .
+(25)
+For rendered-to-real retrieval, candidates are ranked within
+each column:
+1
+N
+N
+X
+i=1
+1 [i ∈S[: q, i]] .
+(26)
+We report Recall@1 and Recall@5 in both directions. These
+metrics quantify whether molecular identity can be recovered
+across real and rendered appearances.
+Together, similarity separation and cross-view retrieval
+provide evidence of depiction-consistent molecular discrim-
+ination in the pooled query representations. They are eval-
+uated alongside OCSR task metrics to determine whether
+improved representation alignment accompanies improved
+structural reconstruction.
+4. Results
+4.1. Benchmark Recognition Performance
+We evaluate PAIR across six OCSR benchmarks using three
+model backbones. Table 1 compares PAIR variants with their
+corresponding baselines and representative OCSR methods.
+Exact molecular recognition.. PAIR-2B achieves the high-
+est six-dataset mean accuracy of 85.92%, exceeding Qwen3-
+VL-2B by 1.15 percentage points. It obtains the best re-
+sults on Simple (88.01%), Markush (62.72%), and USPTO
+(95.62%), with improvements of 3.73, 3.12, and 0.94 per-
+centage points over its baseline, respectively. PAIR-V2 and
+PAIR-SMOL improve mean accuracy by 0.10 and 0.21 per-
+centage points. Although PAIR-2B improves accuracy on
+five datasets, its performance decreases on Indigo by 1.56
+points, indicating that gains vary across depiction sources.
+Partial structural recovery.. Table 2 reports Tanimoto simi-
+larity, node recall, and edge recall. All PAIR variants outper-
+form their corresponding baselines across all three metrics.
+PAIR-2B achieves the highest scores of 0.7378, 0.9401, and
+0.8839, respectively. PAIR-V2 shows particularly large im-
+provements, increasing Tanimoto similarity from 0.6139 to
+0.7228, node recall from 0.7609 to 0.9082, and edge recall
+from 0.7038 to 0.8508. These results demonstrate improved
+partial structural recovery even when exact-match gains are
+modest.
+4.2. Cross-Depiction Representation Analysis
+We assess representation consistency using matched and
+mismatched similarity and bidirectional retrieval on the same
+held-out molecular identities.
+Representation discrimination.. Table 3 shows that PAIR
+substantially increases the similarity gap ∆S across all three
+backbones. PAIR-V2, PAIR-SMOL, and PAIR-2B achieve
+gaps of 0.9119, 0.8797, and 0.9070, compared with 0.2936,
+0.0590, and 0.3639 for their respective baselines. The im-
+provements are primarily driven by reduced mismatched
+similarity, indicating stronger separation between different
+molecular identities.
+Furthermore,
+Figure
+2
+reports
+recognition
+accuracy
+and
+representation
+metrics
+for
+λ
+∈
+{0, 0.001, 0.01, 0.05, 0.1, 0.5, 1}.
+The best validation-
+selected configuration uses λ = 0.5. While the depiction-
+alignment strength clearly increases with higher λ, a
+hyperbolic relationship is identified between the depiction-
+invariance and chemicacal sufficiency, indicating the
+trade-off exits empirically. This distinction is important
+because an increase in matched similarity alone does not
+establish molecular discrimination.
+Bidirectional cross-view retrieval.. PAIR improves Re-
+call@1 and Recall@5 in both retrieval directions across all
+backbones. PAIR-V2 achieves 98.71% real-to-rendered Re-
+call@1 and 99.23% rendered-to-real Recall@1, compared
+with 85.05% and 88.40% for Mobile-V2. PAIR-SMOL
+achieves 98.97% and 99.23%, while PAIR-2B achieves
+97.16% and 97.68%, respectively. These results confirm
+improved correspondence between real and rendered molec-
+ular representations.
+4.3. Ablation Studies
+We conduct controlled ablations to isolate the contributions
+of paired-image supervision, residual query refinement, and
+cross-view contrastive alignment. Table 4 compares: (B0)
+the backbone trained on real images; (B1) the backbone
+6
+
+
+Table 1. OCSR recognition accuracy (%) across six evaluation datasets without stereochemistry. The mean is computed with equal weight
+across datasets. Best results are in bold and second-best results are underlined.
+Model
+Simple
+Markush
+UOB
+ACS
+USPTO
+Indigo
+Mean
+(9,997)
+(9,999)
+(5,740)
+(277)
+(5,636)
+(5,704)
+DECIMER
+61.50
+2.00
+90.00
+47.00
+60.50
+97.50
+59.75
+SwinOCSR
+11.50
+1.00
+42.50
+26.00
+29.50
+79.50
+31.67
+MolGrapher
+49.62
+1.94
+85.21
+58.12
+84.60
+95.00
+62.42
+MarkushGrapher-2
+67.78
+6.00
+75.50
+66.50
+86.50
+74.50
+62.80
+MolScribe
+61.32
+11.30
+86.38
+69.68
+95.28
+98.44
+70.40
+Mobile-V2
+85.91
+53.09
+88.97
+86.28
+94.04
+96.48
+84.13
+SMOL
+78.73
+54.44
+88.55
+79.42
+87.31
+91.95
+80.07
+QWEN3-VL-2B
+84.28
+59.60
+88.85
+84.84
+94.68
+96.39
+84.77
+Our models
+PAIR-V2
+84.46
+55.16
+88.95
+86.64
+93.90
+96.25
+84.23
+PAIR-SMOL
+81.85
+56.54
+88.78
+79.06
+86.09
+89.38
+80.28
+PAIR-2B
+86.04
+61.17
+89.01
+87.00
+94.54
+95.99
+87.29
+Table 2. Partial structural recovery measured by Tanimoto simi-
+larity, node recall, and edge recall. Higher values indicate better
+performance.
+Model
+Tanimoto ↑Node Recall ↑Edge Recall ↑
+Mobile-V2
+0.6139
+0.7609
+0.7038
+PAIR-V2
+0.7228
+0.9082
+0.8508
+SMOL
+0.6790
+0.8870
+0.8114
+PAIR-SMOL
+0.6961
+0.9033
+0.8373
+Qwen3-VL-2B
+0.6713
+0.8998
+0.8080
+PAIR-2B
+0.7378
+0.9401
+0.8839
+trained on real and rendered images; (B2) residual query re-
+finement without contrastive alignment; and (B3) full PAIR.
+Component contributions.. Paired-image supervision in-
+creases exact molecular accuracy from 62.63% to 65.21%, a
+gain of 2.58 percentage points. Adding residual query refine-
+ment further improves accuracy to 69.59% (+4.38 points).
+Incorporating cross-view contrastive alignment raises accu-
+racy to 71.13% (+1.54 points). Overall, full PAIR improves
+accuracy by 8.50 percentage points over the real-image-only
+baseline. These results demonstrate complementary ben-
+efits from all three components, with residual refinement
+providing the largest incremental gain in this ablation.
+5. Discussion
+The experiments demonstrate that PAIR improves molecular
+structure recognition across different backbone architectures.
+PAIR-2B achieves the highest mean exact-match accuracy
+Figure 2. The framework of Depiction-Invariant Representation
+Learning (PAIR).
+across six benchmarks, while all three PAIR variants consis-
+tently improve partial structural recovery and cross-depiction
+retrieval. The ablation studies further confirm the comple-
+mentary contributions of paired-image supervision, resid-
+ual query refinement, and contrastive alignment. Although
+exact-match improvements vary across datasets, these results
+support the effectiveness of cross-depiction representation
+learning for OCSR.
+Invariance Requires Structural Discrimination.. The find-
+ings provide empirical support for the theoretical motivation
+introduced in Section 1: an ideal molecular representation
+7
+
+
+Table 3. Cross-depiction representation analysis. Retrieval scores are reported as percentages.
+R@1 (%) ↑
+R@5 (%) ↑
+Model
+S+
+S−
+∆S ↑
+Real →Render
+Render →Real
+Real →Render
+Render →Real
+Mobile-V2
+0.9020
+0.6083
+0.2936
+85.05
+88.40
+95.62
+97.16
+SMOL
+0.9952
+0.9363
+0.0590
+97.16
+96.13
+99.48
+98.97
+Qwen3-VL
+0.9136
+0.5497
+0.3639
+87.89
+82.47
+98.71
+92.78
+PAIR-V2
+0.9272
+0.0153
+0.9119
+98.71
+99.23
+100.00
+99.74
+PAIR-SMOL
+0.9345
+0.0548
+0.8797
+98.97
+99.23
+99.74
+99.74
+PAIR-2B
+0.9314
+0.0243
+0.9070
+97.16
+97.68
+99.74
+98.45
+Table 4. Component ablation of PAIR. Paired denotes recognition
+supervision on both real and rendered images; Residual denotes
+query-based residual refinement; Contrastive denotes cross-view
+contrastive alignment. Exact molecular accuracy (EMA) is reported
+in percentages. All configurations use the same base model Mobile-
+V2.
+Variant
+Paired
+Residual
+Contrastive
+EMA (%)
+↑
+B0
+–
+–
+–
+62.63
+B1
+✓
+–
+–
+65.21
+B2
+✓
+✓
+–
+69.59
+B3 (PAIR)
+✓
+✓
+✓
+71.13
+should remain invariant across different depictions of the
+same graph while distinguishing different molecular graphs.
+These two conditions correspond to within-molecule con-
+sistency and between-molecule discrimination. PAIR ap-
+proximates them through cross-view contrastive learning,
+substantially increasing the matched–mismatched similar-
+ity gap, primarily by reducing similarity between distinct
+molecules. However, invariance alone is insufficient for ac-
+curate molecular reconstruction if chemically informative
+visual distinctions are lost. The contrastive-weight analysis
+reveals this trade-off: stronger alignment does not necessar-
+ily improve recognition accuracy. Residual query refinement
+addresses this tension by retaining spatial image features
+alongside aligned query representations, while SMILES su-
+pervision encourages the preservation of molecular informa-
+tion. Together, these mechanisms balance depiction invari-
+ance with chemical sufficiency, although the experiments do
+not establish the ideal theoretical conditions formally.
+Consistent Gains in Markush Recognition.. PAIR demon-
+strates particularly consistent improvements on Markush
+structures, with gains across all three backbones and PAIR-
+2B achieving 62.72% accuracy. Markush representations in-
+troduce additional complexity through variable substituents,
+generic groups, and nonstandard structural annotations, in-
+creasing the diversity of visual expressions. We hypothe-
+size that cross-depiction alignment helps reduce sensitivity
+to irrelevant drawing variations, while residual refinement
+preserves the local structural details needed to distinguish
+molecular identities. This combination may be especially
+beneficial for visually heterogeneous Markush representa-
+tions. Although PAIR does not explicitly model Markush se-
+mantics, the consistent improvements suggest that depiction-
+invariant learning offers a promising approach to this chal-
+lenging recognition setting.
+Limitations and future directions.. PAIR does not guaran-
+tee complete depiction invariance or unique representations
+for all molecular graphs, and its effectiveness remains de-
+pendent on backbone architecture, dataset characteristics,
+and contrastive strength. Moreover, improvements in partial
+structural recovery do not always translate into exact molec-
+ular predictions. The current evaluation also excludes stere-
+ochemistry, leaving its preservation under cross-depiction
+alignment unexplored. Future work could investigate chemi-
+cally informed contrastive objectives that better distinguish
+structurally similar molecules, adaptive alignment strate-
+gies that preserve fine-grained chemical information, and
+extensions to stereochemistry and more complex molecular
+representations.
+References
+[1] RDKit: Open-source cheminformatics. https://www.
+rdkit.org. 5
+[2] Shuai Bai, Yuxuan Cai, Ruizhe Chen, Keqin Chen, Xionghui
+Chen, Zesen Cheng, Lianghao Deng, Wei Ding, Chang Gao,
+Chunjiang Ge, et al.
+Qwen3-vl technical report.
+arXiv
+preprint arXiv:2511.21631, 2025. 5
+[3] Ting Chen, Simon Kornblith, Mohammad Norouzi, and Ge-
+offrey Hinton. A simple framework for contrastive learning
+of visual representations. In Proceedings of the International
+Conference on Machine Learning, pages 1597–1607, 2020. 2
+[4] X. Fang, J. Wang, X. Cai, S. Chen, S. Yang, H. Tao, et al. Mol-
+Parser: End-to-end visual recognition of molecule structures
+in the wild. In Proceedings of the IEEE/CVF International
+Conference on Computer Vision (ICCV), pages 24528–24538,
+2025. 2, 4, 5
+[5] Xi Fang, Haocheng Lu, Han Lyu, Chengxiang Luo, Linfeng
+Zhang, and Guolin Ke. MolParser-Mobile: Ultrafast OCSR
+8
+
+
+system for large-scale chemical literature mining.
+arXiv
+preprint arXiv:2609.05807, 2026. 4
+[6] Peng Gao, Shijie Geng, Renrui Zhang, Teli Ma, Rongyao
+Fang, Yongfeng Zhang, Hongsheng Li, and Yu Qiao. CLIP-
+Adapter: Better vision-language models with feature adapters.
+International Journal of Computer Vision, 131:3299–3315,
+2023. 3
+[7] Kaiming He, Xiangyu Zhang, Shaoqing Ren, and Jian Sun.
+Deep residual learning for image recognition. In Proceedings
+of the IEEE Conference on Computer Vision and Pattern
+Recognition, pages 770–778, 2016. 3
+[8] Feng Hu, Estrid He, and Karin Verspoor. AdaptMol: do-
+main adaptation for molecular image recognition with limited
+supervision. Journal of Cheminformatics, 18:87, 2026. 2
+[9] Prannay Khosla, Piotr Teterwak, Chen Wang, Aaron Sarna,
+Yonglong Tian, Phillip Isola, Aaron Maschinot, Ce Liu, and
+Dilip Krishnan. Supervised contrastive learning. In Advances
+in Neural Information Processing Systems, pages 18661–
+18673, 2020. 2
+[10] Daehee Kim, Yoonsik Kim, DongHyun Kim, Yumin Lim,
+Geewook Kim, and Taeho Kil. SCOB: Universal text un-
+derstanding via character-wise supervised contrastive learn-
+ing with online text rendering for bridging domain gap. In
+Proceedings of the IEEE/CVF International Conference on
+Computer Vision, pages 19562–19573, 2023. 2
+[11] Junnan Li, Dongxu Li, Silvio Savarese, and Steven Hoi. BLIP-
+2: Bootstrapping language-image pre-training with frozen
+image encoders and large language models. In Proceedings
+of the International Conference on Machine Learning, pages
+19730–19742, 2023. 3
+[12] Andr´es Marafioti, Orr Zohar, Miquel Farr´e, Merve Noyan,
+Elie Bakouch, Pedro Cuenca, Cyril Zakka, Loubna Ben Allal,
+Anton Lozhkov, Nouamane Tazi, et al. Smolvlm: Redefin-
+ing small and efficient multimodal models. arXiv preprint
+arXiv:2504.05299, 2025. 5
+[13] L. Morin, M. Danelljan, M. I. Agea, A. Nassar, V. Weber, I.
+Meijer, et al. MolGrapher: Graph-based visual recognition
+of chemical structures. In Proceedings of the IEEE/CVF
+International Conference on Computer Vision (ICCV), pages
+19495–19504. IEEE, 2023. 1, 2
+[14] Y. Qian, J. Guo, Z. Tu, Z. Li, C. W. Coley, and R. Barzi-
+lay. MolScribe: Robust molecular structure recognition with
+image-to-graph generation. Journal of Chemical Information
+and Modeling, 63(7):1925–1934, 2023. 1, 2, 5
+[15] Kohulan Rajan, Henning Otto Brinkhaus, Achim Zielesny,
+and Christoph Steinbeck. A review of optical chemical struc-
+ture recognition tools. Journal of Cheminformatics, 12(1):60,
+2020. 5
+[16] Kohulan Rajan, Achim Zielesny, and Christoph Steinbeck.
+DECIMER 1.0: deep learning for chemical image recognition
+using transformers. Journal of Cheminformatics, 13:61, 2021.
+2
+[17] Kohulan Rajan, Henning Otto Brinkhaus, M. Isabel Agea,
+Achim Zielesny, and Christoph Steinbeck. DECIMER.ai:
+an open platform for automated optical chemical structure
+identification, segmentation and recognition in scientific pub-
+lications. Nature Communications, 14:5045, 2023. 2
+[18] Michael S. Ryoo, AJ Piergiovanni, Anurag Arnab, Mostafa
+Dehghani, and Anelia Angelova. TokenLearner: What can 8
+learned tokens do for images and videos?, 2022. 3
+[19] Joshua Staker, Kyle Marshall, Robert Abel, and Carolyn M.
+McQuaw. Molecular structure extraction from documents
+using deep learning. Journal of Chemical Information and
+Modeling, 59(3):1017–1029, 2019. 5
+[20] Julius von K¨ugelgen, Yash Sharma, Luigi Gresele, Wieland
+Brendel,
+Bernhard Sch¨olkopf,
+Michel Besserve,
+and
+Francesco Locatello. Self-supervised learning with data aug-
+mentations provably isolates content from style. In Advances
+in Neural Information Processing Systems, pages 16451–
+16467, 2021. 2
+[21] Tongzhou Wang and Phillip Isola. Understanding contrastive
+representation learning through alignment and uniformity on
+the hypersphere. In Proceedings of the International Confer-
+ence on Machine Learning, pages 9929–9939, 2020. 2
+[22] Yuyang Wang, Jianren Wang, Zhonglin Cao, and Amir
+Barati Farimani. Molecular contrastive learning of representa-
+tions via graph neural networks. Nature Machine Intelligence,
+4(3):279–287, 2022. 2
+[23] Hongxin Xiang, Shuting Jin, Xiangrong Liu, Xiangxiang
+Zeng, and Li Zeng. Chemical structure-aware molecular
+image representation learning. Briefings in Bioinformatics,
+24(6):bbad404, 2023. 2
+[24] Zhanpeng Xu, Jianhua Li, Zhaopeng Yang, Shiliang Li, and
+Honglin Li. SwinOCSR: end-to-end optical chemical struc-
+ture recognition using a Swin Transformer. Journal of Chem-
+informatics, 14:41, 2022. 2
+[25] Xiangxiang Zeng, Hongxin Xiang, Linhui Yu, Jianmin Wang,
+Kenli Li, Ruth Nussinov, and Feixiong Cheng. Accurate
+prediction of molecular properties and drug targets using
+a self-supervised image representation learning framework.
+Nature Machine Intelligence, 4:1004–1016, 2022. 2
+9

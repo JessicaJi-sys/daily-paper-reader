@@ -1,0 +1,1736 @@
+SLED-LoRA: Streaming LoRA Expert Discovery for Metadata-Free Continual
+Adaptation of Large Language Models
+Shuquan Man1, Kai Tong1, Xiang Tan1, Kaixuan Chen2, Huiping Zhuang1∗
+1Shien-Ming Wu School of Intelligent Engineering, South China University of Technology
+2College of Computer Science and Technology, Zhejiang University
+B hpzhuang@scut.edu.cn
+Abstract
+Large language models deployed in changing environments
+must continually adapt to data from evolving domains and
+semantic regions. Multi-LoRA systems provide a modular
+solution by assigning different data regions to specialized
+adapters. Existing approaches typically assume predefined
+task partitions, expert libraries, or supervised routing signals,
+which are unavailable when continual streams lack task and
+class metadata. Conventional continual-learning protocols of-
+ten impose explicit task boundaries and abrupt task switches,
+making them poorly suited to mixed metadata-free streams. To
+enable controlled evaluation, we introduce Block-Transition
+Dirichlet Without-Replacement (BTD-WR), which reorga-
+nizes examples from static benchmarks into phase-ordered
+streams whose semantic composition evolves through grad-
+ual block transitions, stochastic within-phase mixtures, and
+without-replacement sampling. We propose SLED-LoRA, a
+streaming LoRA expert framework centered on Residual-
+MDL Expert Discovery (R-MED). R-MED reuses experts
+whose coverage regions contain incoming representations
+and opens a new expert only when a residual group sat-
+isfies the minimum-size and MDL-based opening criteria.
+Each sample has one primary expert that updates expert ge-
+ometry; ambiguous boundary samples also train neighbor-
+ing adapters without updating their centers or radii. The
+same geometry is reused for non-parametric routing. Experi-
+ments show that SLED-LoRA achieves the highest metadata-
+free accuracy under gradual mixed streams across three
+backbones and all four Qwen3 scales, and outperforms the
+strongest baselines in both class-incremental and joint set-
+tings without using class metadata. Code is available at
+§ https://github.com/ManFenn/SLED-LoRA.
+Introduction
+Parameter-efficient fine-tuning (PEFT) has become a stan-
+dard paradigm for adapting large language models (LLMs) to
+downstream tasks using only a small fraction of trainable pa-
+rameters (Ding et al. 2023). Among existing PEFT methods,
+Low-Rank Adaptation (LoRA) introduces compact low-rank
+updates to frozen pre-trained weights, providing parameter
+efficiency, modularity, and deployment flexibility (Hu et al.
+∗Corresponding author.
+Accepted at the 41st AAAI Conference on Artificial Intelligence
+(AAAI 2027).
+Figure 1: Conventional task-structured adaptation versus
+the mixed metadata-free continual setting considered in
+this work. Existing approaches rely on task-aligned bound-
+aries and predefined task-to-expert mappings, whereas mixed
+phases do not reveal which persistent experts should be
+reused or newly created.
+2022). Continual adaptation exposes a model to heteroge-
+neous data. Updating a single LoRA adapter forces updates
+from all data regions to share one low-rank update space,
+which can entangle distinct adaptation signals and limit spe-
+cialization. Multi-LoRA expert systems provide a modular
+alternative, in which different adapters specialize in differ-
+ent data regions and are selected through an expert-routing
+mechanism (Liu et al. 2024; Hou et al. 2026).
+Existing multi-LoRA methods typically assume pre-
+defined task-specific experts, adapter libraries, or task-
+structured LoRA subspaces, and learn a router over these
+fixed structures (Liu et al. 2024; Hou et al. 2026; Tong et al.
+2025). These assumptions become restrictive in metadata-
+free continual streams, where task and class identities, phase-
+type annotations, and expert assignments are unavailable for
+expert construction and routing. Clustering-based methods
+construct experts from offline instruction clusters or static
+data partitions, rather than maintaining persistent experts
+over a phase-ordered representation stream (Gou et al. 2026).
+Figure 1 contrasts these conventional assumptions with the
+mixed metadata-free stream setting considered in this work.
+Continual expert discovery is not equivalent to conven-
+tional clustering. A sample assignment determines its ge-
+ometric group, the LoRA adapter updated during training,
+and the expert selected during inference. The problem is to
+preserve expert identities, assign compatible new samples to
+existing experts, and create new experts only for representa-
+tions outside the current coverage regions.
+arXiv:2612.05200v1  [cs.AI]  3 Dec 2026
+
+
+To address these challenges, we introduce BTD-WR
+(Block-Transition Dirichlet Without-Replacement), a pro-
+tocol that converts static benchmarks into controlled con-
+tinual streams with block-wise transitions, stochastic class
+mixtures, and without-replacement sampling. Under this set-
+ting, we propose SLED-LoRA (Streaming LoRA Expert
+Discovery), a framework for constructing and maintaining
+LoRA experts from streaming LLM representations. Its core
+component, R-MED (Residual-MDL Expert Discovery),
+reuses compatible radius-bounded experts and creates new
+experts only from unexplained residual structures supported
+by an MDL-inspired criterion (Rissanen 1978). R-MED sep-
+arates geometric ownership from training membership, al-
+lowing ambiguous boundary samples to enter neighboring
+LoRA pools without modifying expert geometry. The same
+geometry supports non-parametric routing.
+Our main contributions are summarized as follows:
+• We introduce BTD-WR, a stream construction protocol
+that transforms static benchmarks into controlled con-
+tinual streams for metadata-free expert discovery, with
+block-wise transitions, stochastic within-phase mixtures,
+and without-replacement sampling.
+• We propose SLED-LoRA with R-MED, which main-
+tains persistent expert geometry through existing-expert
+reuse and residual-driven expansion. It additionally per-
+mits training-only boundary overlap while preserving a
+unique geometric assignment for each sample, and reuses
+the resulting geometry for LoRA construction and rout-
+ing.
+• We evaluate SLED-LoRA across three LLM backbones
+under gradual mixed streams, with additional class-
+incremental and joint-training evaluations. We analyze
+representation choice, emergent expert granularity, and
+boundary copying.
+Related Work
+Multi-LoRA Expert Adaptation
+Recent studies extend LoRA from a single adapter to mod-
+ular multi-adapter systems. Some methods compose or fuse
+independently trained adapters for cross-task transfer (Huang
+et al. 2024; Wang et al. 2024b; Wu, Huang, and Wei 2024;
+Shao et al. 2026), whereas MoE-style approaches learn
+routers that select, mix, or allocate LoRA experts across
+tasks, tokens, or layers (Dou et al. 2024; Liu et al. 2024; Hou
+et al. 2026; Tian et al. 2024; Gao et al. 2025; Huang et al.
+2026; Zhuang et al. 2026). These methods improve special-
+ization under heterogeneous data, but generally assume an
+existing adapter inventory, static multi-task training data, or
+predefined task structure.
+More closely related to our setting, MoCLE conditions
+expert activation on instruction clusters constructed offline,
+while AnySSR uses feature-based analytic routing over task-
+specific LoRA subspaces (Gou et al. 2026; Tong et al. 2025).
+In contrast, SLED-LoRA does not assume a fixed expert
+library. It continually discovers and maintains experts from
+the incoming stream and reuses the resulting geometry for
+both LoRA pool construction and inference-time routing.
+Continual Streams and Expert Discovery
+Continual-learning benchmarks for LLMs commonly or-
+ganize predefined datasets or tasks into a fixed sequence.
+TRACE standardizes eight datasets spanning domain-
+specific tasks, multilingual understanding, code generation,
+and mathematical reasoning, while CITB constructs the In-
+strDialog and InstrDialog++ task streams for continual in-
+struction tuning (Wang et al. 2023; Zhang et al. 2023).
+Such benchmarks are primarily designed to evaluate for-
+getting and transfer under task-wise progression. BTD-WR
+studies a complementary setting by converting static bench-
+marks into controlled streams with block-wise transitions,
+stochastic within-phase mixtures, and without-replacement
+sampling. Under BTD-WR, a phase may contain multiple
+metadata classes and does not define a unique expert target.
+Streaming clustering provides tools for organizing un-
+labeled data under distribution drift. Classical methods
+maintain compact summaries or micro-clusters, such as
+BIRCH and CluStream, while DenStream models density-
+based evolving structures (Zhang, Ramakrishnan, and Livny
+1996; Aggarwal et al. 2003; Cao et al. 2006). Projected
+and subspace methods further address high-dimensional
+streams (Aggarwal et al. 2004; Ntoutsi et al. 2012). These
+methods optimize evolving cluster structure rather than per-
+sistent LoRA training pools and routing identities. Merging,
+pruning, decay, or reassignment may invalidate previously
+constructed expert pools and routing identities. R-MED in-
+stead preserves established experts, expands the library only
+from unexplained residual evidence, and separates unique
+geometric ownership from training-only boundary copies.
+Metadata-free Stream Setting
+Problem Formulation
+Continual LoRA adaptation couples parameter optimization
+with the organization of incoming samples into reusable ex-
+perts. Conventional protocols often expose task or class iden-
+tities through their phase structure. We preserve chronolog-
+ical order and phase boundaries but withhold the metadata
+used to build and route experts.
+Formally, let the original static benchmark be
+D = {(ui, yi, ci)}N
+i=1,
+where ui is an input, yi is its benchmark target, and ci ∈C
+denotes metadata such as a subject, domain, or task identity.
+We organize the benchmark into a phase-ordered stream
+S = {D1, D2, . . . , DT }.
+The learner observes (ui, yi), phase order, and phase
+boundaries, but not ci, block identities, phase types, mixture
+weights, or expert labels. We use metadata-free to mean that
+task, class, and expert-assignment metadata are unavailable;
+phase order and boundaries remain observable.
+Unlike conventional class-incremental streams, each phase
+may contain multiple metadata-defined source distributions:
+Pt(u, y) =
+X
+c∈C
+πt,cPc(u, y),
+X
+c∈C
+πt,c = 1,
+
+
+Protocol Block size Transitions
+Stream type
+BallT0
+|C|
+0
+Joint training
+B1T0
+1
+0
+Class-incremental
+B3T2
+3
+2
+Gradual mixed
+Table 1: Representative BTD-WR protocol configurations.
+where Pc is the distribution associated with metadata class c
+and πt,c is its phase-dependent mixture weight. The learner
+observes samples from Pt, but neither their metadata identi-
+ties nor the underlying mixture coefficients.
+Rather than reconstructing the benchmark metadata parti-
+tion, the learner maintains an expandable expert set
+Et = {e1, e2, . . . , eKt}.
+Existing expert identities persist, and new experts may be
+added as the stream evolves.
+BTD-WR Stream Protocol
+We
+introduce
+BTD-WR
+(Block-Transition
+Dirichlet
+Without-Replacement) to construct controlled continual
+streams from static benchmarks. BTD-WR reproducibly per-
+mutes the metadata classes and partitions them into consec-
+utive blocks. Stable phases draw from one block, whereas
+transition phases mix two adjacent blocks. For normalized
+transition progress u ∈[0, 1], the relative block weights are
+interpolated using
+ρ(u) = 3u2 −2u3.
+Within phase t, the proportions of active classes are sam-
+pled as
+πt ∼Dirichlet(αt),
+where αt incorporates the current block weights and re-
+maining sample capacities. This samples stochastic within-
+phase mixtures around the prescribed block-level transition
+weights. Samples are consumed without replacement, so
+each benchmark example appears at most once in the stream.
+A protocol is denoted by BxTy, where x is the block size
+and y is the number of transition phases between adjacent
+blocks. Table 1 lists the evaluated configurations.
+B1T0 and BallT0 recover the class-incremental and joint-
+training endpoints, respectively. In B3T2, a phase can mix
+several classes and need not identify a unique expert tar-
+get. Appendix A gives the label inventory, split, and phase
+construction details.
+Method
+Overview
+Figure 2 presents the complete SLED-LoRA pipeline. Given
+a BTD-WR stream, a frozen LLM extracts a normalized rep-
+resentation for each incoming sample. R-MED maintains an
+append-only library, reusing compatible experts and opening
+new ones only when the residual evidence supports them.
+R-MED distinguishes geometric ownership from LoRA
+training membership. Each sample has one primary expert,
+while ambiguous boundary samples may also enter neigh-
+boring training pools without updating their centers or radii.
+These memberships define the phase-wise training pools of
+persistent LoRA adapters. During inference, SLED-LoRA
+reuses the maintained expert geometry and selects a single
+adapter using a radius-aware cost that combines representa-
+tion distance with expert size and load.
+R-MED: Residual-MDL Expert Discovery
+Before phase t, the append-only expert library is
+Et−1 = {ej}Kt−1
+j=1 ,
+where each expert ej is represented by a normalized center
+µj, an adaptive coverage radius Rj, and its historical pri-
+mary size. For an input ui, the frozen LLM representation is
+normalized as
+xi =
+h(ui)
+∥h(ui)∥2
+,
+d(xi, µj) = 1 −x⊤
+i µj,
+where d(·, ·) is cosine distance. Only non-forced primary
+assignments update centers and radii; training copies and
+low-confidence assignments leave them unchanged.
+Existing-Expert Reuse.
+R-MED first finds experts whose
+coverage contains the incoming representation x:
+At(x) = {j : d(x, µj) ≤Rj}.
+When several experts are eligible, R-MED selects the pri-
+mary expert using
+at(x) = arg
+min
+j∈At(x) st(x, j),
+st(x, j) = d(x, µj) + λsizerref log
+np
+j + ℓt,j + 1
+¯np
+t−1 + 1
+,
+where np
+j is the historical primary size, ℓt,j is the current-
+phase load, ¯np
+t−1 is the mean historical primary size across
+the current expert library, and rref is a reference radius scale.
+The distance term preserves geometric compatibility, while
+the size term prevents large or rapidly growing experts from
+dominating overlapping regions. Representations not covered
+by any expert are retained for residual discovery rather than
+immediately forced to the nearest center.
+Residual-MDL Expert Expansion.
+Let
+Xt = {xi : ui ∈Dt}
+denote the normalized representations observed in phase t.
+The unexplained representations form the residual set
+Rt = {x ∈Xt : At(x) = ∅}.
+R-MED partitions only this residual set into candidate
+groups, without reclustering historical samples or revising
+established expert identities. For a candidate C, its normal-
+ized center and cosine distortion are
+µC =
+P
+x∈C x
+P
+x∈C x
+
+2
+,
+L(C) =
+X
+x∈C
+(1 −x⊤µC).
+
+
+Figure 2: Overview of SLED-LoRA. BTD-WR first constructs a phase-ordered metadata-free stream, from which a frozen LLM
+extracts normalized representations. R-MED then matches samples to persistent experts, copies ambiguous boundary samples
+into neighboring training pools, and opens new experts from unexplained residual structure. The resulting expert identities
+define one LoRA training pool per expert. At inference time, the same feature extraction and expert geometry are reused for
+non-parametric, cost-aware routing.
+The gain from opening a new expert is measured by
+∆open(C) =
+X
+x∈C
+min
+j≤Kt−1 d(x, µj) −L(C).
+A candidate is accepted when
+|C| ≥mnew,
+∆open(C) > Ωt,
+where Ωt is an MDL-inspired complexity penalty (Rissanen
+1978) that increases with both the amount of observed data
+and the size of the expert library. Accepted candidates are
+appended as new expert identities. Rejected residual samples
+are retained as low-confidence training samples for existing
+experts but do not update their geometry. Newly discovered
+candidates may remain non-deployable until sufficient pri-
+mary evidence has accumulated.
+Boundary Copy.
+Conventional clustering treats a primary
+assignment as the complete membership of a sample. R-MED
+instead permits a boundary representation to participate in
+multiple LoRA training pools while preserving one geomet-
+ric owner. Let at(x) denote the primary expert and Bt(x) the
+set of copied memberships. The complete training member-
+ship is
+Mt(x) = {at(x)} ∪Bt(x).
+For a sample assigned to an existing primary expert, a
+neighboring expert j is eligible for copying when
+d(x, µj) ≤min{d(x, µat(x)), Rj} + mcopy
+t
+,
+where mcopy
+t
+controls the width of the boundary region.
+Copied samples contribute only to LoRA training and do not
+update the expert center, radius, or primary count. Setting
+Bt(x) = ∅recovers exclusive clustering.
+LoRA Expert Construction and Routing
+R-MED converts primary and copied memberships into the
+phase-t training pool of expert j:
+Pt,j = {(ui, yi) : at(xi) = j} ∪{(ui, yi) : j ∈Bt(xi)}.
+Each deployable expert is associated with an independent
+LoRA adapter. The adapter persists across phases and is
+updated chronologically whenever its expert receives new
+samples, without replaying data from previous phases.
+At inference time, SLED-LoRA uses no learned gating
+network. Evaluation after phase t uses both the expert ge-
+ometry and the adapter states saved after that phase. The
+router applies the same radius-based eligibility and size-
+aware assignment used during expert discovery, falls back to
+the nearest deployable expert when necessary, and activates
+only the selected adapter. Thus, experts, geometry updates,
+and adapter updates introduced after phase t cannot affect
+predictions at that phase:
+ˆy = fθ0+∆W (t)
+rt(x)(u).
+Boundary copying is therefore restricted to training,
+whereas inference uses hard top-1 routing. Appendix B spec-
+ifies the full R-MED phase update.
+Experiments
+Experimental Setup
+Benchmarks and protocols.
+We construct BTD-WR
+streams from MMLU-Pro (Wang et al. 2024a) and
+
+
+Category
+Method
+Pub.
+Backbone
+Avg.
+Qwen3-4B
+Phi-4-mini
+Llama-3.2-3B
+Reference
+Base
+–
+55.82
+43.39
+33.90
+44.37
+TrueLabel
+Oracle Ref.
+62.33 ± 0.27 48.11 ± 0.78
+44.73 ± 0.21
+51.72
+Multi-LoRA
+Methods
+AnySSR
+ICCV’25
+61.66 ± 0.90 47.73 ± 0.15
+44.19 ± 0.17
+51.19
+MoA
+LREC-COLING’24 61.54 ± 0.58 47.39 ± 0.07
+43.34 ± 0.50
+50.76
+HMoRA
+ICLR’25
+60.83 ± 0.30 46.56 ± 0.95
+40.16 ± 2.16
+49.18
+SLED-LoRA
+This work
+62.98 ± 0.27 50.37 ± 0.38
+44.44 ± 0.66
+52.60
+Table 2: Main results under the gradual mixed B3T2 protocol. Results are mean ± population standard deviation over three runs.
+Bold and underlined values denote the best and second-best methods without access to ground-truth metadata, respectively.
+CMMLU (Li et al. 2024). Their subject metadata are consoli-
+dated into 19 unified labels used only for stream construction
+and post-hoc analysis, and remain hidden from expert dis-
+covery and routing. The main experiments use B3T2, with
+B1T0 and B19T0 serving as the class-incremental and all-
+class joint settings. Within each protocol, all methods use
+the same stream.
+Compared methods and evaluation.
+We evaluate Llama-
+3.2-3B (Meta AI 2024), Qwen3-4B (Yang et al. 2025),
+and Phi-4-mini (Microsoft 2025). We compare SLED-LoRA
+with the frozen backbone (Base), AnySSR (Tong et al. 2025),
+MoA (Feng et al. 2024), and HMoRA (Liao et al. 2025). Tru-
+eLabel, which uses benchmark metadata for expert construc-
+tion and routing, is included as a label-informed reference.
+AnySSR follows its native continual formulation. MoA and
+HMoRA are adapted to phase-wise continual updates using
+their method-specific routingmechanisms:MoAusesphase/-
+domain routing, whereas HMoRA retains its learned hierar-
+chical router with future-expert masking. Neither method
+accesses subject or class metadata under B3T2. For each
+run, we evaluate the final trained model on the full held-
+out test split and report the fraction of questions answered
+correctly. This is not an average of accuracies computed at
+intermediate training phases. Trained methods are reported
+as mean ± population standard deviation over three runs;
+Base is evaluated once. Appendix C details the experimental
+protocol.
+Overall Performance and Generality
+Gradual mixed streams.
+Table 2 reports the main com-
+parison under B3T2. SLED-LoRA ranks first among meth-
+ods without access to ground-truth stream metadata on all
+three backbones and improves the average accuracy over
+the strongest baseline, AnySSR, by 1.40 percentage points.
+SLED-LoRA also surpasses TrueLabel on Qwen3-4B and
+Phi-4-mini. Benchmark metadata give a useful partition, but
+need not define the best granularity for LoRA specialization.
+Class-incremental and joint settings.
+To test whether the
+gains depend on the gradual mixed structure of B3T2, we fur-
+ther evaluate Qwen3-4B under the class-incremental B1T0
+and all-class joint B19T0 protocols. Under B1T0, phase iden-
+tity coincides with the arriving class. Under B19T0, class-
+specific baselines construct experts from the 19-way meta-
+Method
+B1T0
+B19T0
+Acc.
+∆Base
+Acc.
+∆Base
+Base
+55.82
++0.00
+55.82
++0.00
+AnySSR
+62.05 ± 0.27 +6.23 62.49 ± 0.24 +6.67
+MoA
+61.68 ± 0.04 +5.85 62.88 ± 0.46 +7.06
+HMoRA
+57.32 ± 2.03 +1.50 62.12 ± 0.35 +6.30
+SLED-LoRA 62.91 ± 0.28 +7.09 65.63 ± 0.49 +9.80
+Table 3: Qwen3-4B results under the class-incremental B1T0
+and all-class joint B19T0 protocols. Bold and underlined
+values denote the best and second-best methods, respectively.
+data partition, whereas HMoRA jointly trains its learned ex-
+pert set. SLED-LoRA uses neither phase identity nor meta-
+data labels as expert-assignment supervision.
+As shown in Table 3, SLED-LoRA achieves the highest ac-
+curacy in both settings, outperforming the strongest baselines
+by 0.86 and 2.75 percentage points under B1T0 and B19T0,
+respectively. Under B19T0, where class-specific baselines
+construct experts from the 19-way metadata partition, this
+gain suggests that the representation-based partition discov-
+ered by SLED-LoRA can provide a more suitable granularity
+for LoRA specialization than the benchmark taxonomy.
+A different stream realization.
+We repeat the Qwen3-
+4B comparison with stream-generation seed 43 and aver-
+age three training runs. Under B3T2, SLED-LoRA achieves
+63.01% accuracy with six experts, compared with 62.20% for
+AnySSR. Under B1T0, it achieves 62.71% with six experts,
+compared with 62.05% for AnySSR. Mean forgetting is 3.05
+and 3.16 percentage points for SLED-LoRA under B3T2
+and B1T0, respectively. SLED-LoRA thus retains its accu-
+racy advantage under another stream realization, although
+updating existing adapters can still lead to forgetting.
+Scaling across model sizes.
+We evaluate the methods
+across the Qwen3 family, ranging from 0.6B to 8B pa-
+rameters. As shown in Table 4, SLED-LoRA achieves the
+highest accuracy at all four model scales, outperforming the
+strongest metadata-free baseline by 0.82–1.32 percentage
+points. SLED-LoRA also exceeds the TrueLabel reference
+at all four model scales.
+
+
+Method
+Qwen3
+0.6B
+1.7B
+4B
+8B
+Base
+26.62
+41.64
+55.82
+61.77
+TrueLabel
+39.99±0.37 51.22±0.22 62.33±0.27 68.41±0.13
+AnySSR
+38.99±0.11 50.93±0.45 61.66±0.90 68.09±0.57
+MoA
+38.46±0.67 50.35±0.70 61.54±0.58 67.36±0.22
+HMoRA
+33.39±0.82 49.75±0.68 60.83±0.30 64.21±0.94
+SLED-LoRA 40.20±0.61 51.75±0.21 62.98±0.27 69.19±0.49
+Table 4: Scaling results across the Qwen3 model family un-
+der B3T2. Bold and underlined values denote the best and
+second-best metadata-free methods, respectively.
+Representation Geometry Analysis
+R-MED discovers experts from frozen LLM representations.
+For each backbone, we vary the bypass block at fixed R-MED
+and LoRA settings and compare downstream accuracy with
+post-hoc label recoverability.
+Metadata recoverability does not track expert quality.
+Figure 3 shows no monotonic relationship between metadata-
+label recoverability and downstream accuracy. Early bypass
+positions often yield higher 19-NN recoverability, while the
+final bypass position yields substantially lower values. Down-
+stream accuracy is generally highest at middle-to-late bypass
+positions. Higher metadata-label recoverability does not re-
+liably predict downstream expert performance.
+R-MED Robustness and Ablation
+Why dedicated expert discovery?
+We compare R-MED
+with existing routing partitions and phase-causal streaming
+clustering on the same Qwen3-4B L29 representations under
+B3T2. NMI measures the correspondence between primary
+assignments and metadata labels. To account for the training-
+only overlap of R-MED, we additionally define same-label
+pair recall as
+Rpair = #{(i, j) : i < j, ci = cj, Mi ∩Mj̸ = ∅}
+#{(i, j) : i < j, ci = cj}
+,
+where ci is the post-hoc metadata label and Mi is the expert-
+membership set of sample i. Because overlapping member-
+ships can increase pair recall, we interpret it jointly with NMI
+and downstream accuracy.
+The
+streaming
+baselines
+include
+spherical
+k-
+means (Dhillon and Modha 2001), sequential Euclidean
+k-means (MacQueen 1967), an online diagonal-covariance
+GMM following recursive EM (Cappé and Moulines 2009),
+and BIRCH (Zhang, Ramakrishnan, and Livny 1996). All
+methods process phases causally. The k-means and GMM
+variants use K = 19. We tune BIRCH on training-only
+validation; R-MED uses no class-count prior.
+Table 5 shows that stronger metadata recovery alone does
+not yield better LoRA adaptation. Most metadata-free alter-
+natives obtain higher NMI than R-MED, whereas R-MED
+achieves the highest metadata-free pair recall and down-
+stream accuracy. This contrast indicates that reconstructing
+Method
+NMI
+Pair recall
+Acc. (%)
+TrueLabel
+1.000
+1.000
+62.33 ± 0.27
+AnySSR
+0.535
+0.405
+61.66 ± 0.90
+MoA
+0.659
+0.360
+61.54 ± 0.58
+Online Sph. k-means
+0.436
+0.745
+59.91 ± 0.80
+Online Euc. k-means
+0.440
+0.792
+60.57 ± 0.50
+Online diag. GMM
+0.428
+0.779
+61.02 ± 0.71
+BIRCH
+0.298
+0.740
+59.84 ± 0.16
+R-MED
+0.415
+0.944
+62.98 ± 0.27
+Table 5: Expert-discovery comparison on Qwen3-4B L29
+under B3T2. NMI uses primary assignments, while pair re-
+call uses all memberships. TrueLabel is label-informed; bold
+denotes the best metadata-free result.
+Method
+Expert partition
+K
+Acc. (%)
+TrueLabel
+Metadata labels
+19
+62.33 ± 0.27
+AnySSR
+Stream phases
+19
+61.66 ± 0.90
+SLED-LoRA
+R-MED
+19
+62.55 ± 0.65
+SLED-LoRA
+R-MED
+5
+62.98 ± 0.27
+Table 6: Expert-count control on Qwen3-4B L29 under
+B3T2. The label and phase partitions both contain 19 groups.
+the benchmark metadata partition is not an appropriate sur-
+rogate objective for persistent LoRA expert construction.
+Controlling for expert count.
+To rule out gains from using
+fewer experts, we configure R-MED to produce K = 19
+deployable experts, matching the metadata-label and phase
+counts under B3T2, while keeping the representation and
+LoRA settings unchanged. As shown in Table 6, SLED-
+LoRA retains a higher mean accuracy than AnySSR and
+the label-informed TrueLabel reference at K = 19. The
+unconstrained K = 5 setting performs better, so matching
+the label or phase count is not always optimal.
+R-MED component ablation.
+On Qwen3-4B under B3T2,
+full R-MED reaches 62.98% with five experts. Removing
+size-aware assignment lowers accuracy to 62.56%, and re-
+moving MDL regularization lowers it to 61.61%, both at the
+same expert count. These comparisons show that the assign-
+ment and opening rules matter even when the final count is
+unchanged. Using a fixed radius instead yields 61.19% with
+two experts, illustrating how coverage affects the granularity
+of discovery. In joint training, removing size-aware assign-
+ment drops accuracy from 65.63% to 63.23% and reduces K
+from 4 to 3.
+Boundary-copy ablation.
+We rerun R-MED with bound-
+ary copying disabled while keeping the other R-MED and
+LoRA settings unchanged. Copies do not directly update the
+neighboring expert’s center, radius, or primary count, but
+they can influence future expert discovery through evidence
+counts. This comparison measures the overall effect of copy-
+ing, rather than holding the discovery trajectory fixed. The
+purpose of copying is to let neighboring adapters learn the
+
+
+(a) Qwen3-4B
+(b) Phi-4-mini
+(c) Llama-3.2-3B
+Figure 3: Relationship between metadata-label recoverability and downstream SLED-LoRA accuracy across bypass block
+indices. The horizontal axis shows 19-NN label-vote balanced accuracy, the vertical axis shows downstream accuracy, and color
+indicates the bypass block index. Stars mark the selected bypass positions.
+Model
+Positive/ No copy Copy Gain
+Active
+(%)
+(%)
+(pp)
+Qwen3-4B
+10/14
+61.26
+61.63 +0.37
+Phi-4-mini
+10/12
+49.06
+49.42 +0.36
+Llama-3.2-3B
+8/14
+42.60
+43.04 +0.44
+Overall
+28/40
+51.07
+51.46 +0.39
+Table 7: Aggregated boundary-copy ablation across bypass
+block indices. No-op configurations are excluded.
+same ambiguous examples, so either expert is better prepared
+if selected at inference.
+As shown in Table 7, boundary copying improves the ag-
+gregate accuracy across the three backbones by 0.39 per-
+centage points. Figure 4 shows that the effect varies with
+bypass block index: gains are more pronounced in shallow
+and middle-to-late layers, whereas several intermediate lay-
+ers exhibit neutral or negative changes.
+Matched sample exposure.
+To assess whether the main
+comparison is explained by extra training records, we in-
+crease AnySSR’s adapter-training sample exposure by ap-
+proximately 25.7% to match SLED-LoRA under B3T2 on
+Qwen3-4B. At matched exposure, AnySSR improves from
+61.66% to 61.81%, versus 62.98% for SLED-LoRA.
+Conclusion
+We introduced BTD-WR to construct controlled continual
+streams for metadata-free expert discovery and SLED-LoRA
+to discover and maintain LoRA experts from streaming
+LLM representations. Its core component, R-MED, preserves
+compatible experts, expands the library from unexplained
+residual structure, and separates geometric ownership from
+LoRA training membership. The resulting geometry defines
+adapter-specific training pools and supports non-parametric
+routing. Across three backbones, SLED-LoRA consistently
+outperforms metadata-free baselines under gradual mixed
+streams and remains effective in class-incremental and joint
+(a) Qwen3-4B
+(b) Phi-4-mini
+(c) Llama-3.2-3B
+Figure 4: Accuracy gains from boundary copying across by-
+pass block indices. Bars show means and error bars show
+population standard deviations. Colored markers show indi-
+vidual runs; hollow diamonds mark no-ops at zero.
+settings, often surpassing label-informed references. The re-
+sults show that persistent LoRA experts can be discovered
+and routed directly from streaming representations without
+predefined task or class structures.
+
+
+References
+Aggarwal, C. C.; Han, J.; Wang, J.; and Yu, P. S. 2003. A
+framework for clustering evolving data streams. In Proceed-
+ings 2003 VLDB Conference, 81–92.
+Aggarwal, C. C.; Han, J.; Wang, J.; and Yu, P. S. 2004. A
+framework for projected clustering of high dimensional data
+streams. In Proceedings 2004 VLDB Conference, 852–863.
+Cao, F.; Ester, M.; Qian, W.; and Zhou, A. 2006. Density-
+Based Clustering over an Evolving Data Stream with Noise.
+In Proceedings of the 2006 SIAM International Conference
+on Data Mining (SDM), 328–339.
+Cappé, O.; and Moulines, E. 2009.
+On-Line Expecta-
+tion–Maximization Algorithm for latent Data Models. Jour-
+nal of the Royal Statistical Society Series B: Statistical
+Methodology, 71(3): 593–613.
+Dhillon, I. S.; and Modha, D. S. 2001. Concept Decompo-
+sitions for Large Sparse Text Data Using Clustering. Mach.
+Learn., 42(1–2): 143–175.
+Ding, N.; Qin, Y.; Yang, G.; Wei, F.; Yang, Z.; Su, Y.; Hu, S.;
+Chen, Y.; Chan, C.-M.; Chen, W.; Yi, J.; Zhao, W.; Wang, X.;
+Liu, Z.; Zheng, H.-T.; Chen, J.; Liu, Y.; Tang, J.; Li, J.; and
+Sun, M. 2023. Parameter-efficient fine-tuning of large-scale
+pre-trained language models. Nature Machine Intelligence,
+5(3): 220–235.
+Dou, S.; Zhou, E.; Liu, Y.; Gao, S.; Shen, W.; Xiong, L.;
+Zhou, Y.; Wang, X.; Xi, Z.; Fan, X.; Pu, S.; Zhu, J.; Zheng,
+R.; Gui, T.; Zhang, Q.; and Huang, X. 2024. LoRAMoE:
+Alleviating World Knowledge Forgetting in Large Language
+Models via MoE-Style Plugin. In Proceedings of the 62nd
+Annual Meeting of the Association for Computational Lin-
+guistics (Volume 1: Long Papers), 1932–1945.
+Feng, W.; Hao, C.; Zhang, Y.; Han, Y.; and Wang, H. 2024.
+Mixture-of-LoRAs: An Efficient Multitask Tuning Method
+for Large Language Models. In Proceedings of the 2024
+Joint International Conference on Computational Linguis-
+tics, Language Resources and Evaluation (LREC-COLING
+2024), 11371–11380.
+Gao, C.; Chen, K.; Rao, J.; Liu, R.; Sun, B.; Zhang, Y.; Peng,
+D.; Guo, X.; and Subrahmanian, V. S. 2025. MoLA: MoE
+LoRA with Layer-wise Expert Allocation. In Findings of the
+Association for Computational Linguistics: NAACL 2025,
+5112–5127.
+Gou, Y.; Liu, Z.; Chen, K.; Hong, L.; Xu, H.; Li, Z.; Yeung,
+D.-Y.; Kwok, J. T.; and Zhang, Y. 2026. Mixture of Cluster-
+Conditional LoRA Experts for Vision-Language Instruction
+Tuning. IEEE Transactions on Image Processing, 35: 3881–
+3892.
+Hou, Z.; Guo, H.; Ma, H.; Sun, Y.; Yang, Y.; and Wang, J.
+2026. PASs-MoE: Mitigating Misaligned Co-drift among
+Router and Experts via Pathway Activation Subspaces for
+Continual Learning.
+In Proceedings of the 64th Annual
+Meeting of the Association for Computational Linguistics
+(Volume 1: Long Papers), 31959–31972.
+Hu, E. J.; Shen, Y.; Wallis, P.; Allen-Zhu, Z.; Li, Y.; Wang, S.;
+Wang, L.; and Chen, W. 2022. LoRA: Low-Rank Adaptation
+of Large Language Models. In International Conference on
+Learning Representations.
+Huang, C.; Liu, Q.; Lin, B. Y.; Pang, T.; Du, C.; and Lin, M.
+2024. LoraHub: Efficient Cross-Task Generalization via Dy-
+namic LoRA Composition. In First Conference on Language
+Modeling.
+Huang, Y.; Yang, Z.; Wang, Z.; Qi, J.; Yu, R.; Fan, X.; and
+Wang, C. 2026. Hybrid Routing for a Mixture of LoRA
+Experts. Proceedings of the AAAI Conference on Artificial
+Intelligence, 40(37): 31211–31219.
+Kuhn, H. W. 1955. The Hungarian Method for the Assign-
+ment Problem. Naval Research Logistics Quarterly, 2(1–2):
+83–97.
+Li, H.; Zhang, Y.; Koto, F.; Yang, Y.; Zhao, H.; Gong, Y.;
+Duan, N.; and Baldwin, T. 2024. CMMLU: Measuring mas-
+sive multitask language understanding in Chinese. In Find-
+ings of the Association for Computational Linguistics: ACL
+2024, 11260–11285.
+Liao, M.; Chen, W.; Shen, J.; Guo, S.; and Wan, H. 2025.
+HMoRA: Making LLMs More Effective with Hierarchical
+Mixture of LoRA Experts. In The Thirteenth International
+Conference on Learning Representations.
+Liu, Q.; Wu, X.; Zhao, X.; Zhu, Y.; Xu, D.; Tian, F.; and
+Zheng, Y. 2024. When MOE Meets LLMs: Parameter Ef-
+ficient Fine-tuning for Multi-task Medical Applications. In
+Proceedings of the 47th International ACM SIGIR Confer-
+ence on Research and Development in Information Retrieval,
+SIGIR ’24, 1104–1114.
+MacQueen, J. 1967. Some Methods for Classification and
+Analysis of Multivariate Observations. In Proceedings of
+the Fifth Berkeley Symposium on Mathematical Statistics
+and Probability, volume 1 of Statistics, 281–297.
+Meta AI. 2024. Llama-3.2-3B. https://huggingface.co/meta-
+llama/Llama-3.2-3B. Hugging Face model repository, ac-
+cessed July 29, 2026.
+Microsoft. 2025. Phi-4-mini-instruct. https://huggingface.
+co/microsoft/Phi-4-mini-instruct.
+Hugging Face model
+repository, accessed July 29, 2026.
+Ntoutsi, I.; Zimek, A.; Palpanas, T.; Kröger, P.; and Kriegel,
+H.-P. 2012. Density-based Projected Clustering over High
+Dimensional Data Streams. In Proceedings of the 2012 SIAM
+International Conference on Data Mining (SDM), 987–998.
+Rissanen, J. 1978. Modeling by shortest data description.
+Automatica, 14(5): 465–471.
+Shao, Y.; Lin, X.; Long, X.; Chen, S.; Yan, M.; Liu, Y.; Yan,
+Z.; Ma, A.; Tang, H.; and Guo, J. 2026. ICM-Fusion: In-
+Context Meta-Optimized LoRA Fusion for Multi-Task Adap-
+tation. Proceedings of the AAAI Conference on Artificial
+Intelligence, 40(11): 8860–8868.
+Tian, C.; Shi, Z.; Guo, Z.; Li, L.; and Xu, C. 2024. Hy-
+draLoRA: An Asymmetric LoRA Architecture for Efficient
+Fine-Tuning. In Advances in Neural Information Processing
+Systems, volume 37, 9565–9584.
+Tong, K.; Pan, K.; Zhang, X.; Meng, E.; He, R.; Cui, Y.; Guo,
+N.; and Zhuang, H. 2025. Any-SSR: How Recursive Least
+Squares Works in Continual Learning of Large Language
+Models. In 2025 IEEE/CVF International Conference on
+Computer Vision (ICCV), 3047–3057.
+
+
+Wang, X.; Zhang, Y.; Chen, T.; Gao, S.; Jin, S.; Yang, X.; Xi,
+Z.; Zheng, R.; Zou, Y.; Gui, T.; Zhang, Q.; and Huang, X.
+2023. TRACE: A Comprehensive Benchmark for Continual
+Learning in Large Language Models. arXiv:2310.06762.
+Wang, Y.; Ma, X.; Zhang, G.; Ni, Y.; Chandra, A.; Guo,
+S.; Ren, W.; Arulraj, A.; He, X.; Jiang, Z.; Li, T.; Ku, M.;
+Wang, K.; Zhuang, A.; Fan, R.; Yue, X.; and Chen, W. 2024a.
+MMLU-Pro: A More Robust and Challenging Multi-Task
+Language Understanding Benchmark. In Advances in Neural
+Information Processing Systems, volume 37, 95266–95290.
+Wang, Z.; He, S.; Liu, K.; and Zhao, J. 2024b. Instance-
+Level Dynamic LoRAs Composition for Cross-Task Gener-
+alization. In Findings of the Association for Computational
+Linguistics: EMNLP 2024, 5699–5708.
+Wu, X.; Huang, S.; and Wei, F. 2024. Mixture of LoRA
+Experts. In International Conference on Learning Repre-
+sentations, volume 2024, 47302–47318.
+Yang, A.; Li, A.; Yang, B.; Zhang, B.; Hui, B.; Zheng, B.;
+Yu, B.; Gao, C.; Huang, C.; Lv, C.; Zheng, C.; Liu, D.; Zhou,
+F.; Huang, F.; Hu, F.; Ge, H.; Wei, H.; Lin, H.; Tang, J.; Yang,
+J.; Tu, J.; Zhang, J.; Yang, J.; Yang, J.; Zhou, J.; Zhou, J.;
+Lin, J.; Dang, K.; Bao, K.; Yang, K.; Yu, L.; Deng, L.; Li,
+M.; Xue, M.; Li, M.; Zhang, P.; Wang, P.; Zhu, Q.; Men,
+R.; Gao, R.; Liu, S.; Luo, S.; Li, T.; Tang, T.; Yin, W.; Ren,
+X.; Wang, X.; Zhang, X.; Ren, X.; Fan, Y.; Su, Y.; Zhang,
+Y.; Zhang, Y.; Wan, Y.; Liu, Y.; Wang, Z.; Cui, Z.; Zhang,
+Z.; Zhou, Z.; and Qiu, Z. 2025. Qwen3 Technical Report.
+arXiv:2505.09388.
+Zhang, T.; Ramakrishnan, R.; and Livny, M. 1996. BIRCH:
+an efficient data clustering method for very large databases. In
+Proceedings of the 1996 ACM SIGMOD International Con-
+ference on Management of Data, SIGMOD ’96, 103–114.
+Zhang, Z.; Fang, M.; Chen, L.; and Namazi-Rad, M.-R. 2023.
+CITB: A Benchmark for Continual Instruction Tuning. In
+Findings of the Association for Computational Linguistics:
+EMNLP 2023, 9443–9455.
+Zhuang, Y.; Shen, Y.; Bian, Y.; Su, Q.; Ji, S.; Shi, Y.; and
+Miao, F. 2026. LD-MoLE: Learnable Dynamic Routing for
+Mixture of LoRA Experts. In The Fourteenth International
+Conference on Learning Representations.
+
+
+Technical Appendices
+A
+BTD-WR Data Construction and Label
+Unification
+A.1
+Dataset processing
+We use MMLU-Pro and CMMLU. Both sources are con-
+verted to a common multiple-choice representation and
+split with the same class-stratified 80/10/10 training/val-
+idation/test policy. MMLU-Pro contributes 14 category
+labels that remain separate. The 67 CMMLU subjects
+are collapsed into five CMMLU-only superclasses: China-
+specific, humanities/other, medical/agriculture/food, social-
+science/law/business, and STEM. Source qualification is
+retained throughout; similarly named labels from the two
+datasets are never merged across sources.
+Table S1 reports the resulting source-level dataset statis-
+tics, Table S2 records the role of each split, Table S3 defines
+the three temporal protocols, and Table S4 lists the unified
+paper-facing labels.
+Independent
+validation
+split.
+Within
+each
+source-
+qualified class, a deterministic shuffle assigns distinct sam-
+ples to the training, validation, and test subsets. Validation
+is used for configuration selection, and test is held out for fi-
+nal evaluation. For B3T2, the same unified-label order, block
+partition, and phase schedule are materialized independently
+in all three subsets using stream seed 0.
+A.2
+BTD-WR allocation
+BTD-WR first permutes the 19 unified labels and partitions
+the order into consecutive blocks. A stable phase samples
+up to three active labels from its block without replacement,
+weighted by their pool sizes. In a transition phase, three
+active-label slots are divided between the adjacent blocks ac-
+cording to their block weights (with capacity-aware round-
+ing), after which labels are sampled within each block in
+the same way. Adjacent blocks are connected by two transi-
+tion phases with normalized progress u ∈{1/3, 2/3} and
+smoothstep weight
+ρ(u) = 3u2 −2u3.
+(A.1)
+For an active label c in phase t, the Dirichlet concentration is
+αt,c = 0.3 + 10 wt,b(c)r0.5
+t,c ,
+(A.2)
+where wt,b(c) is the current block weight and rt,c is the
+remaining-capacity ratio. The within-phase mixture is sam-
+pled as
+πt ∼Dirichlet((αt,c)c∈At) ,
+(A.3)
+where At is the planned active-label set. The materialized
+streams use all available examples. If t is the last planned
+active phase of label c, all of its remaining examples are
+forced into phase t. For every other active label, let ht,c
+denote its number of remaining active phases (including t)
+and Mt,c its remaining capacity. The optional phase target is
+qt =
+X
+c∈At: t<tlast
+c
+Mt,c
+ht,c
+
+.
+(A.4)
+Table S1: Dataset statistics under the class-stratified 80/10/10
+split.
+Source
+Original
+Unified
+Train
+Val.
+Test
+CMMLU
+67
+5
+9,531
+1,191 1,195
+MMLU-Pro
+14
+14
+9,620
+1,203 1,209
+Combined
+81
+19
+19,151
+2,394 2,404
+Table S2: Class-stratified split used by the reported B3T2
+experiments.
+Split
+Rows
+Target
+Role
+Training
+19,151
+80%
+Model fitting
+Validation
+2,394
+10%
+Configuration development
+Test
+2,404
+10%
+Final evaluation
+Table S3: Materialized BTD-WR protocol settings.
+Item
+Configuration
+Sources
+MMLU-Pro + CMMLU
+Split
+Class-stratified 80/10/10
+Main stream
+B3T2, stream seed 0
+Class-incremental stream
+B1T0, stream seed 42
+Joint stream
+B19T0, one phase
+Block size
+3 (remainder allowed)
+Stable phases per block
+1
+Transition phases per edge
+2
+Transition locations
+u ∈{1/3, 2/3}
+α0/α1
+0.3/10.0
+Capacity temperature
+τ = 0.5
+Sampling
+Without replacement
+Within-phase order
+Shuffled
+These qt optional records are allocated according to πt,
+clipped by remaining capacity, and floored. Residual units
+are allocated first by fractional remainder and then round-
+robin over labels with available samples. Samples are popped
+from label-specific queues without replacement and shuffled
+within each realized phase.
+Table S5 records the sampled block order, while Figure S1
+visualizes the corresponding phase-wise composition of the
+materialized B3T2 stream.
+The auxiliary B1T0 stream uses the same 19 unified labels
+and places one label in each of 19 stable phases; it is mate-
+rialized with stream seed 42. The B19T0 endpoint places all
+19 labels in one joint phase. Thus the three protocols isolate
+blended temporal drift, class-incremental arrival, and joint
+training while preserving the same label inventory.
+
+
+0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18
+Phase
+MP · Economics
+MP · Health
+MP · Math
+MP · Psychology
+CM · China-specific
+MP · Philosophy
+MP · Engineering
+CM · Medical/agri.
+CM · Social/law
+MP · Biology
+MP · Physics
+CM · STEM
+MP · Business
+MP · Chemistry
+MP · Other
+MP · Computer sci.
+CM · Humanities
+MP · Law
+MP · History
+415 260
+464
+190
+326 754
+480 158
+411 250 350 520 521
+314
+85
+775
+329 512 468
+516 528 980 778
+573
+400 432 207
+343 416 374 446 637
+223 124 181 103
+905
+225 171 343
+117 192
+19
+333
+228
+591
+213 319 164 184
+112
+96
+96
+a   Training   n = 19, 151
+0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18
+Phase
+52
+32
+58
+24
+41
+94
+60
+20
+52
+31
+44
+65
+64
+39
+11
+97
+41
+65
+58
+64
+67
+123
+96
+72
+51
+54
+25
+43
+52
+47
+56
+79
+28
+16
+22
+13
+113
+28
+22
+42
+15
+24
+2
+42
+28
+74
+27
+40
+21
+22
+14
+12
+12
+b   Validation   n = 2, 394
+0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18
+Phase
+43
+42
+73
+9
+36
+100
+46
+34
+52
+46
+50
+50
+59
+28
+22
+97
+46
+58
+60
+70
+64
+132
+85
+72
+71
+45
+14
+33
+35
+55
+44
+111
+50
+11
+18
+114
+28
+21
+44
+13
+26
+2
+49
+12
+84
+29
+52
+11
+19
+17
+11
+11
+c   Test   n = 2, 404
+0%
+25%
+50%
+75%
+100%
+Within-phase share
+Stable phase
+Transition phase
+Figure S1: Realized training, validation, and test compositions of B3T2 (stream seed 0). Cells report exact sample counts and
+color encodes within-phase proportion. Rows follow the sampled label order; horizontal and vertical rules delimit successive
+three-label blocks. The top strips distinguish stable phases from transitions. CM and MP denote CMMLU and MMLU-Pro.
+Table S4: The 19 source-qualified labels used to construct the streams.
+ID Source
+Unified label
+Original
+subjects Train Val. Test
+0 CMMLU
+china specific
+14 2,052 256 257
+1 CMMLU
+humanities other
+9 1,152 144 145
+2 CMMLU
+medical agri food
+8 1,309 164 164
+3 CMMLU
+social science law business
+19 2,802 350 351
+4 CMMLU
+stem
+17 2,216 277 278
+5 MMLU-Pro biology
+1
+573
+72
+72
+6 MMLU-Pro business
+1
+631
+79
+79
+7 MMLU-Pro chemistry
+1
+905 113 114
+8 MMLU-Pro computer science
+1
+328
+41
+41
+9 MMLU-Pro economics
+1
+675
+84
+85
+10 MMLU-Pro engineering
+1
+775
+97
+97
+11 MMLU-Pro health
+1
+654
+82
+82
+12 MMLU-Pro history
+1
+304
+38
+39
+13 MMLU-Pro law
+1
+880 110 111
+14 MMLU-Pro math
+1 1,080 135 136
+15 MMLU-Pro other
+1
+739
+92
+93
+16 MMLU-Pro philosophy
+1
+399
+50
+50
+17 MMLU-Pro physics
+1 1,039 130 130
+18 MMLU-Pro psychology
+1
+638
+80
+80
+Table S5: Exact block assignment for the material-
+ized B3T2 stream (stream seed 0).
+Block
+Unified labels
+0
+MMLU-Pro: economics; MMLU-Pro: health;
+MMLU-Pro: math
+1
+MMLU-Pro: psychology; CMMLU: china
+specific; MMLU-Pro: philosophy
+2
+MMLU-Pro: engineering; CMMLU: medical
+agri food; CMMLU: social science law business
+3
+MMLU-Pro: biology; MMLU-Pro: physics;
+CMMLU: stem
+4
+MMLU-Pro: business; MMLU-Pro: chemistry;
+MMLU-Pro: other
+5
+MMLU-Pro: computer science; CMMLU:
+humanities other; MMLU-Pro: law
+6
+MMLU-Pro: history
+
+
+B
+R-MED Implementation
+Throughout this section, bold italic lowercase symbols de-
+note vectors, calligraphic uppercase symbols denote sets, and
+ordinary italic symbols denote scalar quantities.
+B.1
+Expert state and adaptive radius
+Each expert ej stores an L2-normalized center µj, an ac-
+cumulated primary-feature vector, a primary count, an aux-
+iliary training-membership count, a deployability flag, and
+online moments of distances from non-forced primary as-
+signments. The auxiliary count covers both boundary copies
+and forced train-only memberships; it is not used as the his-
+torical primary size. For a new geometry-updating primary
+representation x, the accumulated vector is incremented and
+renormalized to update µj. Let ¯dj and sj be the running
+mean and sample standard deviation of primary-assignment
+distances measured against the pre-update center. The expert
+radius is
+Rj = clip( ¯dj + γsj, Rmin, Rmax).
+(B.1)
+When no distance observation is available, Rcold is used. The
+reference scale rref is the clipped median radius of the cur-
+rent expert library. Forced assignments and boundary copies
+never update centers or radius moments.
+B.2
+Assignment to existing experts
+For an L2-normalized representation x, cosine distance and
+the eligible expert set are
+d(x, µj) = 1 −x⊤µj,
+At(x) = {j : d(x, µj) ≤Rj}.
+(B.2)
+If At(x) is nonempty, the primary expert is
+at(x) = arg
+min
+j∈At(x) st(x, j),
+st(x, j) = d(x, µj) + λsizerref log
+np
+j + ℓt,j + 1
+¯np
+t−1 + 1
+,
+(B.3)
+where np
+j is the historical primary count, ℓt,j is the
+load assigned to j in the current phase, and ¯np
+t−1 =
+K−1
+t−1
+P
+j max(np
+j, 1). Samples outside every current radius
+enter the residual set instead of being immediately absorbed
+by the nearest expert.
+B.3
+Residual splitting and expert opening
+Let Rt = {x : At(x) = ∅}. R-MED recursively bisects Rt
+with deterministic spherical two-means (Dhillon and Modha
+2001). The first center is the first candidate row; the second
+is the row least similar to it. Each split performs at most eight
+iterations. For candidate C,
+µC =
+P
+x∈C x
+∥P
+x∈C x∥2
+,
+L(C) =
+X
+x∈C
+(1 −x⊤µC).
+(B.4)
+A proposed split C →(C1, C2) has gain
+∆split = L(C) −L(C1) −L(C2).
+(B.5)
+Let uj be the number of distinct record identities associated
+with expert j before phase t, including train-only member-
+ships. The implementation uses the evidence counter
+N ⋆
+t = |Xt| +
+X
+j∈Et−1
+max(np
+j, uj)
+(B.6)
+and evaluates the MDL-inspired complexity penalty (Rissa-
+nen 1978) at an active-library size k as
+Ωt(k) = β max(rref, 10−4) log(N ⋆
+t +1) log(k+2). (B.7)
+Both children must contain at least mnew samples, and the
+split gain must exceed Ωt(Kt−1) (the reported split-penalty
+multiplier is 1). When old experts exist and q candidates have
+already been accepted in the current phase, the next terminal
+candidate is opened if
+|C| ≥mnew,
+(B.8)
+∆open(C) > Ωt(Kt−1 + q),
+(B.9)
+∆open(C) =
+X
+x∈C
+min
+j∈Et−1 d(x, µj) −L(C).
+(B.10)
+When the library is empty, every terminal residual group sat-
+isfying |C| ≥mnew is accepted. The largest residual group
+is used only as a fallback if no terminal group satisfies the
+minimum-evidence condition. This cold-start branch is im-
+portant: the implementation does not arbitrarily retain only
+the largest valid group. After at least one expert exists, re-
+jected residual rows are force-assigned to the nearest expert
+as low-confidence, train-only records and do not alter ge-
+ometry. Expert IDs are append-only and are never merged,
+deleted, or relabeled.
+B.4
+Boundary copy and deployment
+For an existing-expert primary assignment, the implementa-
+tion traverses the distance-ranked list after its nearest entry
+and skips the selected primary expert. With
+mcopy
+t
+= max(0.15rref, 0.01),
+(B.11)
+a row is copied to secondary expert j when
+d(x, µj) −d(x, µat(x)) ≤mcopy
+t
+,
+(B.12)
+d(x, µj) ≤Rj + mcopy
+t
+.
+(B.13)
+The reported settings impose no explicit copy cap, so one
+row may enter several secondary training pools. Copies have
+zero geometry weight. The implementation supports micro
+experts through a deployment threshold; in the reported set-
+tings mdeploy = mnew, so every accepted candidate is im-
+mediately deployable.
+Algorithm S1 summarizes the complete phase update,
+including assignment, residual discovery, expert opening,
+forced assignment, and state updates.
+B.5
+Routing and evaluation time
+At evaluation, the router repeats radius eligibility and size-
+regularized assignment without creating experts or updating
+geometry. If no deployable expert covers a query, it falls back
+to the nearest deployable expert. Prediction activates only the
+primary adapter; copy memberships remain training-only.
+
+
+Algorithm S1: R-MED phase update
+Require: Phase-representation set Xt and expert state Et−1
+Ensure: Updated state Et, primary assignments, and copy memberships
+1: Compute active radii and rref; initialize residual set Rt ←∅
+2: for each x ∈Xt in stream order do
+3:
+Compute At(x)
+4:
+if At(x)̸ = ∅then
+5:
+Select the primary expert by the size-regularized score and add eligible training-only copies
+6:
+else
+7:
+Add x to Rt
+8:
+end if
+9: end for
+10: Recursively split Rt with deterministic spherical two-means
+11: if Et−1 = ∅then
+12:
+Accept every terminal candidate with at least mnew rows
+13:
+if none is accepted then
+14:
+initialize one expert from the largest residual group
+15:
+end if
+16: else
+17:
+Open each terminal candidate satisfying the minimum-size and MDL-opening tests
+18: end if
+19: Force-assign rejected residual rows to the nearest available expert as train-only records
+20: Update centers, radius moments, primary counts, and deployment states from non-forced primary rows; record auxiliary
+train-only memberships separately
+21: return Et and assignments
+The backbone-specific R-MED parameters used by this
+implementation are collected in Table S6.
+Table S6: Backbone-specific R-MED parameter settings.
+Backbone
+γ/λsize
+mnew/mdeploy
+Qwen3-4B
+1.25 / 0.75
+150 / 150
+Phi-4-mini
+2.00 / 0.25
+300 / 300
+Llama-3.2-3B 0.75 / 1.00
+200 / 200
+Common values are β = 0.25, Rcold = 0.25, Rmin = 0.02,
+Rmax = 0.8, copy margin max(0.15rref, 0.01), copy center
+weight 0, no explicit copy cap, and at most 8 spherical two-means
+iterations.
+C
+Experimental Protocol
+Table S7 lists the feature-extraction layers, and Table S8
+specifies the representation extraction. For each backbone,
+the R-MED profile was selected on validation data and held
+fixed across the embedding and all bypass positions.
+Table S7: SLED-LoRA bypass layers by backbone and
+stream protocol.
+Protocol
+Backbone
+Representation
+B3T2
+Qwen3-4B
+Bypass L29
+B3T2
+Phi-4-mini
+Bypass L31
+B3T2
+Llama-3.2-3B
+Bypass L23
+B1T0
+Qwen3-4B
+Bypass L27
+B19T0
+Qwen3-4B
+Bypass L27
+B3T2
+Qwen3-0.6B
+Bypass L19
+B3T2
+Qwen3-1.7B
+Bypass L22
+B3T2
+Qwen3-8B
+Bypass L23
+Each expert adapter is updated in ascending phase order.
+Adapter parameters persist between phases, while the opti-
+mizer and scheduler are recreated for each phase. A phase
+update uses only rows assigned in that phase, including con-
+fident primary rows, copied rows, and forced train-only rows;
+no cumulative replay pool is used.
+The training target is the correct option letter followed by
+EOS, with prompt-token labels masked. At evaluation, the
+first token of each valid option letter is scored from the final
+prompt-token logits. We normalize over valid choices and
+select the most probable option.
+
+
+Table S8: Bypass-feature extraction configuration.
+Feature setting
+Value
+Backbone state
+Frozen
+Input
+Multiple-choice prompt
+Maximum length
+2048
+Compute / stored precision
+bfloat16 / float16
+Token aggregation
+Mean pooling
+Pre-clustering processing
+L2 normalization
+Bypass Lℓ
+Feed embeddings directly to block ℓ;
+pool its output
+C.1
+Baseline adaptations
+Table S9 specifies the baselines’ supervision and routing sig-
+nals. TrueLabel is a label-informed oracle reference. AnySSR
+retains its analytic router, MoA uses phase/domain rout-
+ing, and HMoRA retains its learned hierarchical router
+with future-expert masking during continual updates. Under
+B1T0, phase identity coincides with the arriving class. Under
+joint B19T0, class-specific baselines use 19 class adapters,
+whereas HMoRA jointly trains 19 learned experts. In the
+joint setting, MoA uses the same hard metadata-class par-
+tition and routing as TrueLabel. SLED-LoRA receives no
+metadata-label assignment target in any protocol.
+Table S9: Exact protocol adaptations used for the retained baseline comparisons.
+Method
+B3T2
+B1T0
+B19T0
+Base
+Frozen backbone without an adapter.
+TrueLabel
+One adapter per metadata class with
+oracle class routing.
+One class per phase; oracle class rout-
+ing.
+Nineteen class adapters with oracle
+routing.
+AnySSR
+Phase adapter bank with an analytic
+RLS router, updated in phase order.
+Incremental phase adapters; phase
+identity coincides with the current
+class.
+Nineteen class adapters with a learned
+class router.
+MoA
+Phase/domain routing over the re-
+tained phase-adapter bank.
+Incremental phase/domain routing.
+Hard metadata-class routing over the
+same 19 class-adapter bank.
+HMoRA
+Nineteen hierarchical experts, fu-
+ture experts masked, top-1 routing,
+phase-ordered updates.
+Incremental top-1 hierarchical rout-
+ing.
+Nineteen experts trained jointly with
+top-2 routing.
+SLED-LoRA
+R-MED constructs the persistent expert library without metadata-label assignment targets; adapters are trained
+in phase order from the discovered primary, copy, and forced memberships.
+D
+Diagnostic Metrics
+For primary cluster IDs C and metadata labels Y , normalized
+mutual information is
+NMI(C, Y ) =
+I(C; Y )
+[H(C) + H(Y )]/2.
+(D.1)
+We learn the cluster-to-label mapping from training assign-
+ments by Hungarian matching (Kuhn 1955) and freeze it
+for test. An unmatched cluster takes its training-set majority
+label.
+Balanced accuracy averages recall across the 19 labels:
+bAcc = 1
+19
+19
+X
+c=1
+TPc
+Nc
+.
+(D.2)
+For mapped balanced accuracy, predictions use the frozen
+mapping above. For 19-NN label-vote balanced accuracy,
+each example is classified by a vote over its 19 nearest other
+representations in the same split (leave-one-out). These di-
+agnostics do not supply metadata to R-MED or its inference
+router.
+Same-label pair recall uses all training memberships, in-
+cluding copies. A pair is recovered when its two samples
+share a metadata label and at least one expert membership,
+as defined in the main text.

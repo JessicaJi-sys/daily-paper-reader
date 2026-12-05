@@ -1,0 +1,2061 @@
+Grouped Mixture-of-Experts
+Chao Wang*, Tao Zhou*, Jiaqi Zhang†, Han Lu, Yuwei Jiang, Mingliang Zhang
+Hong Liu, Chang Lu, Weilin Cai, Gang Liu, Bole Zhou, Tao Li, Ge Li
+Yipeng Mei, Yifan Lu, Xue Wang, Peng Pei, Yuchen Xie, Xunliang Cai
+Meituan LongCat Team
+ABSTRACT
+Fine-grained expert segmentation has become a cornerstone of modern mixture-of-experts (MoE)
+architectures. Extending this design along an orthogonal dimension, we introduce Grouped Mixture-
+of-Experts (GMOE), which projects the hidden state into multiple low-dimensional groups, each
+with an independent router and dedicated expert pool, before merging their outputs back into the
+residual stream. To integrate this grouped architecture into established fine-grained MoE training
+recipes, we develop a training-aligned parameterization that enables their reuse without additional
+hyperparameter tuning. Together, the architecture and its tailored parameterization improve sparsity
+scaling at a constant active-compute budget. Power-law fits indicate that fine-grained MoE requires
+approximately 1.79× GMOE’s sparsity ratio to achieve the same validation loss. Scaling up to 69B
+parameters, GMOE outperforms its fine-grained baseline on all 13 benchmarks after 5T training
+tokens and surpasses LatentMoE on 10 of 13 benchmarks after 1.4T tokens. At the systems level,
+placing each group’s expert pool on a single rank under expert parallelism keeps dispatch and combine
+local, eliminating routing-dependent workload imbalance across ranks, while kernel optimizations
+further accelerate local execution. Collectively, these results demonstrate that GMOE improves both
+model performance and distributed training efficiency.
+xt ∈Rd
+Router
+∑
+MoE(xt)
+···
+1
+2
+N
+dffn
+d
+(a) Standard MoE
+top-K of N experts
+xt ∈Rd
+Router
+∑
+MoE(xt)
+···
+1
+2
+mN
+dffn/m
+d
+(b) Fine-grained MoE
+top-mK of mN experts
+xt ∈Rd
+Wproj
+input
+projection
+RMSNorm
+Group 1
+Group 2
+Group G
+RG
+∑
+···
+1
+2
+mN
+˜zt,1
+˜zt,2
+˜zt,G
+···
+yt,1
+yt,2
+yt,G
+···
+split
+concat
+dffn/m
+dsub = d/G
+Wmerge
+merge
+projection
+GMoE(xt)
+(c) GMOE
+G groups; top-mK of mN per group
+token data
+routing choice
+selected
+unselected
+Figure 1: Architectural comparison. (a) Standard MoE selects the top-K of N experts of shape d →dffn →d.
+(b) Fine-grained MoE [Dai et al., 2024] partitions the intermediate dimension by m, yielding mN experts of shape
+d →dffn/m →d and activating the top-mK at matched FLOPs. (c) GMOE projects and normalizes each token with
+Wproj and RMSNorm, then splits it into G subspaces of width dsub = d/G. Each has its own router and experts of
+shape dsub →dffn/m →dsub, giving GmN experts with GmK activated per token. Group outputs are concatenated
+and merged by Wmerge. Only group G is expanded; each P denotes routing-weighted aggregation.
+*Equal contribution.
+†Corresponding author: zhangjiaqi39@meituan.com.
+arXiv:2611.36205v1  [cs.LG]  26 Nov 2026
+
+
+Grouped Mixture-of-Experts
+Contents
+1
+Introduction
+3
+2
+Related Work
+3
+3
+Preliminaries
+4
+4
+Grouped Mixture-of-Experts
+5
+4.1
+Grouped Routing Architecture . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+5
+4.2
+Training-Aligned Parameterization . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+5
+4.3
+Load-Balancing Calibration under Grouping . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+6
+5
+Experiments
+7
+5.1
+Design Choices in GMOE
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+7
+5.1.1
+Training Alignment and Load-Balancing Calibration . . . . . . . . . . . . . . . . . . . . . .
+7
+5.1.2
+Subspace Projections . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+8
+5.2
+Effect of Grouping on Sparsity Scaling . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+9
+5.3
+Large-scale Pre-Training . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+11
+6
+Analysis
+12
+6.1
+Do Grouping Gains Come Solely from Finer Granularity? . . . . . . . . . . . . . . . . . . . . . . . .
+12
+6.2
+Where Does the Grouping Advantage Come From? . . . . . . . . . . . . . . . . . . . . . . . . . . .
+13
+6.3
+How Does Group Count Affect Quality and Efficiency? . . . . . . . . . . . . . . . . . . . . . . . . .
+14
+7
+System Optimization
+14
+7.1
+Expert Parallelism with Group-Local Placement and Routing-Independent Communication . . . . . .
+15
+7.2
+Fused MoE Kernels with Static Buffers
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+15
+7.3
+End-to-End Training Efficiency . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+16
+8
+Conclusion
+16
+A Update Alignment and the Choice of Forward Scaling
+18
+B
+Cross-Group Similarity and Routing Neighbors
+19
+C Distributed Execution of a GMoE Layer
+19
+D Communication Volume Accounting
+22
+E
+Detailed Model Specifications and Hyperparameters
+23
+2
+
+
+Grouped Mixture-of-Experts
+1
+Introduction
+Scaling remains the most reliable driver of progress in large language models (LLMs). For dense Transformers,
+jointly scaling model size and training data leads to consistent performance gains, as demonstrated by the Chinchilla
+study [Hoffmann et al., 2022]. Sparse mixture-of-experts (MoE) [Shazeer et al., 2017, Fedus et al., 2022, Zoph et al.,
+2022] opens a complementary scaling dimension through sparsity, increasing the total number of experts while activating
+only a subset for each token. On top of this standard sparse recipe, DeepSeekMoE [Dai et al., 2024] introduced a further
+architectural dimension: fine-graining the experts. Starting from N experts with K activated per token, it partitions
+each expert’s FFN intermediate dimension by a factor m, yielding mN smaller experts and activating mK per token.
+At a matched routed-expert FFN compute budget, this expands the combinations of activated experts and supports finer
+specialization. This fine-grained recipe has since become the dominant design for open-source MoE LLMs.
+While fine-graining narrows the FFN intermediate dimension, each expert still processes the full hidden representation.
+In this report, we introduce Grouped Mixture-of-Experts (GMOE), which adds hidden-space grouping as an orthogonal
+architectural scaling dimension. A GMOE layer linearly projects each token representation, stabilizes its scale via
+inner normalization, and splits the projected state into G equal-width subspaces. Each subspace is processed by an
+independent fine-grained MoE with its own router and expert pool. Every token is processed across all G groups, with
+expert selection performed independently within each group. The group outputs are concatenated and merged back into
+the residual stream (Figure 1).
+Closely related to our work, Multi-Head LatentMoE (MH-LatentMoE) [Cui et al., 2026], which extends Latent-
+MoE [Elango et al., 2026], approaches a structurally similar multi-head latent routing layer from a systems-efficiency
+perspective, proposing Head Parallel and IO-aware kernels to reduce communication overhead and enable deterministic
+execution. Our work instead investigates hidden-space grouping as an orthogonal architectural dimension for fine-
+grained MoE, introducing training-aligned parameterization and load-balancing calibration to make this dimension
+effective in practice. Building on this formulation, we characterize sparsity scaling and the representation dynamics
+underlying the grouping advantage, and validate these gains through 5T-token pre-training at the 69B-parameter scale
+(3.8B activated). On the systems side, we pair group-local expert placement with FP8 kernel fusion and static-buffer
+execution, evaluating end-to-end training efficiency at the 69B scale.
+In summary, our main contributions are threefold:
+• GMoE Architecture and Training Alignment. We introduce GMOE, which adds hidden-space grouping as an
+orthogonal architectural dimension. Alongside this design, we develop a training-aligned parameterization and
+load-balancing calibration to reuse fine-grained MoE training recipes without additional hyperparameter tuning.
+• Scaling Behavior and Modeling Benefits. We study the sparsity scaling of GMOE over a 16× sparsity sweep. Power-
+law fits indicate that fine-grained MoE requires approximately 1.79× GMOE’s sparsity ratio to achieve the same
+validation loss. Scaling up to 69B parameters, GMOE outperforms the fine-grained baseline on all 13 benchmarks
+after 5T tokens and surpasses LatentMoE on 10 of 13 benchmarks after 1.4T tokens. Further representation analysis
+reveals that, despite operating on a shared hidden state, groups diverge in their routing behavior and contribute
+non-redundant updates to the residual stream.
+• Systems Optimization for Balanced Large-Scale Training. By aligning expert parallelism with the group layout,
+we place each group’s complete expert pool on a single rank, keeping dispatch and combine local. Each rank receives
+an equal number of subspace tokens, with fixed-volume cross-rank communication independent of routing decisions.
+To further reduce local execution overhead, we pair this layout with FP8 kernel fusion and static-buffer execution,
+enabling efficient end-to-end training at the 69B scale.
+2
+Related Work
+Fine-grained MoE.
+Sparse MoE architectures increase total model capacity while activating only a subset of
+experts for each token [Fedus et al., 2022, Lepikhin et al., 2021]. DeepSeekMoE [Dai et al., 2024] increases routing
+granularity by reducing the expert intermediate width and expanding the expert pool, a design adopted in subsequent
+models [DeepSeek-AI, 2024, Qwen Team, 2025, Kimi Team, 2025, GLM-5 Team, 2026]. GMOE extends fine-graining
+to the hidden-space dimension, increasing the total number of experts and enabling richer combinations through
+independent routing across groups.
+Latent-Space MoE.
+LatentMoE [Elango et al., 2026] projects token representations into a shared low-dimensional
+latent space for routed-expert computation and communication, while retaining routing in the original hidden space.
+Building on LatentMoE, MH-LatentMoE [Cui et al., 2026] introduces multiple latent heads with independent routers
+and expert pools. GMOE shares the independently routed subspace structure of MH-LatentMoE, with an emphasis
+3
+
+
+Grouped Mixture-of-Experts
+on training-aligned parameterization for reusing fine-grained MoE training recipes and on sparsity scaling behavior,
+complemented by large-scale model validation.
+Load Balancing and Distributed Execution.
+Auxiliary load-balancing losses encourage uniform expert utilization
+in sparse MoE [Fedus et al., 2022], while auxiliary-loss-free methods adjust expert selection via dynamically updated
+routing biases [Wang et al., 2024a]. Kimi K3 [Kimi Team, 2026] introduces Quantile Balancing, deriving these bias
+updates from routing-score margin quantiles. Even with router-level balancing, dynamic selection can still induce
+transient workload skew and variable traffic across expert-parallel ranks. At the systems level, Kimi K3’s MoonEP
+addresses this via online planning and dynamic expert replication, whereas MH-LatentMoE [Cui et al., 2026] and
+GMOE take a structural approach. Hosting each group’s complete expert pool on a single rank keeps dispatch and
+combine local, yielding equal per-rank input token counts and routing-independent communication under equal input
+partitions. GMOE’s grouped expert placement complements MoonEP: when an expert group spans multiple ranks, our
+implementation applies MoonEP within each group, confining planning and expert migration to that group’s ranks.
+3
+Preliminaries
+Consider a single Mixture-of-Experts (MoE) layer applied after the multi-head attention block. Let xt ∈Rd denote the
+d-dimensional hidden representation of the t-th token entering the MoE module.
+Standard MoE formulation.
+A conventional sparse MoE layer activates K of N routed experts for each token and
+computes its output as follows:
+MoE(xt) =
+N
+X
+i=1
+gi FFNi(xt),
+(1)
+S(xt) =
+TopK
+j∈{1,...,N}
+ R(xt)j, K
+
+,
+gi =
+R(xt)i,
+i ∈S(xt),
+0,
+otherwise.
+(2)
+Here, TopK(·, K) returns the indices of the K highest-scoring experts. The function FFNi(·) denotes the i-th expert
+network parameterized with an intermediate hidden dimension dffn, and R : Rd →RN represents the routing function
+(typically a softmax-normalized linear projection) that computes the token-to-expert affinity scores. To prevent routing
+collapse, the optimization objective is conventionally augmented with an auxiliary load-balancing loss [Fedus et al.,
+2022]. For a batch or sequence of T tokens, it is mathematically formulated as:
+Laux = γ N
+N
+X
+i=1
+fiPi,
+where
+fi = 1
+T
+T
+X
+t=1
+I
+
+i ∈S(xt)
+	
+,
+Pi = 1
+T
+T
+X
+t=1
+R(xt)i,
+(3)
+where S(xt) denotes the set of K selected expert indices for token xt, I{·} is the indicator function, fi is the dispatch
+fraction for expert i over T tokens, Pi is its average routing probability, and γ scales the auxiliary loss.
+Standard fine-grained MoE.
+The fine-grained MoE architecture [Dai et al., 2024] introduces a structural degree of
+freedom by segmenting the intermediate hidden dimension of each expert by a factor m. This partition yields mN
+finer-grained experts, each operating with a proportionally reduced intermediate dimension of dffn/m. To strictly
+preserve the computational budget (FLOPs) of the standard MoE paradigm, the routing mechanism correspondingly
+activates mK finer experts per token. Following DeepSeek-V3 [DeepSeek-AI, 2024] and LongCat-Flash [Meituan
+LongCat Team, 2025], the routing formulation incorporates an additive load balancing bias term bj [Wang et al., 2024a]:
+MoE(xt) =
+N ′
+X
+i=1
+gi FFNi(xt),
+(4)
+S(xt) =
+TopK
+j∈{1,...,N ′}
+ R(xt)j + bj, k′
+,
+gi =
+R(xt)i,
+i ∈S(xt),
+0,
+otherwise.
+(5)
+The quantities N ′ ≡mN and k′ ≡mK denote the total number of routed experts and the number selected per token in
+fine-grained MoE. We omit the Ns always-on shared experts, which operate independently of routing.
+4
+
+
+Grouped Mixture-of-Experts
+4
+Grouped Mixture-of-Experts
+4.1
+Grouped Routing Architecture
+Grouped Mixture-of-Experts (GMOE) extends standard fine-grained MoE by introducing an orthogonal architectural
+dimension: the group count G. Each group retains the fine-grained MoE routing configuration of N ′ experts and k′
+selections per token, with the fine-graining factor m unchanged. Across the layer, this yields GN ′ routed experts and
+Gk′ expert selections per token. Architecturally, as illustrated in Figure 1, GMOE deploys G parallel instantiations
+of the fine-grained MoE. Each per-group expert operates on a partitioned subspace of dimension dsub = d/G while
+maintaining the original intermediate capacity of dffn/m. Specifically, activating Gk′ experts per token exactly matches
+the routed-expert FLOPs of the ungrouped counterpart, with additional computation from the input projection Wproj
+and merge projection Wmerge.
+Input projection and split.
+Following the multi-head attention idiom, we mix features with the input projection
+Wproj, apply RMSNorm to stabilize the subspace scale, and partition into G contiguous chunks:
+zt = RMSNorm(Wproj xt) ,
+Wproj ∈Rd×d,
+zt =
+
+zt,1; zt,2; . . . ; zt,G
+
+, zt,g ∈Rdsub.
+(6)
+Independent per-group routing and expert computation.
+We apply forward scaling to each subspace input, yielding
+˜zt,g =
+√
+Gzt,g. Group g owns its own softmax router Rg : Rdsub →RN ′, its own fine-grained expert set {FFNg,i}N′
+i=1
+(each with intermediate dimension dffn/m) and its own auxiliary-loss-free bias {bg,i}N ′
+i=1. Its output is
+Sg(xt) =
+TopK
+j∈{1,...,N ′}
+ Rg(˜zt,g)j + bg,j, k′
+,
+gg,i =
+Rg(˜zt,g)i,
+i ∈Sg(xt),
+0,
+otherwise,
+(7)
+yt,g =
+N′
+X
+i=1
+gg,i FFNg,i(˜zt,g) .
+(8)
+Merge projection and residual.
+The group outputs are concatenated back into a d-dimensional vector, mapped
+through the merge projection Wmerge, and combined with the shared experts:
+GMoE(xt) = Wmerge
+
+yt,1; . . . ; yt,G
+
++
+Ns
+X
+i=1
+FFNshared
+i
+(xt) ,
+Wmerge ∈Rd×d.
+(9)
+4.2
+Training-Aligned Parameterization
+Grouping reduces the fan-in of the router and expert gate/up projections from d to d/G and introduces an additional
+merge projection. We introduce a training-aligned parameterization that compensates for these changes while retaining
+the fine-grained baseline’s training hyperparameters.
+Using the (a, b, c)-parameterization framework underlying maximal update parameterization (µP) [Yang and Hu, 2021,
+Everett et al., 2024], we express the scaling of the router and expert gate/up projections relative to the fine-grained
+baseline as
+h = GaWzt,g,
+σinit = Gbσbase,
+η = Gcηbase.
+(10)
+For each projection, W denotes the trainable weight matrix and h its pre-activation output. We denote the entrywise
+initialization standard deviation by σinit and the learning rate by η. The exponents a, b, c control forward, initialization,
+and learning-rate scaling, respectively. The parameterization combines three components:
+• Input-scale normalization. The input projection Wproj changes the scale of the normalized hidden representation.
+We apply inner RMSNorm before splitting, as in (6), to normalize the projected representation. At initialization,
+each group input zt,g has approximately unit per-coordinate second moment, matching the input-scale reference of
+the fine-grained baseline.
+• Forward scaling for reduced fan-in. At initialization, assume independent zero-mean weight entries that are
+independent of the normalized inputs. The pre-activation RMS relative to the baseline is
+RMS(h(0))
+RMS(hbase(0)) = Ga+b−1/2.
+(11)
+Without scaling, retaining the baseline initialization reduces this scale by G−1/2. Restoring the step-zero scale
+requires a + b = 1/2, which can be satisfied either by initialization-only scaling (0, 1/2, 0) or by forward scaling
+5
+
+
+Grouped Mixture-of-Experts
+(1/2, 0, 0). GMOE adopts forward scaling, multiplying each group input by
+√
+G while retaining the baseline
+initialization and learning rate, because it also compensates for parameter-induced updates as analyzed below. The
+expert down projection retains fan-in dffn/m, so its initial output scale is preserved when its input scale is matched.
+• Variance-preserving merge initialization. The concatenated group outputs yt = [yt,1; . . . ; yt,G] are mapped back
+to the residual stream by Wmerge ∈Rd×d. We initialize its entries independently with zero mean and variance 1/d.
+With aligned per-coordinate second moments E[y2
+t,j] = σ2
+y, independence of the merge weights and their inputs
+gives
+E
+
+(Wmergeyt)2
+k
+
+=
+d
+X
+j=1
+1
+d σ2
+y = σ2
+y.
+(12)
+This preserves the initial output variance through the merge projection and maintains the scale of the routed-expert
+contribution to the residual stream.
+Update scaling under a shared learning rate.
+The forward multiplier also enters output changes induced by weight
+updates. Writing z = zt,g, a single-step change decomposes as
+∆h = Ga ∆Wz + W∆z + ∆W∆z
+
+.
+(13)
+Here, GaW∆z propagates upstream representation changes through the current weights without reflecting updates to
+W itself. By contrast, ∆hW ≜Ga∆Wz isolates the direct effect of updating W on the current input, and the cross
+term Ga∆W∆z carries the same Ga∆W factor. We therefore examine ∆hW to compare the direct effects of weight
+updates under forward scaling and initialization scaling.
+Under Adam with negligible stabilizer ϵ, gradient normalization gives an entrywise update scale RMS(∆W) ≍η =
+Gcηbase. Let α ∈[1/2, 1] describe how the contraction ∆Wz scales with fan-in at matched entrywise scales, ranging
+from uncorrelated accumulation to coherent alignment [Everett et al., 2024]. The baseline-relative update scale is
+RMS(∆hW )
+RMS(∆hW,base) ≍Ga+c−α.
+(14)
+For GMOE, (a, b, c) = (1/2, 0, 0) gives ∆hW =
+√
+G ∆Wz and a relative scale of G1/2−α. This ratio ranges from 1
+to G−1/2 as α increases from 1/2 to 1. Table 1 compares parameterizations at the same learning rate. Initialization-
+only scaling (0, 1/2, 0) matches the step-zero pre-activations but leaves the direct update ratio at G−α, illustrating the
+additional role of forward scaling in parameter-induced updates. Furthermore, measurements along the initialization-only
+trajectory show that update alignment shifts toward the square-root accumulation regime during training (Appendix A),
+supporting our choice of
+√
+G rather than G for forward scaling.
+Table 1: Scaling factors and resulting initialization and update scales relative to the fine-grained baseline. Update ranges
+correspond to α ∈[1/2, 1].
+Parameterization
+Scaling factors
+Resulting scales
+Forward Ga
+Init. std. Gb
+LR Gc
+Initial h
+Update ∆hW
+Unscaled (w/o
+√
+G)
+1
+1
+1
+G−1/2
+G−α
+∈[G−1, G−1/2]
+Init-only scaling
+1
+√
+G
+1
+1
+G−α
+∈[G−1, G−1/2]
+GMOE (forward
+√
+G)
+√
+G
+1
+1
+1
+G1/2−α ∈[G−1/2, 1]
+4.3
+Load-Balancing Calibration under Grouping
+The architectural partitioning into G subspaces inherently alters the relative scale of the gradient signals reaching the
+per-group routers. In this section, we analyze the backward pass dynamics at initialization to derive the recalibration
+factor required for the auxiliary load-balancing coefficient.
+LM gradient attenuation.
+The language modeling (LM) objective reaches the per-group router through the backward
+pass of the merge projection. Let ∇GMoE(xt)LLM be the upstream gradient, which preserves its per-coordinate variance
+σ2
+g at initialization due to the variance-preserving initialization of Wmerge (Section 4.2). The gradient with respect to
+the pre-merged group output yt,g ∈Rdsub is simply the corresponding chunk of W ⊤
+merge∇GMoE(xt)LLM.
+6
+
+
+Grouped Mixture-of-Experts
+For a fixed token t, write p(g)
+i
+= Rg(˜zt,g)i and e(g)
+i
+= FFNg,i(˜zt,g), suppressing the token index. The LM gradient
+applied to the routing probability p(g)
+i
+is the inner product between this local gradient flow and the expert’s forward
+activation e(g)
+i
+∈Rdsub:
+∂LLM
+∂p(g)
+i
+=
+dsub
+X
+k=1
+ ∇yt,gLLM
+
+k · e(g)
+i,k.
+(15)
+Under the standard analytical assumption that initialization yields zero-mean, uncorrelated forward activations and
+backward gradients, the variance of this inner product scales linearly with the subspace dimensionality dsub. Con-
+sequently, the expected standard deviation of the LM gradient flowing into the router shrinks by a factor of 1/
+√
+G
+compared to the standard d-dimensional baseline:
+E
+∇pL(GMoE)
+LM
+
+E
+∇pL(base)
+LM
+
+=
+√dsub
+√
+d
+=
+1
+√
+G
+.
+(16)
+LB gradient invariance.
+We sum the auxiliary load-balancing losses across groups, using the same coefficient for
+each group. The gradient derived from the classical auxiliary load-balancing loss, Laux = γN ′ PG
+g=1
+PN′
+i=1 f (g)
+i
+P (g)
+i
+,
+acts directly on the routing distribution. Because the
+√
+G input scaling described in Section 4.2 restores the pre-softmax
+logits to the expected statistical range of the ungrouped baseline at initialization, both the discrete routing frequencies
+f (g)
+i
+and the continuous probabilities P (g)
+i
+maintain their initial distributions. Thus, the expected magnitude of the
+auxiliary gradient remains independent of the spatial group count G:
+∂Laux
+∂p(g)
+i
+∝γ.
+(17)
+Coefficient recalibration.
+Because the LM signal attenuates by 1/
+√
+G at initialization while the auxiliary signal
+remains static, the load-balancing penalty becomes implicitly
+√
+G times stronger relative to the primary learning
+objective in GMOE. Recent empirical studies on large-scale MoE training highlight that router stability fundamentally
+depends on the gradient norm ratio between the auxiliary load-balancing loss and the language modeling loss [Meituan
+LongCat Team, 2025]. If left uncalibrated, the relatively amplified load-balancing gradient would overwhelm the LM
+signal, forcing the router to distribute tokens uniformly regardless of the context and severely degrading conditional
+computation capabilities. To restore the optimization dynamics and preserve the baseline initial gradient norm ratio, the
+auxiliary coefficient must be explicitly scaled down by this identical factor:
+γGMoE = γbase
+√
+G
+.
+(18)
+Compatibility with auxiliary-loss-free balancing.
+Auxiliary-loss-free balancing [Wang et al., 2024a] updates the
+per-expert routing biases bg,i within each group using observed expert loads. These biases modify the scores used
+for top-k′ selection in Eq. (7) without introducing auxiliary balancing gradients, so the gradient-based coefficient
+recalibration above does not apply to their updates. The training-aligned parameterization in Section 4.2 restores the
+initial router-logit scale, while each group retains the baseline expert count N ′ and selection budget k′, providing a
+consistent scale reference for the additive routing biases. With this alignment, we reuse the baseline bias update rate
+without rescaling.
+5
+Experiments
+5.1
+Design Choices in GMOE
+We validate the alignment mechanisms and projection design of GMOE at a scale of 500M activated and 10.5B total
+parameters (G=8).
+5.1.1
+Training Alignment and Load-Balancing Calibration
+We first empirically validate the two alignment mechanisms introduced in Section 4, which share the primary goal of
+aligning GMOE with the standard fine-grained MoE to enable seamless, zero-cost hyperparameter transfer. Specifically,
+the training-aligned parameterization (Section 4.2) addresses both initialization and update scales, while the auxiliary-
+loss recalibration (Section 4.3) aligns the load-balancing strength with the grouped routing dynamics.
+7
+
+
+Grouped Mixture-of-Experts
+20
+40
+60
+80
+100
+Tokens (B)
+1.8
+1.9
+2.0
+2.1
+2.2
+2.3
+Training Loss
+GMoE (all three)
+w/o inner RMSNorm
+w/o √G scaling
+w/o merge-init
+w/o all three
+85
+90
+95
+100
+105
+110
+1.800
+1.825
+1.850
+1.875
+(a) Training-alignment ablation.
+20
+40
+60
+80
+100
+Tokens (B)
+1.8
+1.9
+2.0
+2.1
+2.2
+2.3
+Training Loss
+Fine-grained MoE, γ = 10−3 (opt)
+GMoE, γ = 10−3
+GMoE, γ = 10−4
+GMoE, γ = 3 × 10−4
+85
+90
+95
+100
+105
+110
+1.80
+1.82
+1.84
+(b) Auxiliary-loss recalibration ablation.
+Figure 2: Validating the design choices on GMOE with G=8 (500M activated, 10.5B total parameters). (a) Training-
+alignment ablation: the full alignment stays below every ablated variant, and removing all three choices yields the
+highest training loss. (b) Auxiliary-loss recalibration ablation: γ=3×10−4 reduces LM loss relative to directly reusing
+the baseline coefficient 10−3 and achieves a comparable loss to 10−4. All curves are EMA-smoothed.
+Training-alignment ablation.
+We remove the three components of the training-aligned parameterization individually
+and jointly. Table 2 reports training loss and validation loss at a matched 110B-token budget, and Figure 2a shows
+the corresponding training-loss trajectories. Removing any single component degrades both metrics, and disabling all
+three is the worst. Among the individual removals, the
+√
+G forward scaling matters most. The full alignment achieves
+the best training and validation losses. Replacing
+√
+G forward scaling with initialization-only scaling increases both
+training and validation loss despite matching the initial activation scale. The resulting losses nearly match those of the
+variant without
+√
+G scaling in Table 2 (Appendix A).
+Table 2: Ablation of the training-alignment design choices in GMOE.
+Variant
+Training loss ↓
+Validation loss ↓
+GMOE
+1.802
+2.940
+w/o inner RMSNorm
+1.809
+2.952
+w/o
+√
+G scaling
+1.827
+2.972
+w/o merge initialization
+1.806
+2.944
+w/o all three
+1.834
+2.978
+Figure 3 compares activation scales across the alignment ablations early in training. With all three components, the
+RMS of router logits, expert down-projection inputs, and merged MoE outputs remains close to the fine-grained baseline
+across all eight layers. Removing inner RMSNorm suppresses all three scales. Removing the
+√
+G forward scaling
+reduces router-logit RMS to 0.354 of the complete configuration, consistent with 1/
+√
+8. Removing merge initialization
+largely preserves the first two scales while substantially reducing the merged-output RMS. These observations illustrate
+how the three components jointly align router logits, expert activations, and merged outputs with the fine-grained
+baseline.
+Auxiliary-loss recalibration.
+Section 4.3 derives the recalibration γGMoE = γbase/
+√
+G. For G=8 and the optimal
+baseline coefficient γbase = 10−3, we use γ = 3×10−4. To validate this calibration, we compare it with direct
+transfer of the baseline coefficient and a further reduction to 10−4, testing whether a weaker auxiliary penalty provides
+additional benefits. As shown in Figure 2b, the calibrated coefficient achieves lower LM loss than direct transfer and
+matches 10−4 while maintaining stronger load-balancing regularization. We also compare expert-level load balance
+between the baseline and GMOE after auxiliary-loss recalibration, using maximal violation (MaxVio) [Wang et al.,
+2024a]. Figure 4 shows lower group-averaged MaxVio for GMOE than for the baseline across all eight layers. We
+hypothesize that separate routing subspaces reduce competition among heterogeneous token features, making expert
+utilization easier to balance even with a smaller auxiliary-loss coefficient.
+5.1.2
+Subspace Projections
+Compared with fine-grained MoE, GMOE introduces an input projection Wproj and a merge projection Wmerge, raising
+the question of whether its gains can be attributed to the additional parameters. We construct two parameter-matched
+8
+
+
+Grouped Mixture-of-Experts
+10
+−1
+10
+0
+RMS / fine-grained baseline
+Fine-grained MoE
+GMoE (all three)
+w/o inner RMSNorm
+w/o √G scaling
+w/o merge-init
+w/o all three
+(a) Router logits
+10
+−2
+10
+−1
+10
+0
+RMS / fine-grained baseline
+(b) Expert down-projection input
+10
+−3
+10
+−2
+10
+−1
+10
+0
+RMS / fine-grained baseline
+(c) Merged MoE output
+Individual layer
+Median across layers
+Figure 3: Coordinate check of activation scales under training-alignment ablations (G = 8) at training step 20. RMS
+statistics are normalized by the fine-grained baseline at the same layer. Circles show individual layers, and diamonds
+show the median across eight layers. Group-level statistics are averaged across groups before normalization. MoE
+outputs are measured before adding the shared-expert output and the residual.
+0
+2
+4
+6
+Layer 1
+Layer 2
+Layer 3
+Layer 4
+0
+50
+100
+0
+2
+4
+6
+Layer 5
+0
+50
+100
+Layer 6
+0
+50
+100
+Layer 7
+0
+50
+100
+Layer 8
+Tokens (B)
+MaxVio
+Fine-grained MoE, γ=10−3
+GMoE, γ=3×10−4
+Figure 4: Expert-level load balance after auxiliary-loss recalibration. For GMOE, the line shows the mean of group-wise
+MaxVio and the shading spans the minimum and maximum across groups.
+fine-grained MoE variants: one adds the same input and merge projections, and the other widens the shared experts.
+GMOE achieves lower training and validation losses than both parameter-matched variants (Table 3).
+We further investigate whether the projection parameter count can be reduced by sharing the input projection, merge
+projection, or both across groups. Sharing the input projection gives all groups the same projected representation,
+while sharing the merge projection maps their expert outputs back to the residual space through a common projection.
+Each sharing variant increases training and validation loss, with merge-projection sharing causing a larger increase
+than input-projection sharing. Sharing both yields a similar result to sharing the merge projection alone. These results
+support retaining group-specific mappings both into the routing subspaces and back to the residual space.
+All GMOE variants in Table 3 use the recalibrated auxiliary-loss coefficient.
+5.2
+Effect of Grouping on Sparsity Scaling
+Sparse MoE can increase total model capacity by expanding the routed-expert pool while keeping the number and size
+of activated experts fixed. This provides a sparsity-scaling dimension at a constant routed-expert compute budget. We
+quantify sparsity as the ratio of total to activated routed experts, s = N ′/k′. In GMOE, each group retains N ′ experts
+and selects k′ per token, giving GN ′ total experts and Gk′ selections across the layer. The sparsity ratio therefore
+remains s = N ′/k′, providing a common basis for comparing the scaling behavior of fine-grained MoE and GMOE.
+At the same sparsity ratio, GMOE offers a larger space of expert combinations through independent routing across
+groups. By partitioning routing across representational subspaces, this grouped architecture allows routers to capture
+differentiated semantic perspectives and produce complementary expert updates. Motivated by this, we evaluate whether
+grouping improves sparsity scaling compared with fine-grained MoE at the same routed-expert compute budget.
+9
+
+
+Grouped Mixture-of-Experts
+Table 3: Ablation of the projection design in GMOE.
+Variant
+Training loss ↓
+Validation loss ↓
+GMOE
+1.794
+2.930
+Fine-grained MoE
+1.820
+2.958
+Parameter-Matched Baselines
+Fine-grained MoE + projections
+1.829
+2.972
+Fine-grained MoE + wider shared experts
+1.819
+2.957
+Projection sharing within GMOE
+GMOE + shared input projection
+1.799
+2.940
+GMOE + shared merge projection
+1.803
+2.947
+GMOE + shared input/merge projections
+1.804
+2.947
+Experimental setup.
+We build a controlled scaling suite following the LongCat-Flash [Meituan LongCat Team,
+2025] recipe with MLA attention, SwiGLU experts, RMSNorm, RoPE, and ScMoE routing placement. To isolate the
+effect of sparsity scaling, we hold the activated parameter budget (∼500M) and active expert count (k′ = 6) fixed and
+sweep the expert-count configuration N ′ ∈{128, 256, 512, 1024, 2048}, increasing the total parameter count from
+3.07B to 37.04B. All GMOE models in this sweep use G = 4 (Table 4).
+Table 4: Configuration of the sparsity-scaling suite. All models are trained with ∼500M activated parameters.
+L∗
+Hidden
+Head
+N ′
+k′
+d†
+e
+Batch‡
+LR
+Tokens
+Scan Values
+10
+1536
+16
+varies
+6
+384
+512
+4×10−4
+250B
+N ′ ∈{128, 256, 512, 1024, 2048},
+Total Params ∈{3.07, 5.33, 9.86, 18.92, 37.04}B
+∗L denotes the number of shortcut layers.
+† de = dffn/m denotes the expert intermediate dimension.
+‡ All models were trained
+with a context length of 8192.
+Grouping improves sparsity scaling.
+Figure 5 plots validation loss across the five sparsity levels. GMOE improves
+loss at every displayed scale, with absolute reductions of 0.025 to 0.031 nats across models with 3.07B to 37.04B total
+parameters. The two trajectories have similar slopes, while GMOE consistently achieves lower loss.
+128
+256
+512
+1024
+2048
+2.8
+2.85
+2.9
+2.95
+3
+1.79×
+Expert count N ′ (per group for GMoE)
+Validation Loss
+Fine-grained MoE: L = 3.152s−0.017
+GMoE: L = 3.121s−0.017
+21.3
+42.7
+85.3
+170.7
+341.3
+Sparsity s
+Figure 5: Sparsity scaling curves for GMOE. GMOE consistently outperforms fine-grained MoE across all sparsity
+levels. The fitted curves indicate that fine-grained MoE requires approximately 1.79× the sparsity to achieve the same
+validation loss.
+The fitted curves are Lbase(s) = 3.152s−0.017 and LGMoE(s) = 3.121s−0.017 (Figure 5). Thus, fine-grained MoE
+requires approximately 1.79× the sparsity of GMOE to achieve the same validation loss:
+sbase
+sGMoE
+=
+3.152
+3.121
+1/0.017
+≈1.79.
+(19)
+10
+
+
+Grouped Mixture-of-Experts
+5.3
+Large-scale Pre-Training
+Training setup.
+The fine-grained baseline follows the LongCat-Flash-Lite backbone [Liu et al., 2026] with 14
+shortcut layers and MLA attention. Each MoE module contains 256 FFN experts and 128 zero-experts, with 12 experts
+selected per token. We construct GMOE-69B by replacing these modules with the grouped architecture in Section 4,
+using G = 4. The model has 69B total parameters and 3.8B activated parameters per token. The N-gram embedding
+contributes 31.4B parameters, accounting for ∼46% of the total parameter budget. We pre-train GMOE-69B and the
+fine-grained baseline on a 5.0T-token corpus at a sequence length of 8192, using identical optimizer configurations,
+learning rate schedules, batch-size ramp-up, and data mixtures (Appendix E).
+Base model evaluation.
+As illustrated in Figure 6, GMOE-69B maintains a strictly lower pre-training loss than the
+fine-grained baseline across the entire training trajectory. Beyond the 1T token mark, GMOE maintains a persistent loss
+advantage over the fine-grained baseline.
+0
+1
+2
+3
+4
+5
+Tokens (T)
+1.1
+1.2
+1.3
+1.4
+1.5
+1.6
+1.7
+Training Loss
+Fine-grained MoE
+GMoE
+Figure 6: LM loss vs. consumed tokens for GMOE-69B and the fine-grained baseline. Curves are EMA-smoothed.
+Both runs share the same optimizer, data mixture, and training schedule. The loss drop coincides with a scheduled
+batch-size increase.
+To assess downstream performance we evaluate both checkpoints on benchmarks spanning three areas:
+• General: MMLU [Hendrycks et al., 2021a], MMLU-Pro [Wang et al., 2024b], GPQA-Diamond [Rein et al., 2024],
+BBH [Suzgun et al., 2023], HellaSwag [Zellers et al., 2019].
+• Math & Code: GSM8K [Cobbe et al., 2021], MGSM [Shi et al., 2022], MATH [Hendrycks et al., 2021b],
+CMATH [Wei et al., 2023], HumanEval+ [Liu et al., 2023], MBPP+ [Liu et al., 2023].
+• Chinese: C-Eval [Huang et al., 2023], CMMLU [Li et al., 2023].
+We use the same evaluation settings across models and pre-training stages, with shot counts reported alongside the
+results. MMLU-Pro, GSM8K, MGSM, MATH, and CMATH use chain-of-thought prompting.
+Table 5 reports the comparison at 5T pre-training tokens. GMOE-69B improves over the fine-grained baseline on
+all thirteen benchmarks, with the largest gains concentrated in mathematical reasoning (GSM8K +5.46, MGSM
++4.50), code generation (HumanEval+ +4.27), graduate-level reasoning (GPQA-Diamond +5.62), and commonsense
+reasoning (HellaSwag +5.50), together with consistent gains on English knowledge (MMLU +3.46, MMLU-Pro
++4.43, BBH +3.65) and Chinese knowledge (C-Eval +3.35, CMMLU +2.83).
+Comparison with LatentMoE.
+Both LatentMoE [Elango et al., 2026] and GMOE decouple the representation width
+processed by experts from the residual dimension d. LatentMoE achieves this through a shared latent space of width
+ℓ= d/ρ, while retaining a single router on the original hidden representation. The reduced width lowers computation
+per expert, allowing the expert count and top-k to increase by a factor of ρ. GMOE instead partitions the projected
+representation into multiple subspaces, each with its own router and expert pool, enabling different subspaces to select
+their expert combinations independently.
+11
+
+
+Grouped Mixture-of-Experts
+Table 5: Base-model comparison between GMOE-69B and the fine-grained baseline at 5T pre-training tokens. Best
+per-row results are bolded.
+Benchmark
+# Shots
+Fine-grained-69B@5T
+GMOE-69B@5T
+General
+MMLU
+5
+70.90
+74.36
+MMLU-Pro
+5
+43.21
+47.64
+GPQA-Diamond
+5
+30.34
+35.96
+BBH
+5
+49.10
+52.75
+HellaSwag
+5
+62.50
+68.00
+Math & Code
+GSM8K
+5
+67.44
+72.90
+MGSM
+8
+58.50
+63.00
+MATH
+5
+29.22
+30.68
+CMATH
+5
+76.97
+77.31
+HumanEval+
+3
+55.49
+59.76
+MBPP+
+3
+57.41
+60.05
+Chinese
+C-Eval
+5
+76.11
+79.46
+CMMLU
+5
+77.35
+80.18
+We train a LatentMoE-69B variant using the same backbone, data mixture, and training schedule, and compare both
+models at ∼1.4T tokens. As shown in Table 6, GMOE-69B achieves superior performance on 10 out of 13 benchmarks,
+with notable improvements in commonsense reasoning (HellaSwag +6.50), code generation (HumanEval+ +4.88),
+Chinese knowledge (C-Eval +2.95), and mathematics (GSM8K +2.77).
+Table 6: Comparison between GMOE-69B and LatentMoE-69B at ∼1.4T pre-training tokens, both after the same
+pre-training recipe. Best per-row results are bolded.
+Benchmark
+# Shots
+LatentMoE-69B@1.4T
+GMOE-69B@1.4T
+General
+MMLU
+5
+68.82
+69.53
+MMLU-Pro
+5
+39.18
+40.04
+GPQA-Diamond
+5
+26.97
+27.53
+BBH
+5
+46.69
+46.44
+HellaSwag
+5
+50.00
+56.50
+Math & Code
+GSM8K
+5
+59.89
+62.66
+MGSM
+8
+53.80
+53.30
+MATH
+5
+22.48
+20.64
+CMATH
+5
+71.86
+73.54
+HumanEval+
+3
+42.68
+47.56
+MBPP+
+3
+56.35
+57.14
+Chinese
+C-Eval
+5
+72.36
+75.31
+CMMLU
+5
+74.99
+76.03
+6
+Analysis
+6.1
+Do Grouping Gains Come Solely from Finer Granularity?
+Fine-grained MoE architectures scale routing granularity and combinatorial expressivity by segmenting the FFN
+intermediate dimension while having each expert process the full hidden state via a single router. A foundational
+question arises regarding GMOE: is hidden-space grouping merely another way to achieve finer expert granularity, or
+does it introduce a distinct structural advantage?
+To isolate the structural effect of hidden-space grouping from FFN fine-graining, we conduct a controlled experiment
+under matched routed-expert capacity. For GMOE, we use the N ′ = 128, G = 4 configuration from Section 5.2. In
+contrast, the fine-grained baseline retains the monolithic 1536-dimensional space and employs a single router to select
+24 of 512 experts, compressing the intermediate width of each expert to 96. Aggregating over the entire layer, both
+designs instantiate exactly 512 total experts, conditionally activate 24 experts per token, and match both the parameter
+count and GEMM FLOPs of the routed experts.
+12
+
+
+Grouped Mixture-of-Experts
+0
+50
+100
+150
+200
+250
+Tokens (B)
+1.6
+1.7
+1.8
+1.9
+2.0
+2.1
+Training Loss
+Fine-grained MoE
+GMoE
+0
+50
+100
+150
+200
+250
+Tokens (B)
+2.95
+3.00
+3.05
+3.10
+3.15
+3.20
+3.25
+3.30
+Validation loss
+Fine-grained MoE
+GMoE
+Figure 7: Comparison of GMOE and fine-grained MoE at matched routing granularity. Both models use 512 routed
+experts and activate 24 per token, with matched routed-expert parameters and GEMM FLOPs. GMOE achieves lower
+training loss (left) and validation loss (right).
+As illustrated in Figure 7, GMOE establishes a distinct advantage early in training and maintains a strictly lower training
+and validation loss. These results show that hidden-space grouping provides modeling benefits beyond further FFN
+fine-graining, even when the total and activated expert counts are matched.
+6.2
+Where Does the Grouping Advantage Come From?
+We examine the source of the grouping advantage using the four-group GMOE-69B model introduced in Section 5.3.
+We characterize the mechanism of GMOE across three computational stages: determining whether Wproj yields
+overlapping or disjoint group representations, examining how independent routers make distinct routing decisions from
+group-specific projections of a shared token representation, and assessing whether the resulting expert updates are
+complementary or redundant.
+Overlapping Group Representations.
+Although Wproj splits the projected representation into G contiguous chunks,
+it does not isolate semantic information into strictly disjoint subspaces. Each group constructs its representation from
+the complete hidden state, producing overlapping views of the same token. We quantify this using linear centered kernel
+alignment (CKA) [Kornblith et al., 2019], which compares the centered pairwise token similarity matrices induced by
+two representations (Appendix B). A value of 1 indicates identical token geometry and 0 indicates no shared linear
+structure. As summarized in Table 7, the group inputs exhibit high cross-group CKA (0.816), confirming that Wproj
+produces overlapping, group-specific views of the same token rather than disjoint feature slices.
+Table 7: Cross-group geometry throughout the GMOE computation. The reported values represent the mean pairwise
+linear CKA across all layers, evaluated on 50,000 validation-set tokens.
+Stage
+Cross-group CKA
+Interpretation
+Group representations
+0.816
+Shared token geometry
+Routing weights
+0.365
+Differentiated routing
+Group outputs
+0.092
+Distinct residual updates
+Group-Specific Routing.
+Despite their similar input geometries, the groups exhibit a sharp divergence in their token-
+routing behaviors. For routing CKA, each token is represented by its sparse top-k′ routing-weight vector, normalized to
+sum to one over the selected experts. The cross-group CKA of the routing weights drops significantly to 0.365 (Table 7),
+revealing substantially different token-to-expert routing preferences. Table 8 qualitatively illustrates these distinct
+semantic perspectives using seven anchor tokens. For the token “government”, the four groups cluster neighbors based
+on broad societal contexts (“social”, “military”), institutional structures (“congress”, “council”), policy content (“law”,
+“drug”), and political processes (“political”, “vote”). These localized neighborhoods (defined formally in Appendix B)
+effectively expose complementary facets of a single underlying concept.
+Cross-Group Complementarity.
+After projection back to the shared residual space, the group outputs exhibit a
+cross-group CKA of 0.092 (Table 7), substantially lower than that of the group inputs. Thus, the groups transform
+overlapping input representations into residual updates with distinct token geometries. Consistent with this observation,
+sharing the merge projection causes a larger loss increase than sharing the input projection (Section 5.1.2), supporting
+13
+
+
+Grouped Mixture-of-Experts
+Table 8: Examples of routing views learned by different groups in GMOE-69B.
+Anchor
+Group 0
+Group 1
+Group 2
+Group 3
+government
+social, military,
+economic
+congress, council,
+committee
+law, drug,
+policy
+political, vote,
+campaign
+language
+word, name,
+term
+text, music,
+letters
+culture, history,
+religion
+nature, mental,
+ideas
+number
+kinds, types,
+amount
+series, parts,
+pieces
+two, three,
+thousands
+rate, average,
+value
+written
+write, published,
+quoted
+taught, spoke,
+learned
+reading, stories,
+translation
+story, speech,
+manuscript
+new
+old, previous,
+fresh
+real, best,
+perfect
+build, built,
+create
+changing, change,
+reform
+电力系统
+控制系统、监控系统、
+物联网
+电力设备、电气设备、
+自动化设备
+电气工程、土木工程、
+建筑工程
+电网、发电厂、
+变电站
+经济
+物质、大气、
+地域
+市场经济、历史、
+人生
+社会效益、管理水平、
+经济效益
+经济发展、资源、
+土地资源
+group-specific mappings back to the residual space. Collectively, these observations characterize GMOE through shared
+input geometry, differentiated routing, and complementary outputs.
+6.3
+How Does Group Count Affect Quality and Efficiency?
+Having examined how grouping enables differentiated routing and produces complementary outputs, we next study how
+the group count G affects validation quality and local execution efficiency. Building on the recipe from Section 5.2, we
+sweep model widths d ∈{768, 1536, 2304, 3072} and group counts G ∈{1, 2, 4, 8, 16}. With the per-group expert
+count N ′ = 128, top-k′ = 6, and expert intermediate width de = d/4 held fixed within each width, varying G changes
+the subspace width d/G and the number of independent routers while preserving the total routed-expert parameter
+count and core FFN FLOPs per token.
+2.76
+2.88
+3.00
+3.12
+3.24
+0
+20
+40
+60
+80
+100
+G = 1
+G = 2
+G = 4
+G = 8
+G = 16
+G = 1
+G = 2
+G = 4
+G = 8
+G = 16
+G = 1
+G = 2
+G = 4
+G = 8
+G = 16
+G = 1
+G = 2
+G = 4
+G = 8
+G = 16
+Validation loss (lower is better)
+Relative FP8 utilization∗(% of G = 1)
+d = 3072
+d = 2304
+d = 1536
+d = 768
+Solid segments: within-width Pareto frontier. Dashed segments: dominated continuation.
+∗Relative FP8 utilization is useful expert GEMM FLOPs divided by local MoE forward time, normalized to G = 1 at each width. Timings use CUDA
+Graph replay and exclude input and merge projections and cross-rank communication.
+Figure 8: Validation loss and relative FP8 utilization across group counts.
+Figure 8 shows that the loss-minimizing group count shifts toward larger values as model width increases. At the
+same time, quality gains diminish beyond moderate group counts, and further grouping can increase validation loss in
+narrower models. Meanwhile, relative FP8 utilization declines as G increases, despite unchanged routed-expert GEMM
+FLOPs. At d = 3072, further grouping beyond G = 4 yields only small quality gains at this training budget, while
+substantially reducing local execution efficiency under our benchmark conditions. These results inform our choice of
+G = 4 for GMOE-69B, balancing validation quality against local execution efficiency.
+7
+System Optimization
+GMOE provides a structural boundary for expert routing dynamism: every input token is processed by every group,
+while expert selection is confined to each group’s independent pool. For a fixed input batch, all groups receive the
+14
+
+
+Grouped Mixture-of-Experts
+same number of subspace tokens and select the same number of experts per token, yielding equal and fixed numbers of
+token–expert assignments. We exploit this structure by placing each group on a single device under expert parallelism
+(EP), balancing assignments across devices and eliminating routing-dependent dispatch/combine communication. We
+further optimize FP8 expert computation through kernel fusion and intra-kernel pipelining, and exploit fixed device-level
+input shapes to simplify CUDA Graph capture and replay.
+7.1
+Expert Parallelism with Group-Local Placement and Routing-Independent Communication
+The G × N ′ routed experts in GMOE can be evenly distributed across EP ranks using expert parallelism. Under
+group-distributed placement, with EP > G and G dividing EP, each group’s expert pool spans EP/G ranks. Routing
+decisions then affect both per-rank workloads and intra-group dispatch/combine all-to-allv communication. We adopt
+group-local placement with EP = G, placing each group’s complete expert pool on a single rank. This placement
+yields equal assignment counts across ranks and keeps dispatch and combine local, eliminating routing-dependent
+variable-size token communication between ranks.
+The remaining token communication follows the fixed group layout. Before routing, an equal-partition all-to-all,
+sp2hp (sequence-to-hidden-partition layout conversion), delivers subspace representations to their assigned ranks,
+converting each rank’s input from [S, d] to [GS, d/G], where S is the input token count per rank. After local expert
+computation, hp2sp reverses this layout conversion. Appendices C and D detail the (DP, CP) rank mapping and
+cross-rank communication volumes, respectively.
+We evaluate group-local placement against group-distributed placement using the same trained four-group GMOE
+with d = 3072, fixed real inputs, and identical routing decisions on eight GPUs. With expert data parallelism (EDP),
+EP4/EDP2 places one complete group on each rank with two expert-data-parallel replicas per group, whereas EP8/EDP1
+splits each group across two ranks. Figure 9(a,b) shows that group-local placement reduces the module’s combined
+forward and backward time from 37.327 to 30.232 ms (19.0%), while the separately measured NVLink send volume
+decreases from 928.273 to 144.021 MiB per GPU (84.5%). These savings come at the cost of storing twice as many
+expert parameters per rank, trading memory for local expert execution.
+EP8/EDP1
+EP4/EDP2
+0
+10
+20
+30
+40
+Fwd. + bwd. time (ms)
+37.327
+30.232
+(a) Expert placement (8 GPUs)
+EP8/EDP1
+EP4/EDP2
+0
+250
+500
+750
+1000
+Sent data (MiB / GPU)
+928.273
+144.021
+(b) NVLink traffic (8 GPUs)
+Default
+Optimized
+0
+10
+20
+30
+Fwd. + bwd. time (ms)
+29.782
+7.243
+(c) Local execution (4 GPUs)
+Figure 9: System performance of GMOE. Group-local placement reduces module runtime and NVLink traffic on
+eight GPUs (a,b). With group-local placement, local execution optimization accelerates the module on four GPUs (c).
+Timings cover the full forward and backward passes of the module.
+7.2
+Fused MoE Kernels with Static Buffers
+Compared with fine-grained MoE, GMOE activates more experts with narrower input and output dimensions but
+unchanged intermediate width. This preserves the total expert GEMM FLOPs per token while increasing the intermediate
+activation volume and elementwise SwiGLU work, which can limit hardware utilization. We address these challenges
+by optimizing the FP8 expert computation through kernel fusion and intra-kernel pipelining. Kernel fusion reduces
+intermediate memory traffic and launch overhead, while multistage pipelining overlaps asynchronous data loads with
+computation to improve utilization of CUDA cores and Tensor Cores. Our implementation incorporates GEMM
+components adapted from DeepGEMM [Zhao et al., 2025]. Given fixed device-level input shapes, we use fixed-capacity
+buffers and GPU-resident routing metadata to handle local expert assignments. This simplifies CUDA Graph capture
+and replay of the forward and backward passes under expert parallelism.
+To measure local execution gains under group-local placement, we compare the default and optimized implementations
+on four GPUs, using the same configuration. Figure 9(c) shows a reduction in the module’s combined forward and
+backward time from 29.782 to 7.243 ms, a 4.11× speedup. Separately measured forward time decreases from 10.206
+to 2.748 ms and backward time from 19.613 to 4.515 ms.
+15
+
+
+Grouped Mixture-of-Experts
+7.3
+End-to-End Training Efficiency
+To assess the impact on complete training updates, we benchmark GMOE-69B from random initialization on 8, 16, and
+64 GPUs, with a global batch size of 1024 and a sequence length of 8192. On eight GPUs, the default and optimized
+implementations are interleaved within the same GPU allocation. We report the median step time over steps 6 to
+12 from two runs. Table 9 shows that the optimized implementation reduces eight-GPU step time from 76.296 to
+42.716 seconds, a 1.79× speedup over the default GMOE implementation, with throughput increasing from 109.95k to
+196.38k tokens/s. At larger GPU counts, the optimized implementation reaches 383.23k and 1380.48k tokens/s on 16
+and 64 GPUs, respectively, demonstrating efficient multi-GPU scaling.
+Table 9: Training efficiency of GMOE-69B.
+GPUs
+Implementation
+Step time (s)
+Throughput (k tokens/s)
+8
+Default
+76.296
+109.95
+8
+Optimized
+42.716
+196.38
+16
+Optimized
+21.889
+383.23
+64
+Optimized
+6.077
+1380.48
+8
+Conclusion
+In this work, we systematically investigate hidden-space grouping as an architectural and systems dimension for
+fine-grained MoE architectures through GMOE. We address the fundamental training dynamics of grouped architectures
+by developing a training-aligned parameterization and load-balancing calibration, enabling zero-cost hyperparameter
+transfer from standard fine-grained baselines. Empirically, fine-grained MoE requires approximately 1.79× higher
+sparsity to match GMOE’s validation loss, and GMOE-69B outperforms its fine-grained baseline across all 13
+downstream benchmarks after 5T tokens while surpassing LatentMoE on 10 of 13 benchmarks after 1.4T tokens. At the
+systems level, aligning expert parallelism with the group layout (EP = G) keeps routing and expert computation local
+to each rank, eliminating intra-group dispatch and combine collectives while removing routing-dependent cross-rank
+token imbalances. Overall, these results establish GMOE as an effective and scalable design principle, bridging model
+capacity and distributed execution efficiency for next-generation sparse architectures.
+References
+Karl Cobbe, Vineet Kosaraju, Mohammad Bavarian, Mark Chen, Heewoo Jun, Lukasz Kaiser, Matthias Plappert, Jerry
+Tworek, Jacob Hilton, Reiichiro Nakano, Christopher Hesse, and John Schulman. Training verifiers to solve math
+word problems. arXiv preprint arXiv:2110.14168, 2021.
+Chenwei Cui, Rockwell Jackson, Benjamin Joseph Herrera, Ana María Tárano, and Hannah Kerner. Multi-Head
+LatentMoE and Head Parallel: Communication-efficient and deterministic MoE parallelism.
+arXiv preprint
+arXiv:2602.04870, 2026.
+Damai Dai, Chengqi Deng, Chenggang Zhao, et al. DeepSeekMoE: Towards ultimate expert specialization in mixture-
+of-experts language models. In Annual Meeting of the Association for Computational Linguistics (ACL), 2024.
+DeepSeek-AI. DeepSeek-V3 technical report. arXiv preprint arXiv:2412.19437, 2024.
+Venmugil Elango, Nidhi Bhatia, Roger Waleffe, Rasoul Shafipour, Tomer Asida, Abhinav Khattar, Nave Assaf,
+Maximilian Golub, Joey Guman, Tiyasa Mitra, Ritchie Zhao, Ritika Borkar, Ran Zilberstein, Mostofa Patwary,
+Mohammad Shoeybi, and Bita Rouhani. LatentMoE: Toward optimal accuracy per FLOP and parameter in mixture
+of experts. arXiv preprint arXiv:2601.18089, 2026.
+Katie E. Everett, Lechao Xiao, Mitchell Wortsman, Alexander A. Alemi, Roman Novak, Peter J. Liu, Izzeddin Gur,
+Jascha Sohl-Dickstein, Leslie Pack Kaelbling, Jaehoon Lee, and Jeffrey Pennington. Scaling exponents across
+parameterizations and optimizers. In Proceedings of the 41st International Conference on Machine Learning,
+volume 235 of Proceedings of Machine Learning Research, pages 12666–12700. PMLR, 2024. URL https:
+//proceedings.mlr.press/v235/everett24a.html.
+William Fedus, Barret Zoph, and Noam Shazeer. Switch transformers: Scaling to trillion parameter models with simple
+and efficient sparsity. Journal of Machine Learning Research (JMLR), 2022.
+GLM-5 Team. GLM-5: From vibe coding to agentic engineering. arXiv preprint arXiv:2602.15763, 2026.
+Dan Hendrycks, Collin Burns, Steven Basart, Andy Zou, Mantas Mazeika, Dawn Song, and Jacob Steinhardt. Measuring
+massive multitask language understanding. In International Conference on Learning Representations (ICLR), 2021a.
+16
+
+
+Grouped Mixture-of-Experts
+Dan Hendrycks, Collin Burns, Saurav Kadavath, Akul Arora, Steven Basart, Eric Tang, Dawn Song, and Jacob
+Steinhardt. Measuring mathematical problem solving with the MATH dataset. arXiv preprint arXiv:2103.03874,
+2021b.
+Jordan Hoffmann, Sebastian Borgeaud, Arthur Mensch, et al. Training compute-optimal large language models. In
+Advances in Neural Information Processing Systems (NeurIPS), 2022.
+Yuzhen Huang, Yuzhuo Bai, Zhihao Zhu, Junlei Zhang, Jinghan Zhang, Tangjun Su, Junteng Liu, Chuancheng Lv,
+Yikai Zhang, Jiayi Lei, Yao Fu, Maosong Sun, and Junxian He. C-Eval: A multi-level multi-discipline Chinese
+evaluation suite for foundation models. In Advances in Neural Information Processing Systems (NeurIPS), 2023.
+Kimi Team. Kimi K2: Open agentic intelligence. arXiv preprint arXiv:2507.20534, 2025.
+Kimi Team. Kimi K3: Open frontier intelligence. arXiv preprint arXiv:2607.24653, 2026.
+Simon Kornblith, Mohammad Norouzi, Honglak Lee, and Geoffrey Hinton. Similarity of neural network representations
+revisited. In Proceedings of the 36th International Conference on Machine Learning, volume 97, pages 3519–3529.
+PMLR, 2019. URL https://proceedings.mlr.press/v97/kornblith19a.html.
+Dmitry Lepikhin, HyoukJoong Lee, Yuanzhong Xu, et al. GShard: Scaling giant models with conditional computation
+and automatic sharding. In International Conference on Learning Representations (ICLR), 2021.
+Haonan Li, Yixuan Zhang, Fajri Koto, Yifei Yang, Hai Zhao, Yeyun Gong, Nan Duan, and Timothy Baldwin. CMMLU:
+Measuring massive multitask language understanding in Chinese. arXiv preprint arXiv:2306.09212, 2023.
+Hong Liu, Jiaqi Zhang, Chao Wang, Xing Hu, Linkun Lyu, Jiaqi Sun, Xurui Yang, Bo Wang, Fengcun Li, Yulei Qian,
+Lingtong Si, Yerui Sun, Rumei Li, Peng Pei, Yuchen Xie, and Xunliang Cai. Scaling embeddings outperforms
+scaling experts in language models. Technical report, Meituan LongCat Team, 2026. arXiv:2601.21204.
+Jiawei Liu, Chunqiu Steven Xia, Yuyao Wang, and Lingming Zhang. Is your code generated by ChatGPT really correct?
+Rigorous evaluation of large language models for code generation. In Advances in Neural Information Processing
+Systems (NeurIPS), volume 36, pages 21558–21572, 2023.
+Meituan LongCat Team. LongCat-Flash technical report. arXiv preprint arXiv:2509.01322, 2025.
+Qwen Team. Qwen3 technical report. arXiv preprint arXiv:2505.09388, 2025.
+David Rein, Betty Li Hou, Asa Cooper Stickland, Jackson Petty, Richard Yuanzhe Pang, Julien Dirani, Julian Michael,
+and Samuel R. Bowman. GPQA: A graduate-level Google-proof Q&A benchmark. In Conference on Language
+Modeling (COLM), 2024.
+Noam Shazeer, Azalia Mirhoseini, Krzysztof Maziarz, Andy Davis, Quoc Le, Geoffrey Hinton, and Jeff Dean.
+Outrageously large neural networks: The sparsely-gated mixture-of-experts layer. In International Conference on
+Learning Representations (ICLR), 2017.
+Freda Shi, Mirac Suzgun, Markus Freitag, Xuezhi Wang, Suraj Srivats, Soroush Vosoughi, Hyung Won Chung, Yi Tay,
+Sebastian Ruder, Denny Zhou, et al. Language models are multilingual chain-of-thought reasoners. arXiv preprint
+arXiv:2210.03057, 2022.
+Mirac Suzgun, Nathan Scales, Nathanael Schärli, Sebastian Gehrmann, Yi Tay, Hyung Won Chung, Aakanksha
+Chowdhery, Quoc V. Le, Ed H. Chi, Denny Zhou, and Jason Wei. Challenging BIG-Bench tasks and whether
+chain-of-thought can solve them. In Findings of the Association for Computational Linguistics (ACL Findings), 2023.
+Lean Wang et al. Auxiliary-loss-free load balancing strategy for mixture-of-experts. arXiv preprint arXiv:2408.15664,
+2024a.
+Yubo Wang, Xueguang Ma, Ge Zhang, Yuansheng Ni, Abhranil Chandra, Shiguang Guo, Weiming Ren, Aaran
+Arulraj, Xuan He, Ziyan Jiang, Tianle Li, Max Ku, Kai Wang, Alex Zhuang, Rongqi Fan, Xiang Yue, and Wenhu
+Chen. MMLU-Pro: A more robust and challenging multi-task language understanding benchmark. arXiv preprint
+arXiv:2406.01574, 2024b.
+Tianwen Wei, Jian Luan, Wei Liu, Shuang Dong, and Bin Wang. CMATH: Can your language model pass Chinese
+elementary school math test? arXiv preprint arXiv:2306.16636, 2023.
+Greg Yang and Edward J. Hu. Tensor programs IV: Feature learning in infinite-width neural networks. In Proceedings of
+the 38th International Conference on Machine Learning, volume 139 of Proceedings of Machine Learning Research,
+pages 11727–11737. PMLR, 2021. URL https://proceedings.mlr.press/v139/yang21c.html.
+Rowan Zellers, Ari Holtzman, Yonatan Bisk, Ali Farhadi, and Yejin Choi. HellaSwag: Can a machine really finish
+your sentence? In Proceedings of the 57th Annual Meeting of the Association for Computational Linguistics, pages
+4791–4800, 2019.
+17
+
+
+Grouped Mixture-of-Experts
+Chenggang Zhao, Zhean Xu, Liang Zhao, Jiashi Li, Chenhao Xu, Anyi Xu, Shengyu Liu, Kexing Zhou, and Kuai Yu.
+DeepGEMM: Clean and efficient BLAS kernel library on GPU. https://github.com/deepseek-ai/DeepGEMM,
+2025.
+Barret Zoph, Irwan Bello, Sameer Kumar, et al. ST-MoE: Designing stable and transferable sparse expert models. arXiv
+preprint arXiv:2202.08906, 2022.
+A
+Update Alignment and the Choice of Forward Scaling
+Initialization-matched reference.
+Both initialization-only scaling (0, 1/2, 0) and forward scaling (1/2, 0, 0) satisfy
+a + b = 1/2 and restore the step-zero scale. To isolate how forward scaling compensates for parameter-induced updates
+during training, we compare GMOE against the initialization-only variant under the setup of Section 5.1.1, using the
+latter as a reference for diagnosing update accumulation.
+Update alignment.
+Adapting the finite-size log-alignment diagnostic of Everett et al. [2024] to a single-step parameter
+update ∆W, we compute
+bα = logdsub
+
+RMS(∆Wz)
+RMS(∆W) RMS(z)
+
+,
+(20)
+where z is held fixed at its pre-update value. We measure routers and sampled expert gate/up projections across layers
+and groups.
+0
+20
+40
+60
+80
+100
+0.5
+0.6
+0.7
+0.8
+0.9
+1.0
+Router
+0
+20
+40
+60
+80
+100
+Expert gate
+0
+20
+40
+60
+80
+100
+Expert up
+Training tokens (B)
+Update alignment ̂α
+Figure 10: Update alignment along the initialization-only trajectory. Lines show medians and shaded bands show the
+10th to 90th percentiles across layers, groups, and sampled experts. Dotted lines mark bα = 1/2 and 1.
+Implications for forward scaling.
+Within the scaling model of Eq. (14), matching the direct update scale at an
+unchanged learning rate (c = 0) requires a = α. The fully aligned case α = 1 therefore suggests a forward multiplier
+G, paired with b = −1/2 to preserve the initial activation scale. Figure 10 shows that the measured alignment shifts
+from near full alignment toward the square-root accumulation regime as training progresses. In the same scaling model,
+√
+G forward scaling yields G1/2−α, whereas G forward scaling yields G1−α and amplifies the direct update relative
+to the baseline when α < 1. Together with the loss comparison in Figure 11, the observed partial alignment supports
+(a, b, c) = (1/2, 0, 0), which retains the baseline initialization and learning rate while compensating for the attenuated
+updates of the initialization-only reference.
+Training performance.
+Figure 11 compares the two parameterizations through 110B training tokens. Initialization-
+only scaling consistently yields higher training loss than GMOE with forward scaling. At the same evaluation step as
+Table 2, its training and validation losses are 1.827 and 2.970, compared with 1.802 and 2.940 for GMOE (Table 10).
+Matching the initial activation scale alone therefore does not recover the training performance of forward scaling.
+Table 10: Comparison with initialization-only scaling.
+Variant
+Training loss ↓
+Validation loss ↓
+GMOE
+1.802
+2.940
+Init-only scaling
+1.827
+2.970
+18
+
+
+Grouped Mixture-of-Experts
+20
+40
+60
+80
+100
+Tokens (B)
+1.8
+1.9
+2.0
+2.1
+2.2
+2.3
+Training Loss
+GMoE
+Init-only scaling
+85
+90
+95
+100
+105
+110
+1.80
+1.82
+1.84
+1.86
+1.88
+Figure 11: Forward scaling versus initialization-only scaling. GMOE achieves lower training loss throughout the
+displayed interval. Curves are EMA-smoothed, and the inset enlarges the final training phase.
+B
+Cross-Group Similarity and Routing Neighbors
+Linear CKA.
+We measure cross-group similarity using linear centered kernel alignment (CKA) [Kornblith et al.,
+2019]. Let X ∈RT ×p and Y ∈RT ×q contain the representations of the same T tokens from two groups. After
+subtracting the mean of each feature across tokens, we obtain e
+X and eY and compute
+CKA(X, Y ) =
+∥e
+X⊤eY ∥2
+F
+∥e
+X⊤e
+X∥F ∥eY ⊤eY ∥F
+,
+(21)
+where ∥·∥F denotes the Frobenius norm. We apply this measure to group inputs, routing weights, and group outputs
+projected back to the shared residual space. For routing weights, each row is a sparse top-k′ vector with zero entries for
+unselected experts, and selected weights normalized to sum to one. Each comparison uses 50,000 validation-set tokens.
+We average CKA over the six unordered pairs of the four groups within each layer, then average the layer-level values
+to obtain the results in Table 7.
+Routing neighbors.
+To identify the routing neighbors of an anchor token a within a specific group g (as presented in
+Table 8), we first compute its group-specific routing prototype. Let rg(xi) denote the complete routing weight vector for
+the i-th occurrence of the token in the corpus. We average the L1-normalized routing weights over all Na occurrences
+of the token and apply L2 normalization to obtain the prototype pg(a):
+¯rg(a) = 1
+Na
+X
+i: xi=a
+rg(xi)
+∥rg(xi)∥1
+,
+pg(a) =
+¯rg(a)
+∥¯rg(a)∥2
+.
+(22)
+Routing similarity between anchor a and candidate b is the cosine similarity of their prototypes:
+sg(a, b) = pg(a)⊤pg(b).
+(23)
+Finally, the routing neighbors of a in group g are defined as the top-k tokens that maximize this similarity:
+N k
+g (a) = TopK
+b̸=a
+sg(a, b).
+(24)
+Intuitively, these neighbors are not necessarily words with high embedding cosine similarity, nor are they simply
+frequently co-occurring words in the text. Rather, they are tokens that consistently trigger similar expert-selection
+patterns within a specific group’s representational subspace.
+C
+Distributed Execution of a GMoE Layer
+Figure 12 summarizes the distributed execution described in Section 7.1, including the cross-group layout conversions
+and the routing and expert computation within each group.
+19
+
+
+Grouped Mixture-of-Experts
+Layout conversion.
+Before sp2hp, each rank holds S tokens with full d-dimensional features. The normalized
+projection is split into G feature chunks, and a cross-group all-to-all delivers each chunk to its assigned rank. Each rank
+then holds GS tokens of width dsub = d/G. After local or intra-group expert execution, hp2sp reverses this exchange
+and restores the [S, d] layout before the merge projection.
+xt
+Wproj
+inner RMSNorm
+sp2hp all-to-all
+cross-group EP group, size G
+[S, d]
+Independent group computation
+routerg →top-k′ →expertsg in dsub
+dispatch / combine: all-to-all inside each
+intra-group EP group (size EP/G)
+[G·S, dsub]
+×G
+hp2sp all-to-all
+cross-group EP group, size G
+Wmerge (d × d)
+output
+[S, d]
+Figure 12: Data flow of a GMOE layer (Section 7.1, notation as in the text). The subspace split and its inverse are each
+realized by one all-to-all over the cross-group expert-parallel group (blue). Routing and expert computation proceed
+independently within each subspace (orange), including the intra-group dispatch/combine all-to-alls.
+Device-grid mapping.
+Which ranks exchange tokens in sp2hp depends on how the EP domain is laid out on the
+(DP, CP) device grid. In our implementation TP = 1 and CP divides EP, so an EP domain always spans EP/CP
+consecutive DP rows, numbered DP-major (the CP index varies fastest). Let r ∈{0, . . . , EP −1} denote a rank’s local
+index within the EP domain, and let w = EP/G be the stride between consecutive members of a cross-group EP group.
+The members of rank r’s cross-group EP group have local indices rj = (r mod w) + jw for j = 0, . . . , G −1. Their
+grid coordinates within the EP domain are (dp, cp) =
+ ⌊rj/CP⌋, rj mod CP
+
+. Two patterns matter in practice. If
+w < CP, the stride proceeds along the CP axis and wraps into the next DP row: with DP=2, CP=4, EP=8, G=4
+(w=2), rank 0’s group-0 slice gathers tokens from (dp0,cp0), (dp0,cp2), (dp1,cp0) and (dp1,cp2) (Figure 13a). If CP
+divides w, the stride proceeds along the DP axis at a fixed CP position: with DP=4, CP=2, EP=8, G=2 (w=4), rank
+0 gathers from (dp0,cp0) and (dp2,cp0) (Figure 13b). The physical locality (intra- vs. inter-node) of the sp2hp/hp2sp
+traffic changes with the layout, and its cost changes with it.
+20
+
+
+Grouped Mixture-of-Experts
+r0
+[dp0,cp0]
+r1
+[dp0,cp1]
+r2
+[dp0,cp2]
+r3
+[dp0,cp3]
+r4
+[dp1,cp0]
+r5
+[dp1,cp1]
+r6
+[dp1,cp2]
+r7
+[dp1,cp3]
+r0 after sp2hp:
+[dp0, cp0 | dp0, cp2 | dp1, cp0 | dp1, cp2] ⊗d0
+(a) CP = 4, w = EP/G = 2 (DP=2, EP=8, G = 4): the stride steps along the CP axis and wraps into the next DP row. Partners
+occupy cp0 and cp2 across both DP rows.
+r0
+[dp0,cp0]
+r1
+[dp0,cp1]
+r2
+[dp1,cp0]
+r3
+[dp1,cp1]
+r4
+[dp2,cp0]
+r5
+[dp2,cp1]
+r6
+[dp3,cp0]
+r7
+[dp3,cp1]
+r0 after sp2hp:
+[dp0, cp0 | dp2, cp0] ⊗d0
+(b) CP = 2 divides w = EP/G = 4 (DP=4, EP=8, G = 2): the stride walks the DP axis. Partners share cp0 but differ in dp.
+Figure 13: Where the sp2hp all-to-all draws tokens from. The EP domain occupies EP/CP complete DP rows of the
+(DP, CP) grid, numbered DP-major (the CP index varies fastest). Intra-group expert-parallel groups are w = EP/G
+consecutive ranks, so the cross-group expert-parallel group (size G) strides by exactly w. Every rank initially holds all
+G hidden slices (d0..G−1) of its own (dp, cp) shard. Green ranks contribute tokens to rank 0’s group-0 slice after the
+exchange (i.e., hidden slice d0). Here [ · · · ] ⊗d0 concatenates the listed shards’ d0 slices (Section 7.1).
+21
+
+
+Grouped Mixture-of-Experts
+D
+Communication Volume Accounting
+We derive the per-rank token communication volume for the two expert layouts evaluated in Section 7.1 and compare
+the theoretical values with hardware counters.
+Equal-partition exchanges.
+Each sp2hp or hp2sp call inputs Sdb bytes per rank, where b is the element width. Of
+these, a 1/P fraction stays local when the all-to-all spans P ranks. The cross-rank application-level send volume is
+therefore
+Boff = BAPI
+
+1 −1
+P
+
+.
+(25)
+Variable-length expert dispatch.
+For a dispatch or combine call whose c-th invocation sends rows of width ac at bc
+bytes per element, with sc,u rows destined for member u and self-index ic:
+BAPI,c = bcac
+X
+u
+sc,u,
+Boff,c = bcac
+X
+u̸=ic
+sc,u.
+(26)
+Local-group layout (EP = G = 4).
+The four layout exchanges (sp2hp and hp2sp in the forward and backward
+passes) account for the module’s cross-rank token communication. With S = 8192, d = 3072, b = 2 (BF16):
+BEP=4
+API,FB = 4Sdb = 192 MiB,
+BEP=4
+off,FB = 4Sdb
+ 1 −1
+4
+
+= 144 MiB.
+(27)
+Split layout (EP = 8, each group on two ranks).
+Beyond the four layout exchanges, the forward and backward
+passes add four BF16 expert-vector exchanges, two FP32 exchanges carrying routing probabilities and their gradients,
+and one int64 expert-count exchange. Let ¯n denote the mean per-rank dispatch row count and ¯r the mean rows sent
+to the other rank, both from actual routing decisions (¯n = 266149.125, ¯r = 133654.125). Let bx = 2, bp = 4, and
+bm = 8 denote the bytes per element for expert vectors and their gradients, routing probabilities and their gradients, and
+expert counts, respectively. With NF = 256 FFN experts per group, we obtain:
+BEP=8
+API,FB = 4Sdbx + 4¯n d
+Gbx + 2¯n bp + NFbm = 1753.50 MiB,
+BEP=8
+off,FB = 4Sdbx
+ 1−1
+4
+
++ 4¯r d
+Gbx + 2¯r bp + NFbm
+2
+= 928.15 MiB.
+(28)
+Table 11: Token communication volume per GPU over the forward and backward passes for the two expert layouts in
+Section 7.1. Theoretical cross-rank volumes are computed from Eqs. (27)–(28). Measured values are NVLink send
+counters averaged over all GPUs.
+Layout
+API input
+(MiB)
+Theoretical
+cross-rank (MiB)
+Measured
+NVLink (MiB)
+Relative
+deviation
+Local-group (EP4/EDP2)
+192.000
+144.000
+144.021
++0.015%
+Split (EP8/EDP1)
+1753.500
+928.150
+928.273
++0.013%
+Table 11 itemizes the theoretical and measured volumes. The local-group layout reduces cross-rank token commu-
+nication to four fixed-size layout exchanges, lowering the send volume from 928 to 144 MiB per GPU. The split
+layout additionally exchanges expert vectors, routing probabilities, their gradients, and expert counts across ranks, with
+volumes that depend on the actual routing decisions.
+22
+
+
+Grouped Mixture-of-Experts
+E
+Detailed Model Specifications and Hyperparameters
+The models in Table 12 build on the LongCat-Flash architecture [Meituan LongCat Team, 2025], following the
+LongCat-Flash-Lite backbone with N-gram embeddings [Liu et al., 2026]. Shared-expert FFN blocks and MoE blocks
+are interleaved in a shortcut-connected MoE (ScMoE) layout. Each shortcut layer contains two attention blocks, with
+the first attention output connected directly to the MoE module. Zero-computation experts act as identity mappings and
+participate in routing alongside FFN experts.
+Table 12: Model specifications and training hyperparameters for the large-scale experiments.
+Attribute
+Fine-grained MoE
+GMOE
+LatentMoE
+Parameter counts
+Total parameters (B)
+68.8
+69.0
+68.9
+Activated parameters (B)∗
+3.6
+3.8
+3.7
+N-gram embedding parameters (B)
+31.4
+Model architecture
+Shortcut layers
+14
+Hidden dimension
+3072
+Attention variant
+MLA
+Attention heads
+32
+Query compression rank
+1536
+KV compression rank
+512
+QK head dimension, non-RoPE
+128
+QK head dimension, RoPE
+64
+Value head dimension
+128
+Shared-expert intermediate dimension
+6144
+MoE configuration
+Routing groups
+1
+4
+1
+Expert input dimension
+3072
+768
+768
+Router input dimension
+3072
+768
+3072
+FFN experts per module
+256
+4 × 256
+1024
+Zero experts per module
+128
+4 × 128
+512
+Expert selections per token
+12
+4 × 12
+48
+Expert intermediate dimension
+1024
+Input projection
+None
+3072 →3072
+3072 →768
+Merge projection
+None
+3072 →3072
+768 →3072
+Loss-free bias update rate
+0.01
+Auxiliary balancing coefficient
+0
+Training hyperparameters
+Sequence length
+8192
+Optimizer
+AdamW
+AdamW β1, β2
+(0.9, 0.95)
+AdamW ϵ
+10−16
+Base learning rate
+4.5 × 10−4
+Learning-rate schedule
+Constant after warmup
+Warmup steps
+1000
+Global batch size, sequences
+1024 →2048 →4096 →8192
+Batch-size transition steps
+12,000, 32,000, 72,000
+Weight decay
+0.1
+Gradient clipping
+1.0
+Expert counts and selections are reported per MoE module. Selections include identity zero experts.
+∗Activated parameter counts exclude embedding tables and the output head, using the configured target averages of 8, 4 × 8, and 32
+nonzero expert selections per token per MoE module, respectively.
+23

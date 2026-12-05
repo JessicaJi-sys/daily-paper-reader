@@ -48,17 +48,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-03</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-05</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 7 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 8 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>0</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>7</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>8</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-03 20:28:19 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-05 01:46:47 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,9 +69,9 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>今天扫读了 7 篇论文，全部为速读，整体聚焦于混合专家（MoE）模型：既分析专家结构，也讨论剪枝与持续学习。</p>
-<p>最值得关注的是两件事：MoE 语言模型可能出现类似“认知分块”的功能特异性专家集，以及按领域条件对专家进行剪枝以降低模型规模。</p>
-<p>普通读者可先看前两篇，了解“专家如何分工、哪些可以裁掉”，再判断多模态持续学习那篇是否与你的应用场景相关。</p>
+<p>今日共生成 8 篇推荐（精读 0 篇，速读 8 篇）</p>
+<p>速读：《CaliPath: Causally Calibrated Shared and Routed Pathways for Continual Learning》（7.0/10）, 《Grouped Mixture-of-Experts》（6.0/10）, 《PAIR: Depiction-Invariant Representation Learning for Optical Chemical Structure Recognition》（6.0/10）</p>
+<p>这些结果覆盖了当下较热的方向，建议先看精读区论文的关键问题与方法。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -93,12 +93,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">速读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">7 篇</strong>
+    <strong class="dpr-home-dashboard-count">8 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Cognitive Chunking in Digital Brains? Function-Specific Expert Sets in Mixture of Experts Language Models (Preliminary Report)">Cognitive Chunking in Digital Brains? Function-Specific Expert Sets in Mixture of Experts Language Models (Preliminary Report)</span></li><li><span class="dpr-home-dashboard-paper-title" title="Laying Off Experts: Domain-Conditioned Pruning of Mixture-of-Experts Models">Laying Off Experts: Domain-Conditioned Pruning of Mixture-of-Experts Models</span></li><li><span class="dpr-home-dashboard-paper-title" title="Mixing Expertise with Confidence: A Mixture of Experts Framework for Robust Multi-Modal Continual Learning">Mixing Expertise with Confidence: A Mixture of Experts Framework for Robust Multi-Modal Continual Learning</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="CaliPath: Causally Calibrated Shared and Routed Pathways for Continual Learning">CaliPath: Causally Calibrated Shared and Routed Pathways for Continual Learning</span></li><li><span class="dpr-home-dashboard-paper-title" title="Grouped Mixture-of-Experts">Grouped Mixture-of-Experts</span></li><li><span class="dpr-home-dashboard-paper-title" title="PAIR: Depiction-Invariant Representation Learning for Optical Chemical Structure Recognition">PAIR: Depiction-Invariant Representation Learning for Optical Chemical Structure Recognition</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">ddi-moe <strong>6</strong></span><span class="dpr-home-dashboard-tag">ood-inv <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">ddi-moe <strong>7</strong></span><span class="dpr-home-dashboard-tag">ood-inv <strong>1</strong></span></div>
 </section>
 </div>
 

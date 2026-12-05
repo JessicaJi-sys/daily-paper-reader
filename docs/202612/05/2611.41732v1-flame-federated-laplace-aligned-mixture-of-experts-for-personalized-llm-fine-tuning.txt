@@ -1,0 +1,2362 @@
+Preprint
+FLAME: FEDERATED LAPLACE-ALIGNED MIXTURE
+OF EXPERTS FOR PERSONALIZED LLM FINE-TUNING
+Haotian Xiang1
+Heng Zhang1
+Ping Xu2
+Qin Lu1∗
+1University of Georgia
+2Georgia State University
+ABSTRACT
+Personalized federated fine-tuning of large language models calls for adaptation
+to heterogeneous client tasks together with reliable uncertainty estimates under
+limited local data. Existing personalized federated low-rank adaptation (LoRA)
+methods expose only a single level of cross-client locality, average the LoRA
+factors A and B identically despite their structural asymmetry, and return point
+estimate adapters whose predictions remain poorly calibrated. To address these
+limitations, we propose FLAME, a Federated Laplace-Aligned Mixture of Experts
+whose three design choices are each grounded in the geometry of the learned
+parameter space. To capture hierarchical locality across client adaptations, FLAME
+jointly routes among self, intra-cluster, and cross-cluster experts, with the trainable
+individual expert active in every forward pass. To resolve the LoRA basis ambiguity
+that Euclidean aggregation introduces, FLAME aligns the input-side factor A on
+the Grassmann manifold and keeps the output-side factor B in Euclidean space,
+where the entry-level task-specific signals live. For calibrated per-client predictive
+distributions, FLAME fits a local post-hoc Kronecker-factored Laplace posterior
+over each client’s individual expert, leaving training and communication untouched.
+We further establish a non-asymptotic convergence guarantee for FLAME and
+show that the Grassmannian aggregator tightens the aggregation-drift more than
+Euclidean averaging. Experimental results across 12-client MCQA classification
+benchmark and 8-client FLAN NLG benchmarks spanning IID, cross-dataset, and
+label-skew heterogeneity show that FLAME consistently improves both accuracy
+and calibration (ECE, NLL) over all baselines.
+1
+INTRODUCTION
+Modern data sources such as hospitals, banks, and edge devices generate text at scale, yet privacy
+regulations and institutional policies prevent these data from being centralized for training (McMahan
+et al., 2017). Federated learning (FL) addresses this constraint by allowing collaborative training
+across distributed clients while keeping raw data local (McMahan et al., 2017; Tan et al., 2022).
+Deploying FL on top of large language models (LLMs) (Devlin et al., 2019; Brown et al., 2020;
+Touvron et al., 2023) is a natural next step, since adapting LLMs to specialized domains typically
+relies on fine-tuning with task-specific data (Minaee et al., 2024) that is itself federated by nature. Full
+fine-tuning of an LLM on every client is, however, computationally prohibitive and incurs per-round
+communication on the order of the entire backbone, which has motivated the federated adoption of
+parameter-efficient fine-tuning (PEFT) methods (Ding et al., 2023). Among PEFT methods, low-rank
+adaptation (LoRA) (Hu et al., 2022; Li et al., 2026) has become the de facto standard: LoRA inserts
+trainable low-rank matrices A and B alongside frozen pretrained weights and updates far fewer
+parameters per adapted layer, reducing both local compute and per-round communication by orders of
+magnitude relative to full fine-tuning, which makes it the natural adapter to use under FL constraints
+(Zhang et al., 2024; Kuang et al., 2024; Ye et al., 2024; Fan et al., 2023).
+This federated LoRA setup introduces a complication absent from centralized fine-tuning: in realistic
+LLM deployments, clients often hold data from genuinely different downstream tasks rather than mere
+label shifts of a shared task, and a single globally averaged LoRA degrades per-client performance
+∗Corresponding author.
+1
+arXiv:2611.41732v1  [cs.LG]  30 Nov 2026
+
+
+Preprint
+under such task heterogeneity. Personalized federated LoRA addresses this by allowing each client
+to retain some adapter state, with FedDPA (Yang et al., 2024b) blending a global LoRA with a local
+LoRA at inference, FedALT (Bian et al., 2026) freezing the rest-of-world (RoW) LoRA during local
+training and routing it against a per-client individual LoRA, and FedLEASE (Wang et al., 2026)
+replacing the single RoW adapter with a clustered mixture of experts. Despite their different routing
+structures, the server-side aggregator of these methods remains FedAvg-style and averages A and B
+identically in Euclidean space.
+A closer look at the trained federated LoRA parameter space shows that the server-side aggregator is
+poorly matched to the geometry it operates on. Three structural properties go unexploited by current
+designs, each raising a research question for personalized federated LoRA. We measure all three
+properties directly on the trained federated LoRA parameter space in Section 2.2, and preview them
+here as locality structure, gauge ambiguity and asymmetry, and calibration gap. (1) Locality structure.
+Existing personalized routers expose only a single level of cross-client locality, whether binary (Yang
+et al., 2024b; Bian et al., 2026) or per-cluster (Wang et al., 2026), while the trained A-factors carry
+non-redundant locality at both intra-cluster and cross-cluster scales, with row-space structure shared
+among intra-cluster peers (Collins et al., 2021) but absent across cluster boundaries. How should an
+architecture expose both scales jointly with each client’s self-adaptation, and how should the cluster
+count be set without manual tuning? (2) Gauge ambiguity and asymmetry. The shared aggregator is
+doubly mismatched to LoRA. The factorization (Hu et al., 2022) is non-unique up to an invertible
+change of basis on the rank-r space, so independently trained clients converge to different factor
+pairs and Euclidean averaging drifts in this null space (Sun et al., 2024; Meng et al., 2026). The two
+factors also carry the signal asymmetrically (Tian et al., 2024; Zhang et al., 2023), and the asymmetry
+inverts across scales. Shared row-space structure across intra-cluster peers lives on A, whereas
+task identity is encoded in the entries of B. What is the right aggregation operator on each factor,
+and which factor should drive the clustering? (3) Calibration gap. Architecture and aggregation
+aside, per-client adaptation on limited local data is the regime where calibrated predictive uncertainty
+matters most for selective prediction and downstream decision-making (MacKay, 1992; Wilson &
+Izmailov, 2020), yet uncertainty quantification has remained largely unexplored for personalized
+federated LLMs, with existing federated UQ work (Achituve et al., 2021; Kassab & Simeone, 2022)
+targeting sub-LLM-scale models. Centralized Bayesian LoRA methods do exist (Daxberger et al.,
+2021; Ritter et al., 2018), though they either modify the training loop (Wang et al., 2024a; Yang et al.,
+2023) or add per-step memory cost (Wang et al., 2023; Cong et al., 2024) that does not scale across
+federated clients. Can a Bayesian recipe deliver calibrated uncertainty for personalized federated
+LLMs while leaving training or communication intact?
+We propose FLAME (Federated Laplace-Aligned Mixture of Experts), a personalized federated
+LoRA framework with three components, each matched to one of the properties above. For locality,
+FLAME assigns each client a trainable individual adapter together with a set of frozen experts at the
+intra-cluster and cross-cluster scales, and routes among them while the trainable individual adapter
+takes part in every forward pass. To address the gauge ambiguity on A and the A/B asymmetry jointly,
+FLAME applies a selective Grassmannian aggregator that aggregates A through a gauge-invariant
+Fréchet mean on the rank-r Grassmannian and B retain the Euclidean mean where the entry-level task
+signal lives. For calibration, FLAME fits a post-hoc Kronecker-factored (KFAC) Laplace posterior
+over each client’s individual adapter, storing a pair of Kronecker factors for each LoRA factor
+and leaving training and per-round communication untouched. Figure 3 contrasts FLAME with
+representative baselines along locality, aggregation geometry, and uncertainty treatment.
+Our contributions are summarized as follows.
+• We identify three structural properties of the trained federated LoRA parameter space that existing
+personalized federated LoRA designs leave unexploited: cross-client locality at three non-redundant
+scales, an A/B asymmetry that inverts between subspace and entry scales, and a calibration gap
+that persists across routing architectures.
+• We propose FLAME with three matched components: (i) a three-granularity (self / intra-cluster /
+cross-cluster) expert hierarchy with guaranteed per-token participation of the individual adapter; (ii)
+a selective Grassmannian aggregator resolving LoRA’s gauge ambiguity on A via a Fréchet mean
+on the rank-r Grassmannian while keeping Euclidean averaging on B; (iii) a per-client post-hoc
+KFAC Laplace posterior fitted without extra communication.
+2
+
+
+Preprint
+• We provide a non-asymptotic convergence analysis for FLAME’s training in which each design
+component maps to an identifiable term of the bound, with the Grassmannian aggregator strictly
+tightening the aggregation-drift term over Euclidean averaging.
+• We show on a 12-client MCQA classification benchmark and three 8-client FLAN NLG benchmarks
+under varying heterogeneity that FLAME outperforms competitive baselines in every setting, with
+the calibration improvement unmatched by scaling the LoRA rank of a point-estimate baseline.
+2
+PRELIMINARIES AND MOTIVATIONS
+2.1
+LORA AND FEDERATED LORA
+Consider a federated setting with N clients. Each client n (n = 1, . . . , N) possesses a local dataset
+Dn that may originate from a different downstream task. All clients share a frozen pretrained LLM
+whose weight at every adapted linear layer is denoted W 0 ∈Rdout×din, where din and dout are the
+input and output dimensions. LoRA (Hu et al., 2022) fine-tunes a low-rank residual ∆W = BA with
+A ∈Rr×din, B ∈Rdout×r, and r ≪min(din, dout), so that the adapted weight is W = W 0 + BA.
+The input-side factor A is initialized by Kaiming sampling, while the output-side factor B is initialized
+to zero, so that the residual at the start of training is exactly zero. The personalized federated fine-
+tuning objective is to learn a personalized adapted model Wn = W 0 + BnAn that fits Dn,
+min
+{(An,Bn)}N
+n=1
+1
+N
+N
+X
+n=1
+Ln
+ An, Bn; Dn
+
+,
+(1)
+where Ln is the local task loss for client n. The standard FedAvg (McMahan et al., 2017) aggregator
+returns
+¯A = 1
+N
+N
+X
+n=1
+An,
+¯B = 1
+N
+N
+X
+n=1
+Bn.
+(2)
+The aggregator in equation 2 has two structural issues. Averaging A and B independently does not
+commute with the matrix product, so ¯B ¯A̸ =
+1
+N
+P
+n BnAn in general, which introduces a bilinear
+aggregation error that is absent when full-weight FedAvg is used (Meng et al., 2026). For a peer set
+P, directly averaging the products BmAm can yield an update of rank up to |P|r, which may no
+longer admit the rank-r expert parameterization in equation 4. The factorization ∆Wn = BnAn is
+also non-unique up to a change of basis on the rank-r latent space: for any invertible R ∈GL(r),
+where GL(r) is the group of r × r invertible real matrices, the pair (RAn, BnR−1) yields the same
+effective update (BnR−1)(RAn) = BnAn. Two clients can therefore represent the same ∆Wn
+with completely different (A, B) pairs related by some such R, and Euclidean averaging of either
+factor across clients drifts in this gauge null space, a phenomenon we refer to as decomposition
+drift. These two issues, together with the asymmetric initialization (Kaiming for A, zero for B)
+that drives qualitatively different update trajectories during local training, indicate that A and B are
+not interchangeable under aggregation, and that any aggregator applying the same operator to both
+inherits these errors. To decide whether and how the two factors should be aggregated differently, we
+examine the structure that emerges in each from the trained federated LoRA parameter space, leading
+to the three observations of Section 2.2 that motivate FLAME’s design.
+2.2
+OBSERVATIONS
+We report three observations on the trained federated LoRA parameter space that motivate FLAME’s
+design. The studies use the MCQA-12c benchmark (defined in Section 5.1), with N = 12 clients
+spanning 4 downstream tasks at 3 clients per task and LoRA rank r = 8 at every adapted linear
+layer. Each client first runs one round of local-only fine-tuning of its own (An, Bn) on Dn without
+aggregation, and the trained factors are then analyzed.
+Observation 1: A carries shared structure at the subspace scale only.
+We measure two properties
+of the trained A-factors against the random rank-r baseline. The largest principal angle between
+client A-subspaces (Figure 1(a)) shows tight alignment at the intra-cluster scale and substantially
+weaker alignment across distinct task clusters. The eigengap ratio λr/λr+1 of the average A-subspace
+projector (Figure 1(b)), where a larger ratio indicates a better-separated rank-r subspace, is well-
+resolved at the intra-cluster scale and collapses by one to two orders of magnitude at both cross-cluster
+and global peer sets. The per-layer cosine similarity of A at the entry scale (Figure 1(c), A panel)
+3
+
+
+Preprint
+Within-cluster
+Across-cluster
+0
+20
+40
+60
+80
+Largest principal angle 
+max (°)
+Random baseline
+(a)
+LoRA A
+LoRA B
+Intra-cluster
+Cross-cluster
+Global
+101
+102
+Eigengap ratio 
+r/
+r + 1
+n = 32 layers per group
+(b)
+0
+20
+Layer index
+0.5
+0.6
+0.7
+0.8
+0.9
+1.0
+Cosine similarity
+Entry scale: A
+Same-task pairs
+Diff-task pairs
+0
+20
+Layer index
+0.0
+0.2
+0.4
+0.6
+0.8
+Entry scale: B
+Same-task pairs
+Diff-task pairs
+FedAvg FedDPA FedALT FedLEASE
+FLAME
+0.00
+0.05
+0.10
+0.15
+0.20
+0.25
+Expected Calibration Error (ECE)
+(d)
+(c)
+Figure 1: Three observations on the trained federated LoRA parameter space. (a) Largest principal
+angle between client A/B subspaces at intra- and cross-cluster granularities, against the random rank-
+r baseline (dashed). (b) Eigengap ratio λr/λr+1 of the average A-subspace projector at intra-cluster,
+cross-cluster, and global peer sets (n=32 layers per group); larger ratio →better-separated rank-r
+subspace. (c) Per-layer entry-scale cosine similarity on A and B between same-task and different-task
+client pairs. (d) Aggregate ECE of four federated LoRA approaches against FLAME’s full pipeline.
+shows no separation between same-task and different-task client pairs at any layer. The signal on A
+therefore lives in its row space, and only at the intra-cluster scale does that row space line up across
+peers. A Grassmannian aggregator on A at the cluster level matches this geometry directly.
+Observation 2: B carries identifying signal at the entry scale only.
+We apply the same two
+measurements to B. At the subspace scale (Figure 1(a), B bars), the largest principal angle between
+client B-subspaces sits at or beyond the random rank-r baseline at both intra-cluster and cross-cluster
+peers, leaving the row space of B statistically indistinguishable from a random subspace and offering
+nothing for an alignment step to exploit. At the entry scale (Figure 1(c), B panel), the per-layer cosine
+similarity cleanly separates same-task from different-task client pairs at every adapted layer, so the
+task signal on B’s lives in its entries. Comparing these results with Observations 1, the federated
+signal sits on A and B at inverted scales. On A, it lives in the row-space and only among intra-cluster
+peers. On B, it lives directly in the entries. A single aggregator applied to both factors at the same
+scale therefore reads one signal as the other’s noise, which motivates a selective aggregator that aligns
+A on the Grassmann manifold while averaging B in Euclidean space.
+Observation 3: the calibration gap is invariant to the routing approach.
+Figure 1(d) reports
+the aggregate expected calibration error (ECE) of four federated LoRA approaches spanning the
+personalization spectrum, from a single global LoRA (FedAvg) to a clustered mixture of experts
+(FedLEASE). The four approaches reach similar ECE levels despite substantial differences in routing
+architecture, and the component ablation in Section 5.3 (Table 2) shows that FLAME’s own architec-
+ture without any Bayesian treatment also lies in the same range, while FLAME’s full pipeline brings
+ECE substantially lower. Each approach returns a maximum-a-posteriori (MAP) adapter whose
+output is a single softmax over data already seen during training. The calibration gap is, therefore,
+a property of point estimation rather than of any particular routing layer, and closing it calls for a
+Bayesian treatment that is orthogonal to the routing.
+3
+FLAME: FEDERATED LAPLACE-ALIGNED MIXTURE OF EXPERTS
+The three observations of Section 2.2 identify three properties of the trained federated LoRA parameter
+space that no existing personalized federated LoRA method jointly addresses. We next present
+4
+
+
+Preprint
+Figure 2: Overview of FLAME. Clients first perform a local warmup and upload their local LoRA
+factors to the server. After warmup, the server performs one-shot clustering using the output-side
+factor B, then builds frozen experts within each fixed cluster by aggregating A on the Grassmann
+manifold and B in Euclidean space. During personalized federated training, each client combines its
+trainable local LoRA with intra-cluster and cross-cluster frozen experts through a learned router. After
+training converges, each client fits a local post-hoc KFAC Laplace approximation on its individual
+expert to produce a predictive mean and calibrated uncertainty.
+FLAME, a framework that introduces three components matched to these three properties. The
+end-to-end FLAME pipeline is presented in Figure 2.
+3.1
+PERSONALIZED CLUSTERED MIXTURE OF EXPERTS
+The federated training in FLAME consists of three stages. The first stage initiates a brief local
+warmup to produce task-specific representations from which the server can infer cluster structure.
+The second stage is a one-shot clustering step at the server, and the third stage involves clustered
+mixture-of-experts (MoE) training for the remaining rounds. Starting from the same initialization of
+A and B, every client trains its own LoRA (An, Bn) on Dn for Tw warmup rounds, after which the
+warmed-up factors are uploaded once to the server. The server then forms M clusters by hierarchical
+agglomerative clustering (Wang et al., 2026) on the pairwise distance matrix
+Dn,m = 1
+L
+L
+X
+ℓ=1
+
+1 −cos
+ vec(B(ℓ)
+n ), vec(B(ℓ)
+m )
+
+,
+(3)
+where vec(·) flattens a matrix into a vector, cos(·, ·) is the cosine, L is the number of adapted linear
+layers, and B(ℓ)
+n
+is client n’s output-side factor at layer ℓ. The number of clusters M is selected by
+silhouette score over {2, . . . , Mmax} with average linkage, where Mmax is a hyperparameter upper
+bound on the cluster count, and the result is the partition {Cj}M
+j=1 in which Cj collects all clients
+assigned to the j-th cluster. Clustering is performed on B rather than A, indicated by Observation 2
+that B carries entry-level task identity whereas A’s entries are dominated by the shared Kaiming
+initialization at this stage and provide no task-discriminative signal.
+After clustering, every client n in cluster Cj is assigned M + 1 LoRA experts spanning three disjoint
+granularities, matched one to one with the locality levels of Observation 1. The individual expert at
+granularity 0 holds the client’s own trainable parameters (An, Bn). The intra-cluster RoW expert at
+granularity 1 is the frozen leave-one-out aggregate ( ¯ACj\{n}, ¯BCj\{n}) (Bian et al., 2026) over the
+client’s cluster peers, with the aggregation operator described in Section 3.2. The M −1 cross-cluster
+experts at granularity 2 are frozen aggregates ( ¯ACj′, ¯BCj′) for each peer cluster j′̸ = j over all of its
+5
+
+
+Preprint
+members. The leave-one-out construction at granularity 1 ensures that the frozen signal received by
+client n is genuinely out-of-self and therefore complements the trainable individual expert without
+redundancy.
+We adopt the enlarged top-k router of (Wang et al., 2026), where the individual expert (An, Bn)
+occupies multiple output positions while each frozen expert occupies a single position. With k =
+M+1, this construction guarantees that the individual expert participates in every forward pass.
+Specifically, ϕn is a per-layer trainable linear layer, T (x) denotes the index set of the top M+1
+outputs of ϕn(x), and π(i) ∈{0, 1, . . . , M} maps each output position i to its wired expert, with
+π(i) = 0 for the individual. The LoRA update at every adapted layer is
+∆W(x) =
+X
+i∈T (x)
+gi(x) B(π(i))A(π(i))x,
+gi(x) =
+exp(ϕn(x)i)
+P
+j∈T (x) exp(ϕn(x)j),
+(4)
+where (A(0), B(0)) = (An, Bn) is the trainable individual expert and (A(e), B(e)) for e ∈
+{1, . . . , M} are frozen aggregates. The total per-token gate weight assigned to the individual
+expert,
+gI(x) :=
+X
+i∈T (x): π(i)=0
+gi(x),
+(5)
+admits a structural lower bound gI(x) ≥gi⋆(x) > 0 at every x, where i⋆is any selected position
+wired to the individual expert. Throughout this clustered training stage, gradients flow only into
+(An, Bn) and the router ϕn, while the frozen experts and W 0 remain unchanged; at the end of every
+round, client n uploads only (An, Bn) to the server, and the per-layer router ϕn stays on the client.
+For clients with multiple local tasks, the token-level router allows tokens from different tasks to draw
+on different experts, including the cross-cluster experts.
+3.2
+GRASSMANNIAN ALIGNMENT OF A AT THE SERVER SIDE
+With the MoE-based clustering mechanism, we now specify how the frozen experts in equation 4 are
+constructed from the LoRA factors uploaded by clients. To avoid the decomposition drift observed in
+Observation 1 for the input-side factor, we aggregate A at every level via the chordal-distance Fréchet
+mean on the Grassmann manifold Gr(r, din), while keeping the standard Euclidean mean for B at
+every level, in accordance with the asymmetry of Observation 2.
+Let P ⊆{1, . . . , N} \ {n} denote a peer set whose factors are to be aggregated: P = Cj \ {n}
+for the intra-cluster RoW expert of client n ∈Cj, and P = Cj′ for some j′̸ = j for cross-cluster
+expert e ∈{2, . . . , M}. Each peer set is restricted to clients that upload their factors in the current
+round. An absent client retains its individual and previously received frozen experts, and receives
+the current frozen experts upon returning. For a single-client cluster, the intra-cluster peer set is
+empty. The client therefore routes over its individual and cross-cluster experts, with the individual
+expert guaranteed to participate in every forward pass. The Grassmannian aggregator is computed
+in three steps. First, every peer’s Am is orthonormalized via thin QR decomposition of A⊤
+m to
+give Qm = orth(Am) ∈Rr×din whose rows form an orthonormal basis of rowspan(Am), and the
+average orthogonal projector onto these row spaces is computed as
+¯PP =
+1
+|P|
+X
+m∈P
+Q⊤
+mQm,
+(6)
+where each Q⊤
+mQm ∈Rdin×din is invariant under the gauge transformation Am 7→RAm, so ¯PP
+depends only on the row spaces themselves rather than on any specific basis. Second, the consensus
+basis is read off as the top-r eigenvectors of ¯PP,
+¯QP =
+
+top-r-eigvecs( ¯PP)
+⊤∈Rr×din,
+(7)
+which is the chordal-distance Fréchet mean on Gr(r, din) in closed form (Absil et al., 2004). Third,
+each peer’s coefficients are projected onto the consensus basis and averaged,
+¯AP =
+ 1
+|P|
+X
+m∈P
+Am ¯Q⊤
+P
+
+¯QP.
+(8)
+6
+
+
+Preprint
+By Lemma 5, the projectors Q⊤
+mQm, their average ¯PP, and the consensus projector are invariant
+under client-specific transformations Am 7→RmAm with Rm ∈GL(r). Thus, the consensus row
+space onto which equation 8 projects the aggregate is independent of each client’s choice of basis.
+The output-side factor uses the standard Euclidean mean
+¯BP =
+1
+|P|
+X
+m∈P
+Bm.
+(9)
+If either sum in Eqs. equation 8–equation 9 vanishes for a nonempty peer set, the corresponding
+frozen expert produces a zero update in equation 4, while the individual expert remains active in
+every forward pass. The frozen experts in equation 4 are then (A(1), B(1)) = ( ¯ACj\{n}, ¯BCj\{n})
+for the intra-cluster RoW and (A(e), B(e)) = ( ¯ACje , ¯BCje ) for cross-cluster expert e ≥2, where je
+enumerates the other clusters.
+The eigengap measurement in Figure 1(b) constrains where this aggregator may be applied. The intra-
+cluster eigengap is well-resolved, while choosing the peer set P to span multiple clusters collapses
+the eigengap by one to two orders of magnitude and leaves ¯QP underdetermined. FLAME therefore
+restricts the Grassmannian aggregator to single-cluster peer sets at every level of the hierarchy: the
+intra-cluster RoW expert uses P = Cj \ {n}, which is a leave-one-out subset of one cluster, and each
+cross-cluster expert uses P = Cj′ for one peer cluster j′̸ = j, rather than letting P span multiple
+clusters. Both peer sets sit in the high-eigengap regime of Figure 1(b), providing well-resolved
+consensus subspaces for frozen-expert construction. Moreover, the factors averaged in equation 8
+and equation 9 originate from a common initialization of A and B, with each peer set restricted to a
+single cluster.
+3.3
+LOCAL POST-HOC KFAC LAPLACE AT LOCAL AGENTS
+The MoE mechanism in Section 3.1 returns a maximum-a-posteriori (MAP) adapter. As shown
+in Observation 3, point estimation leaves a calibration gap across routing architectures. To obtain
+calibrated predictive distributions, each client locally fits a post-hoc Kronecker-factored Laplace
+posterior over its individual-expert factors (An, Bn) (Daxberger et al., 2021; Martens & Grosse,
+2015; Ritter et al., 2018; Yang et al., 2024a). Following Laplace-LoRA, we treat An and Bn as two
+separate linear layers, each with its own pair of Kronecker factors. The Laplace stage leaves training
+and per-round communication unchanged.
+For an adapted layer on client n, let F ∈{A, B} index the two individual-expert factors. Let aF
+n,t
+and δF
+n,t denote the input activation and output gradient of factor F, respectively, at sample t of the
+local dataset Dn, with Tn = |Dn|. For each factor, the KFAC Gram matrices are
+ΩF
+n = 1
+Tn
+Tn
+X
+t=1
+aF
+n,t(aF
+n,t)⊤,
+ΛF
+n = 1
+Tn
+Tn
+X
+t=1
+δF
+n,t(δF
+n,t)⊤.
+(10)
+For An, the input and output dimensions are din and r, respectively, while for Bn they are r and dout.
+Both pairs of Kronecker factors are accumulated in one forward-backward sweep over Dn, with the
+frozen experts and trained router fixed and without parameter updates. The likelihood curvature is
+summed over the Tn local samples, giving the KFAC approximation Tn(ΩF
+n ⊗ΛF
+n ) in column-wise
+vectorization (Ritter et al., 2018; Yang et al., 2024a). The sample-count scaling allows the posterior
+uncertainty to reflect the amount of local data. An isotropic Gaussian prior with precision αn > 0 is
+used, where αn is selected per client by maximizing the Kronecker-factored log marginal likelihood
+log p(Dn; αn).
+The Laplace expansion is centered at the trained factors An,MAP and Bn,MAP in the same coordinates
+used during local optimization. For each factor F ∈{A, B}, the KFAC posterior precision is
+approximated by P F
+n ≈Tn(ΩF
+n ⊗ΛF
+n ) + αnI. We draw S posterior samples for each factor:
+vec(Fn,s) ∼N
+ vec(Fn,MAP), (P F
+n )−1
+,
+F ∈{A, B},
+s = 1, . . . , S.
+(11)
+Each posterior sample forms a low-rank individual-expert update ∆Wn,s = Bn,sAn,s, preserving
+the rank-r LoRA parameterization. The sampled individual experts replace their MAP counterparts at
+7
+
+
+Preprint
+each adapted layer, while the frozen experts and trained router remain fixed. The posterior-predictive
+distribution is
+pn(y | x) ≈1
+S
+S
+X
+s=1
+
+softmax
+ f(x; An,s, Bn,s)
+
+y .
+(12)
+where f(x; An,s, Bn,s) denotes the model logits with the sampled individual-expert factors at every
+adapted layer. All posterior quantities are computed locally on Dn, introducing no additional
+communication.
+Remark (Why Laplace fits FLAME?)
+The recipe of equation 10-equation 12 relies on three
+preconditions, all satisfied by FLAME’s mechanism.
+MAP validity: the Laplace expansion is centered at the trained individual-expert factors (An, Bn),
+in the same coordinates used during local optimization with the frozen experts fixed in the forward
+pass (Daxberger et al., 2021). Fisher well-definedness: the KFAC factors in equation 10 accumulate
+curvature separately for An and Bn, the parameters over which the posterior is defined. BMA
+leverage: the lower bound on gI(x) guaranteed by the router equation 4 keeps the individual expert’s
+posterior contribution bounded away from zero at every token, ensuring non-vanishing Bayesian
+model averaging weight (Wilson & Izmailov, 2020); FedALT’s unconstrained two-expert mixer
+admits no such bound, and gI(x) can collapse on tokens dominated by the RoW expert. We confirm
+this empirically in Section 5.3 (Table 10): equipping FedALT with the same post-hoc Laplace stage
+still leaves a calibration gap to FLAME.
+4
+THEORETICAL ANALYSIS
+We analyze the convergence of FLAME’s clustered MoE training stage (Section 3.1), in which
+the trainable individual expert (An, Bn) is the only parameter group that receives a local gradient
+signal. Let K = TE be the total number of local SGD steps across T rounds with E steps per
+round, Lt
+n the round-t local loss on client n, and ∆T = PT −1
+t=1 ∥¯Et+1 −¯Et∥the cumulative
+inter-round drift of the frozen-expert configuration. Let CS denote the Lipschitz constant of the
+local per-sample loss Fn with respect to the frozen-expert configuration (Assumption 4), namely,
+|Fn(θ; ξ; ¯E, Gn) −Fn(θ; ξ; ¯E′, Gn)| ≤CS∥¯E −¯E′∥. Here, we only state the main result, with the
+full descriptions of assumptions, notation, and proofs delegated to Appendix C;
+Theorem 1 (Convergence of FLAME). Under the assumptions in Appendix C.2, the local SGD
+iterates produced by FLAME with constant step size η ∈(0, 1/LΦ], for every client n, satisfy
+1
+K
+K−1
+X
+k=0
+E
+∇Lt(k)
+n
+(θ(k)
+n )
+2 ≤2
+ L1
+n(θ(0)
+n ) −L⋆
+n
+
+ηK
++ LΦ η G2
+Φ + 2CS∆T
+ηK
+.
+(13)
+With η = min
+ 1/LΦ,
+p
+2D0/(LΦG2
+ΦK)
+
+and D0 = L1
+n(θ(0)
+n ) −L⋆
+n + CS∆T , the right-hand side
+decays at rate O
+ K−1/2
+.
+Each term on the right side of equation 13 can be traced to a component of FLAME. The smoothness
+and second-moment constants LΦ and G2
+Φ in the first two terms come from the gate ceiling gn,I ≤1,
+since the per-layer gradient on the individual expert factors as gn,I Φ(ℓ)
+n in FLAME’s architecture
+(Appendix Lemma 1). The third term couples each client to the others: its frozen experts are
+aggregated from other clients’ uploaded factors, and their inter-round changes enter the bound through
+2CS∆T /(ηK). Under the stable consensus row-space condition, the Grassmannian aggregate drifts
+no more than the Euclidean mean (Lemma 6), tightening this coupling term. The gate floor gmin > 0,
+enforced by FLAME’s enlarged top-(M+1) router but not by FedALT’s two-expert mixer, does not
+appear in equation 13; it instead supplies the per-token Fisher mass on (An, Bn) that the post-hoc
+Laplace stage of Section 3.3 requires (Appendix Corollary 1).
+5
+EXPERIMENTS
+We evaluate FLAME against personalized federated LoRA baselines and Bayesian baselines, and
+ablate the contribution of each FLAME component.
+8
+
+
+Preprint
+Table 1: Main results across four federated benchmarks. MCQA-12c is a 12-client classification
+setup (Llama-3.2-1B); FLAN, FLAN-XD, and FLAN-LS are 8-client NLG setups (Llama-2-7B)
+under IID, cross-dataset, and label-skew heterogeneity, respectively. The primary metric is accuracy
+on MCQA-12c and ROUGE-1 on the three FLAN benchmarks; ECE and NLL are reported on all
+four. All methods use LoRA rank r = 8. Bold denotes the best value in each column. Results are
+reported over three seeds. For entries with standard deviations of 0.000, the three seeds differ by less
+than 0.001, yielding zero after rounding to three decimal places.
+MCQA-12c
+NLG-8c
+Metric
+Method
+FLAN
+FLAN
+FLAN-XD
+FLAN-LS
+Acc / R-1 (↑)
+FedAvg
+73.58 ± 0.55
+67.40 ± 3.71
+69.15 ± 6.80
+63.36 ± 0.54
+FedDPA
+78.72 ± 1.71
+70.25 ± 3.87
+75.33 ± 1.77
+70.34 ± 3.25
+FedLEASE
+79.00 ± 0.98
+73.17 ± 3.37
+77.56 ± 1.63
+74.69 ± 1.04
+FedALT
+79.06 ± 2.22
+73.03 ± 4.66
+77.01 ± 0.37
+73.76 ± 2.13
+FLoRG
+72.61 ± 0.51
+69.81 ± 0.41
+72.51 ± 0.28
+65.44 ± 0.57
+FLAME
+80.86 ± 0.35
+76.03 ± 3.49
+79.68 ± 0.55
+77.28 ± 0.40
+ECE (↓)
+FedAvg
+0.212 ± 0.008
+0.147 ± 0.004
+0.167 ± 0.001
+0.189 ± 0.004
+FedDPA
+0.199 ± 0.016
+0.195 ± 0.011
+0.174 ± 0.021
+0.199 ± 0.003
+FedLEASE
+0.208 ± 0.009
+0.176 ± 0.001
+0.159 ± 0.013
+0.205 ± 0.001
+FedALT
+0.207 ± 0.023
+0.181 ± 0.011
+0.130 ± 0.015
+0.184 ± 0.002
+FLoRG
+0.212 ± 0.004
+0.163 ± 0.015
+0.161 ± 0.012
+0.170 ± 0.010
+FLAME
+0.064 ± 0.004
+0.065 ± 0.000
+0.050 ± 0.002
+0.071 ± 0.014
+NLL (↓)
+FedAvg
+1.28 ± 0.08
+1.864 ± 0.078
+1.747 ± 0.056
+1.880 ± 0.054
+FedDPA
+1.65 ± 0.19
+1.828 ± 0.160
+1.747 ± 0.140
+1.941 ± 0.300
+FedLEASE
+2.96 ± 0.25
+2.216 ± 0.130
+1.998 ± 0.187
+2.265 ± 0.100
+FedALT
+2.76 ± 0.39
+2.087 ± 0.280
+2.125 ± 0.182
+2.196 ± 0.360
+FLoRG
+1.294 ± 0.016
+1.836 ± 0.021
+1.793 ± 0.015
+1.940 ± 0.024
+FLAME
+0.791 ± 0.016
+0.745 ± 0.054
+0.682 ± 0.016
+0.727 ± 0.000
+5.1
+SETUP
+We evaluate on four federated benchmarks: MCQA-12c, a 12-client FLAN classification setup
+over four tasks (3 IID clients each) on Llama-3.2-1B; and three 8-client NLG generation setups on
+Llama-2-7B under increasing heterogeneity, namely FLAN (IID replicas across four tasks), FLAN-
+XD (cross-dataset within each task), and FLAN-LS (disjoint label partitions within each task). All
+methods use LoRA rank r = 8 at q_proj and v_proj, T = 10 rounds with Tw = 1 warmup,
+and the post-hoc KFAC Laplace runs once per client with S = 10 posterior draws and adds no
+communication. We compare against FedAvg (McMahan et al., 2017), FedDPA (Yang et al., 2024b),
+FedALT (Bian et al., 2026), FedLEASE (Wang et al., 2026), and FLoRG (Meng et al., 2026) under
+matched training budget, and report accuracy / ROUGE-1, ECE, and NLL averaged across clients
+with mean ± standard deviation across seeds. For FLAME, classification accuracy is computed from
+the MAP prediction, while ECE and NLL evaluate the posterior-predictive distribution in equation 12.
+Full setup details appear in Appendix B.3.
+5.2
+MAIN RESULTS
+Table 1 reports the full comparison across the four benchmarks. FLAME achieves the highest
+accuracy / ROUGE-1, the lowest ECE, and the lowest NLL on every benchmark. The accuracy
+lead is consistent with the hierarchical locality of Observation 1 that existing personalized routers
+expose at a single level only. The calibration lead is substantially larger than the accuracy lead, in
+line with Observation 3 that the calibration gap is a property of point estimation rather than of any
+specific routing architecture. The ROUGE-1 lead persists across IID, cross-dataset, and label-skew
+heterogeneity regimes, indicating that the design choices motivated by the MCQA-12c parameter-
+space study transfer to generation tasks at a larger backbone scale. In our appendix, FLAME also
+retains the highest accuracy and the lowest ECE and NLL when increasing the number of clients
+from 12 to 16 under the same protocol (Table 7 in Appendix B.7). Across seven seeds on MCQA-12c,
+FLAME’s accuracy improvements over FedAvg, FedDPA, FedALT, and FedLEASE are statistically
+significant under both one-sided Wilcoxon signed-rank and paired t-tests (Table 1 (Significance)
+9
+
+
+Preprint
+in Appendix B.8). On the newer Qwen3-1.7B-Base backbone, FLAME again achieves the highest
+accuracy and the lowest ECE among the evaluated methods (Table 1 (Qwen3) in Appendix B.9).
+5.3
+ABLATIONS
+We isolate the contribution of each FLAME component on MCQA-12c (Table 2 in Appendix B.2): re-
+moving the post-hoc Laplace (w/o Lap.) leaves accuracy unchanged but inflates ECE and NLL sharply,
+confirming Observation 3 that the calibration gap is closed only by the Bayesian model average;
+replacing it with MC Dropout (MCD) does not recover FLAME’s calibration; and further removing
+the Grassmannian aggregator (w/o Grass, w/o Lap.) drops accuracy and inflates cross-seed variance,
+consistent with the gauge-invariance argument of Section 3.2. Additional ablations corroborating
+these findings are reported in the appendix: hierarchy and aggregator ablations confirming Observa-
+tions 1-2 (Appendix B.10, Table 8), sanity controls ruling out random frozen experts and high-rank
+FedALT (Appendix B.11, Table 9), Laplace universality across baselines (Appendix B.12, Table 10),
+and cluster recovery on FLAN-XD (Appendix B.13). With the same post-hoc Laplace stage available
+to every baseline, FLAME achieves the lowest ECE and NLL, including against FLAME without the
+Grassmannian aggregator (Table 10), demonstrating the contribution of FLAME’s architecture to
+calibration.
+Additional experiments. Additional experiments in Appendix B include the Local-only and ad-
+ditional federated LoRA comparisons (Table 3), temperature-scaling controls (Table 4), system-
+overhead measurements (Tables 5 and 6), and a 16-client scalability study (Table 7). On Llama-2-7B,
+FLAME maintains MAP latency and peak GPU memory close to those of FedLEASE, with posterior
+fitting and sampling performed locally (Tables 6 (Llama-2-7B MAP) and 6 (Llama-2-7B posterior) in
+Appendix B.6).
+6
+RELATED WORK
+Federated LoRA. Parameter-efficient fine-tuning enables LLM adaptation with a small trainable
+parameter footprint (Ding et al., 2023; Fu et al., 2023; Hu et al., 2022). Recent studies extend LoRA to
+federated settings (Zhang et al., 2024; Kuang et al., 2024; Ye et al., 2024; Fan et al., 2023). FlexLoRA
+and FLoRA address heterogeneous adapter ranks (Bai et al., 2024; Wang et al., 2024b), while other
+works study the aggregation error induced by separately averaging the two LoRA factors (Meng et al.,
+2026; Sun et al., 2024). FLAME addresses the structural asymmetry of the two factors under task
+heterogeneity by aligning A on the Grassmann manifold while retaining Euclidean aggregation on B.
+Personalized federated LoRA. FedDPA blends global and local adapters at inference (Yang et al.,
+2024b). FedALT introduces learned routing between an individual expert and a frozen rest-of-world
+expert (Bian et al., 2026), while FedLEASE constructs a clustered mixture of experts (Wang et al.,
+2026). These methods expose a single level of cross-client locality. In contrast, FLAME jointly
+routes over individual, intra-cluster, and cross-cluster experts, with the trainable individual expert
+participating in every forward pass. This hierarchy and the selective aggregator follow the measured
+locality structure and factor asymmetry in Observations 1 and 2.
+Bayesian LoRA and uncertainty quantification. Bayesian LoRA methods investigate predictive
+uncertainty in centralized LLM adaptation (Wang et al., 2024a; Yang et al., 2023; Wang et al., 2023;
+Cong et al., 2024), while federated uncertainty quantification has primarily focused on smaller
+models (Achituve et al., 2021; Kassab & Simeone, 2022). FLAME integrates a local post-hoc
+Kronecker-factored Laplace posterior into personalized federated LoRA, leaving training and per-
+round communication unchanged. The guaranteed participation of the individual expert ensures
+that its posterior samples enter the prediction at every token. Figure 3 compares FLAME with
+representative federated LoRA methods, and Appendix A provides more.
+7
+CONCLUSION
+We introduced FLAME, a personalized federated LoRA framework whose three components, a
+clustered mixture of experts with a guaranteed individual path, a selective Grassmannian aggregator
+on the input-side factor, and a post-hoc Kronecker-factored Laplace posterior, are each motivated
+by a measured property of the trained parameter space. A non-asymptotic convergence analysis
+10
+
+
+Preprint
+attributes a distinct term of the stationary-point bound to each component. Across a 12-client MCQA
+benchmark and three FLAN NLG benchmarks under varying heterogeneity, FLAME improves
+accuracy and calibration over strong personalized federated LoRA baselines without adding per-
+round communication. The post-hoc Laplace stage is currently restricted to a Kronecker-factored
+Gaussian over the individual expert, and the Grassmannian aggregator assumes a shared rank across
+clients. Extending the posterior family and integrating the aggregator with heterogeneous-rank
+federated LoRA are natural directions for future work.
+11
+
+
+Preprint
+REPRODUCIBILITY STATEMENT
+The complete algorithm is provided in Algorithm 1. Experimental settings and additional results are
+provided in Appendix B, and the complete convergence analysis is provided in Appendix C.
+ETHICS STATEMENT
+This work evaluates federated fine-tuning methods on existing language-model benchmarks.
+AI USE STATEMENT
+Generative AI tools were used to assist with language editing, making the flowcharts and manuscript
+organization.
+REFERENCES
+P-A Absil, Robert Mahony, and Rodolphe Sepulchre. Riemannian geometry of grassmann manifolds
+with a view on algorithmic computation. Acta Applicandae Mathematicae, 2004.
+Idan Achituve, Aviv Shamsian, Aviv Navon, Gal Chechik, and Ethan Fetaya. Personalized federated
+learning with gaussian processes. In Proc. of Adv. Neural Inf. Process. Syst., 2021.
+Jiamu Bai, Daoyuan Chen, Bingchen Qian, Liuyi Yao, and Yaliang Li. Federated fine-tuning of
+large language models under heterogeneous tasks and client resources. In Proc. of Adv. Neural Inf.
+Process. Syst., 2024.
+Jieming Bian, Lei Wang, Letian Zhang, and Jie Xu. Fedalt: Federated fine-tuning through adaptive
+local training with rest-of-world lora. In Proc. AAAI Conf. Artif. Intell., 2026. arXiv:2503.11880.
+Tom Brown, Benjamin Mann, Nick Ryder, Melanie Subbiah, Jared D Kaplan, Prafulla Dhariwal,
+Arvind Neelakantan, Pranav Shyam, Girish Sastry, Amanda Askell, et al. Language models are
+few-shot learners. In Proc. of Adv. Neural Inf. Process. Syst., volume 33, pp. 1877–1901, 2020.
+Liam Collins, Hamed Hassani, Aryan Mokhtari, and Sanjay Shakkottai. Exploiting shared represen-
+tations for personalized federated learning. In Proc. Intl. Conf. Mach. Learn., 2021.
+Bai Cong, Nico Daheim, Yuesong Shen, Daniel Cremers, Rio Yokota, Mohammad Emtiyaz Khan, and
+Thomas Möllenhoff. Variational low-rank adaptation using ivon. arXiv preprint arXiv:2411.04421,
+2024.
+Erik Daxberger, Agustinus Kristiadi, Alexander Immer, Runa Eschenhagen, Matthias Bauer, and
+Philipp Hennig. Laplace redux-effortless bayesian deep learning. In Proc. of Adv. Neural Inf.
+Process. Syst., 2021.
+Jacob Devlin, Ming-Wei Chang, Kenton Lee, and Kristina Toutanova. Bert: Pre-training of deep
+bidirectional transformers for language understanding. In Proc. of NAACL, 2019.
+Ning Ding, Yujia Qin, Guang Yang, Fuchao Wei, Zonghan Yang, Yusheng Su, Shengding Hu, Yulin
+Chen, Chi-Min Chan, Weize Chen, et al. Parameter-efficient fine-tuning of large-scale pre-trained
+language models. Nature Machine Intelligence, 5(3):220–235, 2023.
+Shihan Dou, Enyu Zhou, Yan Liu, Songyang Gao, Wei Shen, Limao Xiong, Yuhao Zhou, Xiao
+Wang, Zhiheng Xi, Xiaoran Fan, et al. Loramoe: Alleviating world knowledge forgetting in large
+language models via moe-style plugin. In Proc. of Annu. Meet. Assoc. Comput. Linguist., pp.
+1932–1945, 2024.
+Alireza Fallah, Aryan Mokhtari, and Asuman Ozdaglar. Personalized federated learning with
+theoretical guarantees: A model-agnostic meta-learning approach. In Proc. of Adv. Neural Inf.
+Process. Syst., 2020.
+12
+
+
+Preprint
+Tao Fan, Yan Kang, Guoqiang Ma, Weijing Chen, Wenbin Wei, Lixin Fan, and Qiang Yang. Fate-
+llm: A industrial grade federated learning framework for large language models. arXiv preprint
+arXiv:2310.10049, 2023.
+Zihao Fu, Haoran Yang, Anthony Man-Cho So, Wai Lam, Lidong Bing, and Nigel Collier. On the
+effectiveness of parameter-efficient fine-tuning. In Proc. AAAI Conf. Artif. Intell., 2023.
+Muhammad Usman Hadi, Rizwan Qureshi, Abbas Shah, Muhammad Irfan, Anas Zafar, Muham-
+mad Bilal Shaikh, Naveed Akhtar, Jia Wu, Seyedali Mirjalili, et al. A survey on large language
+models: Applications, challenges, limitations, and practical usage. Authorea Preprints, 2023.
+Edward J. Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-Zhu, Yuanzhi Li, Shean Wang, Lu Wang,
+and Weizhu Chen. LoRA: Low-rank adaptation of large language models. In Proc. Intl. Conf.
+Learn. Repr., 2022.
+Rahif Kassab and Osvaldo Simeone. Federated generalized bayesian learning via distributed stein
+variational gradient descent. IEEE Transactions on Signal Processing, 2022.
+Weirui Kuang, Bingchen Qian, Zitao Li, Daoyuan Chen, Dawei Gao, Xuchen Pan, Yuexiang Xie,
+Yaliang Li, Bolin Ding, and Jingren Zhou. Federatedscope-llm: A comprehensive package for
+fine-tuning large language models in federated learning. In Proc. of ACM SIGKDD Conf. Knowl.
+Discov. Data Min., 2024.
+Bingcong Li, Yilang Zhang, and Georgios B Giannakis. Low-rank adaptation redux for large models.
+arXiv preprint arXiv:2604.21905, 2026.
+Q. Liu, X. Wu, X. Zhao, Y. Zhu, D. Xu, F. Tian, and Y. Zheng. When MOE meets LLMs: Parameter
+efficient fine-tuning for multi-task medical applications. In Proceedings of the 47th International
+ACM SIGIR Conference on Research and Development in Information Retrieval, pp. 1104–1114,
+2024. doi: 10.1145/3626772.3657722.
+David JC MacKay. A practical bayesian framework for backpropagation networks. Neural computa-
+tion, 4(3):448–472, 1992.
+James Martens and Roger Grosse. Optimizing neural networks with kronecker-factored approximate
+curvature. In Proc. Intl. Conf. Mach. Learn., 2015.
+Brendan McMahan, Eider Moore, Daniel Ramage, Seth Hampson, and Blaise Aguera y Arcas.
+Communication-efficient learning of deep networks from decentralized data. In Proc. Intl. Conf.
+Artif. Intell. Stat., 2017.
+Chuiyang Meng, Ming Tang, and Vincent WS Wong. Florg: Federated fine-tuning with low-rank
+gram matrices and procrustes alignment. arXiv preprint arXiv:2602.17095, 2026.
+Shervin Minaee, Tomas Mikolov, Narjes Nikzad, Meysam Chenaghlu, Richard Socher, Xavier
+Amatriain, and Jianfeng Gao. Large language models: A survey. arXiv preprint arXiv:2402.06196,
+2024.
+Hippolyt Ritter, Aleksandar Botev, and David Barber. A scalable laplace approximation for neural
+networks. In Proc. Intl. Conf. Learn. Repr., 2018.
+Youbang Sun, Zitao Li, Yaliang Li, and Bolin Ding. Improving lora in privacy-preserving federated
+learning. 2024.
+Alysa Ziying Tan, Han Yu, Lizhen Cui, and Qiang Yang. Towards personalized federated learning.
+IEEE Trans. Neural Netw. Learn. Syst., 2022.
+Chunlin Tian, Zhan Shi, Zhijiang Guo, Li Li, and Chengzhong Xu. Hydralora: An asymmetric lora
+architecture for efficient fine-tuning. In Proc. of Adv. Neural Inf. Process. Syst., 2024.
+Hugo Touvron, Thibaut Lavril, Gautier Izacard, Xavier Martinet, Marie-Anne Lachaux, Timothée
+Lacroix, Baptiste Rozière, Naman Goyal, Eric Hambro, Faisal Azhar, et al. Llama: Open and
+efficient foundation language models. arXiv preprint arXiv:2302.13971, 2023.
+13
+
+
+Preprint
+Lei Wang, Jieming Bian, Letian Zhang, and Jie Xu. Adaptive lora experts allocation and selection for
+federated fine-tuning. In Proc. of Adv. Neural Inf. Process. Syst., 2026. arXiv:2509.15087.
+Xi Wang, Laurence Aitchison, and Maja Rudolph. Lora ensembles for large language model fine-
+tuning. arXiv preprint arXiv:2310.00035, 2023.
+Yibin Wang, Haizhou Shi, Ligong Han, Dimitris Metaxas, and Hao Wang. Blob: Bayesian low-rank
+adaptation by backpropagation for large language models. In Proc. of Adv. Neural Inf. Process.
+Syst., 2024a.
+Ziyao Wang, Zheyu Shen, Yexiao He, Guoheng Sun, Hongyi Wang, Lingjuan Lyu, and Ang Li. Flora:
+Federated fine-tuning large language models with heterogeneous low-rank adaptations. In Proc. of
+Adv. Neural Inf. Process. Syst., 2024b.
+Andrew G Wilson and Pavel Izmailov. Bayesian deep learning and a probabilistic perspective of
+generalization. Proc. of Adv. Neural Inf. Process. Syst., 33:4697–4708, 2020.
+Adam X Yang, Maxime Robeyns, Xi Wang, and Laurence Aitchison. Bayesian low-rank adaptation
+for large language models. arXiv preprint arXiv:2308.13111, 2023.
+Adam X. Yang, Maxime Robeyns, Xi Wang, and Laurence Aitchison. Bayesian low-rank adaptation
+for large language models. In International Conference on Learning Representations, 2024a.
+Yiyuan Yang, Guodong Long, Tao Shen, Jing Jiang, and Michael Blumenstein. Dual-personalizing
+adapter for federated foundation models. In Proc. of Adv. Neural Inf. Process. Syst., 2024b.
+Rui Ye, Wenhao Wang, Jingyi Chai, Dihan Li, Zexi Li, Yinda Xu, Yaxin Du, Yanfeng Wang, and
+Siheng Chen. Openfedllm: Training large language models on decentralized private data via
+federated learning. In Proc. of ACM SIGKDD Conf. Knowl. Discov. Data Min., 2024.
+Jianyi Zhang, Saeed Vahidian, Martin Kuo, Chunyuan Li, Ruiyi Zhang, Tong Yu, Guoyin Wang, and
+Yiran Chen. Towards building the federatedgpt: Federated instruction tuning. In Proc. of Intl. Conf.
+Acoust. Speech Signal Process., 2024.
+Qingru Zhang, Minshuo Chen, Alexander Bukharin, Nikos Karampatziakis, Pengcheng He, Yu Cheng,
+Weizhu Chen, and Tuo Zhao. Adalora: Adaptive budget allocation for parameter-efficient fine-
+tuning. In Proc. Intl. Conf. Learn. Repr., 2023.
+14
+
+
+Preprint
+Supplementary File
+A
+RELATED WORK
+Parameter-Efficient Fine-Tuning and LoRA.
+As LLMs grow in scale, full-parameter fine-tuning
+becomes prohibitive in compute and memory (Hadi et al., 2023). Parameter-efficient fine-tuning
+methods (Ding et al., 2023; Fu et al., 2023) reduce the trainable parameter footprint by introducing
+a small set of additional parameters while keeping the pretrained backbone frozen. LoRA (Hu
+et al., 2022; Li et al., 2026) approximates the fine-tuning update by a low-rank matrix BA, with A
+Kaiming-initialized and B zero-initialized so that the residual is exactly zero at the start of training.
+Subsequent work improves LoRA along multiple axes, including asymmetric architectures (Tian
+et al., 2024), mixture-of-experts variants (Liu et al., 2024; Dou et al., 2024), and rank-adaptive
+methods (Zhang et al., 2023). These advances are developed primarily for centralized training, and
+the question of how to deploy LoRA across clients with heterogeneous data distributions remains
+open.
+Federated Learning and Federated Fine-Tuning.
+Federated Averaging (FedAvg) (McMahan
+et al., 2017) is the foundational FL algorithm and aggregates locally trained models on the server
+before redistributing to clients. Personalized federated learning (Tan et al., 2022; Collins et al., 2021;
+Fallah et al., 2020) addresses statistical heterogeneity by allowing clients to retain client-specific
+parameters, but most existing methods target small models and label-distribution skew rather than
+LLMs and task heterogeneity. The intersection of FL and PEFT has produced a growing federated
+fine-tuning literature (Zhang et al., 2024; Kuang et al., 2024; Ye et al., 2024; Fan et al., 2023),
+with FedIT (Zhang et al., 2024) pioneering federated LoRA, FlexLoRA (Bai et al., 2024), and
+FLoRA (Wang et al., 2024b) addressing heterogeneous client ranks, and a separate line analyzing
+the bilinear aggregation error of separately averaging A and B (Meng et al., 2026; Sun et al., 2024).
+These methods either share a single global LoRA across all clients or address aggregation under the
+assumption of label-shift heterogeneity, and do not target the task-heterogeneous regime that is the
+natural deployment scenario for LLMs.
+Personalized Federated LoRA and Uncertainty Quantification.
+The most relevant prior works
+personalize federated LoRA under task heterogeneity. FedDPA (Yang et al., 2024b) maintains a global
+LoRA and a local LoRA per client and blends them at inference with a fixed mixing weight. FedALT
+(Bian et al., 2026) replaces the fixed weight with a learned softmax router and treats the average over
+all other clients as a frozen RoW LoRA. FedLEASE (Wang et al., 2026) replaces the single RoW by
+a clustered mixture of experts whose number is selected by silhouette score on the cosine similarity
+of LoRA B-matrices. These designs each operate at a single level of cross-client locality, either
+binary or per-cluster, and apply Euclidean averaging to both LoRA factors regardless of how each
+factor carries signal across clients. None of them addresses the calibration of the resulting per-client
+adapters. Centralized Bayesian LoRA methods (Wang et al., 2024a; Yang et al., 2023; Wang et al.,
+2023; Cong et al., 2024) provide calibrated predictive distributions in the centralized regime, but each
+modifies the training loop or adds per-step memory cost that does not scale across federated clients.
+Federated UQ work (Achituve et al., 2021; Kassab & Simeone, 2022) targets sub-LLM scale models
+and does not adapt to the LoRA regime. Personalized federated LLMs therefore inherit no usable
+uncertainty quantification recipe, which is the gap our local post-hoc Laplace closes. FLAME extends
+this line of work along three axes that prior personalized federated LoRA designs leave unaddressed.
+Where FedALT and FedLEASE expose only a binary or per-cluster split, FLAME routes among the
+trainable individual adapters, an intra-cluster aggregate, and cross-cluster aggregates jointly, exposing
+the hierarchical locality the trained parameter space exhibits. Where prior designs apply Euclidean
+averaging to both LoRA factors, FLAME aligns A on the Grassmann manifold to remove the basis
+ambiguity while keeping B in Euclidean space. Where prior designs return point-estimate adapters,
+FLAME equips each client with a post-hoc Kronecker-factored Laplace posterior whose computation
+is local and adds no communication.
+15
+
+
+Preprint
+Figure 3: Comparison of personalized federated LoRA methods. FedAvg uses a single global
+adapter shared across clients. FedDPA combines a global adapter with a local adapter through fixed
+mixing. FedALT routes between a client-specific local adapter and a single Row adapter. FLAME
+jointly exploits self, intra-cluster, and cross-cluster locality, aggregates the input-side factor A on
+the Grassmann manifold while keeping Euclidean aggregation on the output-side factor B, and adds
+local post-hoc KFAC Laplace to obtain calibrated predictive uncertainty.
+B
+ADDITIONAL EXPERIMENTAL DETAILS AND RESULTS
+B.1
+FULL SETUP DETAILS
+Datasets and clients.
+MCQA-12c is a 12-client FLAN classification setup with four tasks (3
+IID clients each): SNLI (3-class NLI), HellaSwag (4-class commonsense), BoolQ (2-class reading
+comprehension), and Sentiment140 (2-class sentiment). The remaining three benchmarks are 8-client
+FLAN generation setups (NLG-8c) with four tasks (2 clients each) under increasing heterogeneity.
+FLAN assigns two IID replicas per task across four tasks: Sentiment140 (sentiment), WebNLG
+(struct-to-text), FixPunct (text editing), and HellaSwag (commonsense). FLAN-XD replaces each
+IID replica with a distinct source dataset from the same task category, yielding eight datasets:
+Sentiment140/SST2, WebNLG/DART, FixPunct/WordSegment, and HellaSwag/PIQA. FLAN-LS
+uses the same four datasets as FLAN but splits each task into two clients with disjoint label partitions
+(e.g., positive-only vs negative-only for Sentiment140). Each client holds 600 training and 100 test
+samples; data are disjoint across clients in all settings.
+Backbone and adapter.
+MCQA-12c uses Llama-3.2-1B; the three NLG-8c benchmarks use Llama-
+2-7B. Both backbones are loaded in 8-bit quantization via bitsandbytes (LLM.int8), with LoRA
+weights computed in float16. LoRA rank r = 8 is applied to the q_proj and v_proj layers of
+every transformer block, with α = 16 and dropout 0.05.
+Federated protocol.
+The local warmup runs Tw = 1 round of local-only training without aggre-
+gation. The server then clusters clients by agglomerative clustering on the entry-level B-similarity
+distance equation 3, selecting M by silhouette score (recovering M = 4 on all benchmarks, matching
+the underlying number of tasks). Clustered MoE training runs T −Tw = 9 additional rounds (total
+T = 10 communication rounds), with E = 10 local epochs per round on MCQA-12c and E = 1 on
+NLG-8c. The post-hoc KFAC Laplace stage runs once per client on its training data with S = 10
+posterior draws; no additional communication is required.
+16
+
+
+Preprint
+Table 2: Component ablation on MCQA-12c. We compare the full FLAME against variants that
+swap or disable components: w/o Grass, w/o Lap. uses Euclidean aggregation and MAP prediction;
+w/o Lap. adds Grassmannian A but keeps MAP; MCD replaces the KFAC Laplace with MC Dropout
+(K=10). All variants use LoRA rank r=8. Bold denotes the best in each column. Classification
+accuracy for FLAME is evaluated at the MAP prediction and is therefore unchanged by the post-hoc
+Laplace stage.
+Variant
+Acc (%) ↑
+ECE ↓
+NLL ↓
+FLAME (w/o Grass, w/o Lap.)
+79.83 ± 1.41
+0.212 ± 0.007
+2.500 ± 0.291
+FLAME (w/o Lap.)
+80.86 ± 0.35
+0.204 ± 0.013
+2.359 ± 0.217
+FLAME (MCD)
+77.62 ± 1.88
+0.202 ± 0.015
+2.166 ± 0.151
+FLAME
+80.86 ± 0.35
+0.064 ± 0.004
+0.791 ± 0.016
+Optimization and random seeds.
+We use AdamW with learning rate 10−4, weight decay 0.05,
+and batch size 4. All main experiments and ablations are reported over three random seeds.
+Baselines.
+We compare against FedAvg (McMahan et al., 2017), FedDPA (Yang et al., 2024b),
+FedALT (Bian et al., 2026), FedLEASE (Wang et al., 2026), and FLoRG (Meng et al., 2026), all
+under the same LoRA rank, training rounds, and per-round local epochs.
+Metrics.
+On MCQA-12c, we report classification accuracy, expected calibration error (ECE), and
+negative log-likelihood (NLL). FLAME’s classification accuracy is that of the MAP prediction, while
+ECE and NLL are computed from the posterior-predictive distribution in equation 12. On the three
+NLG-8c benchmarks, we report ROUGE-1 and per-token ECE and NLL. Each metric is computed
+per client and averaged across clients. Performances are reported as mean ± standard deviation
+across multiple random seeds.
+B.2
+COMPONENT ABLATION
+B.3
+DATASET SPECIFICATIONS
+We evaluate on four federated benchmarks spanning classification and generation. MCQA-12c is
+a 12-client FLAN classification setup with four tasks (3 IID clients each): SNLI (3-class NLI),
+HellaSwag (4-class commonsense), BoolQ (2-class reading comprehension), and Sentiment140
+(2-class sentiment). The remaining three benchmarks are 8-client FLAN generation setups (NLG-8c)
+with four tasks (2 clients each) under increasing heterogeneity. FLAN assigns two IID replicas
+per task across four tasks: Sentiment140 (sentiment), WebNLG (struct-to-text), FixPunct (text
+editing), and HellaSwag (commonsense). FLAN-XD replaces each IID replica with a distinct source
+dataset from the same task category, yielding eight datasets: Sentiment140/SST2, WebNLG/DART,
+FixPunct/WordSegment, and HellaSwag/PIQA. FLAN-LS uses the same four datasets as FLAN but
+splits each task into two clients with disjoint label partitions (e.g., positive-only vs negative-only for
+Sentiment140). Each client holds 600 training and 100 test samples; data are disjoint across clients in
+all settings.
+B.4
+LOCAL-ONLY AND ADDITIONAL FEDERATED LORA BASELINES
+We extend the MCQA-12c comparison with a matched Local-only reference and two additional
+federated LoRA baselines, FFA-LoRA and LoRM. For Local-only, each client trains only its indi-
+vidual LoRA on its own 600 samples. Communication, clustering, routing, and all shared experts
+are removed, while the initialization, optimizer, round boundaries, local epochs, batch size, and total
+local optimization budget are matched to the federated methods.
+The single-global-adapter methods, including FFA-LoRA and LoRM, underperform Local-only by
+4.87–17.23 accuracy points. FedDPA, FedLEASE, and FedALT exceed Local-only accuracy by only
+0.27, 0.55, and 0.61 points, respectively, which are small relative to their across-seed variation. None
+improves both calibration metrics over Local-only. In contrast, FLAME improves accuracy by 2.41
+points while reducing ECE from 0.203 to 0.064 and NLL from 1.62 to 0.791. The comparison shows
+that federation is useful in this setting when the method preserves client-specific adaptation and
+selectively shares compatible cross-client information.
+17
+
+
+Preprint
+Table 3: Local-only and additional federated LoRA baselines on MCQA-12c.
+Method
+Acc. (%) ↑
+ECE ↓
+NLL ↓
+FedAvg
+73.58 ± 0.55
+0.212 ± 0.008
+1.28 ± 0.08
+FLoRG
+72.61 ± 0.51
+0.212 ± 0.004
+1.29 ± 0.02
+FFA-LoRA
+61.22 ± 0.56
+0.216 ± 0.011
+1.04 ± 0.01
+LoRM
+69.69 ± 0.87
+0.242 ± 0.003
+1.30 ± 0.08
+Local-only
+78.45 ± 1.59
+0.203 ± 0.018
+1.62 ± 0.24
+FedDPA
+78.72 ± 1.71
+0.199 ± 0.016
+1.65 ± 0.19
+FedLEASE
+79.00 ± 0.98
+0.208 ± 0.009
+2.96 ± 0.25
+FedALT
+79.06 ± 2.22
+0.207 ± 0.023
+2.76 ± 0.39
+FLAME
+80.86 ± 0.35
+0.064 ± 0.004
+0.791 ± 0.016
+B.5
+TEMPERATURE SCALING
+We evaluate temperature scaling (TS) on MCQA-12c under two calibration protocols.
+Protocol A: matched label access.
+The temperature T is fitted on the same local training labels
+available to FLAME’s evidence maximization, and every method is evaluated on the full test split.
+Values are means over the three training seeds.
+Table 4: Temperature scaling on MCQA-12c under matched label access.
+Method
+ECE per-cl. T
+ECE global T
+NLL per-cl. T
+NLL global T
+FedAvg
+0.098
+0.116
+0.612
+0.636
+FLoRG
+0.098
+0.107
+0.629
+0.652
+FFA-LoRA
+0.087
+0.123
+0.748
+0.779
+LoRM
+0.090
+0.149
+0.686
+0.742
+FedDPA
+0.210
+0.209
+14.50
+10.37
+FedLEASE
+0.203
+0.203
+3.88
+4.57
+FedALT
+0.209
+0.208
+2.63
+2.13
+Local-only
+0.214
+0.215
+5.52
+5.92
+Under this matched comparison, the best temperature-scaled baseline reaches ECE 0.087, compared
+with FLAME’s 0.064.
+Protocol B: held-out sensitivity check.
+The temperature T is fitted on half of each client’s test
+split and the temperature-scaled baselines are evaluated on the disjoint half. FLAME uses neither
+half for calibration. The deterministic 50/50 client-level split uses a fixed RNG seed and is identical
+across methods and training seeds.
+The best per-client temperature-scaled ECE/NLL results are 0.086/0.562 for FedALT, 0.087/0.537
+for FedLEASE, 0.104/0.536 for FedDPA, 0.105/0.534 for Local-only, 0.099/0.598 for FLoRG, and
+0.108/0.584 for FedAvg. The best global-T ECE is 0.123.
+Because Protocol B changes both calibration-label access and the evaluated subset, these half-test
+results are reported as a sensitivity check rather than compared directly with FLAME’s full-test result.
+FLAME’s Laplace stage uses only the training data already available to each client and requires no
+separate calibration set. Under the matched training-label protocol, FLAME reaches ECE 0.064,
+compared with 0.087 for the best train-fitted temperature-scaled baseline.
+B.6
+SYSTEM OVERHEAD
+We profile communication, storage, computation, memory, and inference latency on MCQA-12c
+using Llama-3.2-1B on an RTX 6000 Ada.
+Communication and storage.
+These figures use rank-8 fp16 LoRA states. FLAME uploads one
+(An, Bn) pair per client, giving the same 1.62 MB uplink as FedAvg, FedALT, and FedDPA. Its
+18
+
+
+Preprint
+Table 5: Communication and persistent model state on MCQA-12c.
+Method
+Uplink
+Downlink
+Persistent model state
+Local-only
+0
+0
+1.62 MB
+FFA-LoRA
+0.62 MB
+0.62 MB
+1.62 MB
+LoRM
+0.93 MB
+1.62 MB
+1.62 MB
+FedAvg / FLoRG
+1.62 MB
+1.62 MB
+1.62 MB
+FedALT
+1.62 MB
+1.62 MB
+1.62 MB
+FedDPA
+1.62 MB
+1.62 MB
+3.25 MB
+FedLEASE
+1.62 MB
+6.50 MB
+9.00 MB
+FLAME
+1.62 MB
+6.50 MB
+9.25 MB
+6.50 MB downlink and 9.25 MB persistent model state arise from the routed expert set and are close
+to FedLEASE’s 6.50 MB and 9.00 MB. The post-hoc Laplace stage is entirely local and adds no
+communication. At fixed cluster count M, the per-client expert footprint is O(M) rather than O(N).
+Table 6: Single-forward MAP inference latency on MCQA-12c.
+Method
+Structure
+ms/sample
+LoRM
+Single adapter
+9.85
+FedAvg
+Single adapter
+9.98
+FLoRG / Local-only
+Single adapter
+10.04
+FedDPA
+Single adapter
+10.06
+FedALT
+RoW-routed
+10.33
+FFA-LoRA
+Single adapter
+10.38
+FedLEASE
+MoE
+12.09
+FLAME
+MoE
+12.36
+Profiling and inference latency.
+FLAME’s MAP path is 24% slower than FedAvg and close to
+FedLEASE. The one-time post-hoc KFAC fitting stage takes 233.7 s per client and consists of one
+forward-backward profiling sweep without parameter updates. Its measured temporary fp32 memory
+peak is 784 MB.
+In the offline evaluation, the local posterior state is retained through posterior prediction and released
+afterward. Continuous calibrated serving would instead retain the local factors or eigendecompo-
+sitions, or cache posterior samples; this state remains local but is additional to the 9.25 MB MAP
+model state reported above.
+Posterior-predictive latency grows approximately linearly with the sample count S. Latencies are
+13.1, 26.3, 65.7, and 131.9 ms per prediction for S = 1, 2, 5, and 10, respectively, averaged over the
+12 clients. Latency is profiled using seed 36. The main experiments use S = 10, for which FLAME
+reports ECE 0.064 ± 0.004 and NLL 0.791 ± 0.016 over three seeds.
+Table 6 (Llama-2-7B MAP): MAP inference latency and peak GPU memory on Llama-2-7B.
+Method
+Latency (ms/sequence)
+Peak GPU memory (MB)
+Single adapter
+22.86
+8,108
+FedALT
+24.47
+8,108
+FedLEASE
+27.08
+8,127
+FLAME
+28.35
+8,182
+Table 6 (Llama-2-7B MAP) extends the MAP inference comparison to Llama-2-7B. FLAME main-
+tains latency and peak GPU memory close to those of FedLEASE, consistent with the results on
+Llama-3.2-1B.
+Table 6 (Llama-2-7B posterior) reports the posterior fitting and sampling costs on Llama-2-7B. The
+posterior is fitted once per client through a single forward-backward sweep without parameter updates
+or additional communication. For serving, caching S posterior samples adds S adapter-sized copies
+19
+
+
+Preprint
+Table 6 (Llama-2-7B posterior): Per-client posterior fitting and sampling overhead on Llama-2-7B.
+Metric
+Cost
+One-time posterior fit
+997 s
+Drawing one posterior sample
+12.85 ms
+Cached posterior samples for S = 10 (fp16)
+80 MB
+per client to the MAP model state. At this cost, FLAME achieves the lowest ECE and NLL even
+when all baselines use the same Laplace stage (Table 10).
+B.7
+CLIENT-COUNT SCALABILITY
+We extend MCQA from 12 to 16 clients while keeping Llama-3.2-1B, 600 local training samples per
+client, and the training protocol unchanged. Results are means and standard deviations over three
+seeds.
+Table 7: MCQA results with 16 clients under the same backbone, per-client data budget, and training
+protocol as MCQA-12c.
+Method
+Acc. (%) ↑
+ECE ↓
+NLL ↓
+FedAvg
+73.13 ± 1.24
+0.210 ± 0.013
+1.236 ± 0.078
+FedALT
+78.75 ± 0.84
+0.210 ± 0.008
+3.179 ± 0.126
+FedLEASE
+79.67 ± 0.62
+0.201 ± 0.006
+3.206 ± 0.158
+FLAME
+80.58 ± 0.61
+0.063 ± 0.003
+0.761 ± 0.026
+FLAME retains the highest accuracy and the lowest ECE and NLL when increasing the client count
+from 12 to 16. Calibration remains stable relative to MCQA-12c, where FLAME reports ECE
+0.064 ± 0.004 and NLL 0.791 ± 0.016.
+B.8
+STATISTICAL SIGNIFICANCE
+We extend the three seeds of Table 1 to seven seeds on MCQA-12c and evaluate FLAME’s accuracy
+against FedAvg, FedDPA, FedALT, and FedLEASE using two one-sided paired tests. The Wilcoxon
+signed-rank test uses 84 client-seed pairs, while the paired t-test uses seven seeds. Table 1 (Signifi-
+cance) shows that FLAME’s accuracy improvements over all four baselines are statistically significant
+under both tests.
+Table 1 (Significance): Paired statistical comparisons of accuracy on MCQA-12c over seven seeds.
+Both tests are one-sided, in the direction of FLAME improving on the baseline.
+FLAME vs.
+Wilcoxon signed-rank p
+(84 client-seed pairs)
+Paired t-test p
+(7 seeds)
+FedAvg
+2.8 × 10−10
+6.4 × 10−5
+FedDPA
+0.0047
+0.027
+FedALT
+0.011
+0.010
+FedLEASE
+0.028
+0.041
+B.9
+ADDITIONAL BACKBONE
+We further evaluate FLAME on MCQA-12c using Qwen3-1.7B-Base under the same experimental
+protocol, with results reported over three seeds. Table 1 (Qwen3) reports the comparison with FedAvg,
+FedALT, and FedLEASE. FLAME again achieves the highest accuracy and the lowest ECE on the
+newer backbone.
+20
+
+
+Preprint
+Table 1 (Qwen3): Results on MCQA-12c with Qwen3-1.7B-Base for FLAME and selected baselines,
+reported as mean ± standard deviation over three seeds. Bold denotes the best value in each column.
+Method
+Acc. (%) ↑
+ECE ↓
+NLL ↓
+FedAvg
+85.83 ± 2.05
+0.118 ± 0.017
+0.69 ± 0.08
+FedALT
+86.33 ± 0.80
+0.135 ± 0.007
+1.77 ± 0.10
+FedLEASE
+86.75 ± 0.72
+0.133 ± 0.006
+1.75 ± 0.16
+FLAME
+87.22 ± 1.28
+0.086 ± 0.004
+0.87 ± 0.11
+B.10
+ARCHITECTURE ABLATIONS
+Table 8 drills into each architectural choice on MCQA-12c. The hierarchy ablation in Table 8(a)
+removes one expert level at a time. Every removal degrades accuracy and inflates cross-seed variance,
+most sharply when the cross-cluster experts are removed; all three levels contribute, and none is redun-
+dant, in line with the three-granularity locality of Observation 1. The aggregator ablation in Table 8(b)
+crosses Grassmannian and Euclidean aggregation on A and B independently. Grassmannian on A
+paired with Euclidean on B outperforms every other combination, while the symmetric Grass-Grass
+and Eucl-Eucl variants both lag, confirming the asymmetry of Observation 2: A-subspaces carry
+shared structure that benefits from gauge-invariant alignment, whereas Grassmannian projection on
+B disrupts the entry-level task identity it encodes.
+Table 8: Architecture ablations on MCQA-12c. (a) C1: hierarchy ablation removes one expert
+level at a time from FLAME, retaining the Grassmannian A aggregator. (b) C2: aggregator crosses
+Grassmannian (Grass) and Euclidean (Eucl) aggregation on A and B independently. All variants use
+LoRA rank r=8. Bold denotes the best in each panel.
+(a) C1: hierarchy ablation
+Variant
+Acc (%) ↑
+FLAME (all three levels)
+80.86 ± 0.35
+w/o cross-cluster experts
+79.47 ± 1.71
+w/o intra-cluster RoW
+79.00 ± 0.76
+w/o individual expert
+79.06 ± 0.43
+(b) C2: aggregator
+A agg.
+B agg.
+Acc (%) ↑
+Grass
+Eucl
+80.86 ± 0.35
+Grass
+Grass
+79.64 ± 0.51
+Eucl
+Grass
+79.14 ± 1.21
+Eucl
+Eucl
+79.83 ± 1.41
+B.11
+SANITY CONTROLS
+Two sanity controls in Table 9 address natural alternative explanations for FLAME’s gain. The
+Random experts variant replaces the content of FLAME’s frozen experts with norm-matched random
+weights while keeping the routing architecture identical, and underperforms FLAME by a wide
+margin, isolating the gain to the content of the cluster-aware aggregates rather than the routing
+architecture alone. The FedALT (r=40) variant raises FedALT’s LoRA rank by a factor of five over
+its default; this lifts its accuracy to FLAME’s level but does not close the calibration gap, so the gap
+cannot be closed by adding adapter parameters to a point-estimate routing scheme.
+Table 9: Sanity controls on MCQA-12c. Random experts replaces the content of FLAME’s frozen
+experts with norm-matched random weights while keeping the routing architecture identical to
+FLAME, isolating the value of the cluster-aware aggregates from the routing architecture. FedALT
+(r=40) is a high-capacity baseline that raises FedALT’s LoRA rank by a factor of five. FLAME is
+reported as the reference point.
+Variant
+Acc (%) ↑
+ECE ↓
+NLL ↓
+Random experts
+78.46 ± 0.65
+0.215 ± 0.008
+3.14 ± 0.11
+FedALT (r=40)
+80.25 ± 0.82
+0.197 ± 0.006
+2.58 ± 0.11
+FLAME
+80.86 ± 0.35
+0.064 ± 0.004
+0.791 ± 0.016
+21
+
+
+Preprint
+B.12
+UNIVERSALITY OF POST-HOC LAPLACE
+A natural follow-up to the component ablation in Section 5.3 is whether the Bayesian gain transfers
+to any personalized federated LoRA design, or whether it is bound to FLAME’s specific architecture.
+Table 10 reports per-client best(MAP, Laplace) ECE and NLL after equipping every baseline with the
+same post-hoc Laplace stage on MCQA-12c. For each method and client, the better of MAP and
+Laplace is selected on the evaluation labels, using the same selection rule for FLAME and every
+baseline. Under this protocol, FLAME achieves the lowest ECE and NLL. Among the baselines,
+FedALT is the closest architectural match to FLAME, sharing the trainable-individual-plus-frozen
+design but operating at a single locality scale; the persistent gap of FLAME over FedALT post-
+Laplace confirms that the calibration gain comes from the conjunction of FLAME’s three-granularity
+routing, the selective Grassmannian aggregator, and the post-hoc Laplace, and is not reproducible by
+appending Laplace to a single-locality-scale individual-plus-frozen routing architecture alone.
+Table 10: Universality of post-hoc Laplace on MCQA-12c. Each row reports per-client best (MAP,
+Laplace) ECE and NLL under the same selection rule. FLAME achieves the lowest ECE and NLL.
+Method
+Best ECE ↓
+Best NLL ↓
+FedAvg
+0.079 ± 0.006
+0.821 ± 0.005
+FedDPA
+0.086 ± 0.007
+0.823 ± 0.005
+FedALT
+0.081 ± 0.004
+0.821 ± 0.002
+FedLEASE
+0.086 ± 0.013
+0.817 ± 0.005
+FLAME (w/o Grass)
+0.074 ± 0.007
+0.821 ± 0.010
+FLAME
+0.064 ± 0.004
+0.791 ± 0.016
+B.13
+CLUSTER RECOVERY UNDER CROSS-DATASET HETEROGENEITY
+We further test the server-side clustering of Section 3.1 on FLAN-XD, where each task is represented
+by two distinct source datasets rather than IID replicas. Figure 4 shows that the entry-level B-
+similarity matrix exhibits clean 2 × 2 task-pair blocks despite the surface-form shift between datasets
+within each pair, and the silhouette score peaks at k = 4, recovering the underlying task partition
+exactly rather than splitting into eight dataset-specific singletons.
+Sent140
+SST2
+HellaSwag
+PIQA
+WebNLG
+DART
+FixPunct
+WordSeg
+Sent140
+SST2
+HellaSwag
+PIQA
+WebNLG
+DART
+FixPunct
+WordSeg
+(a) B-similarity matrix (FLAN-XD)
+2
+3
+4
+5
+Number of clusters k
+0.100
+0.125
+0.150
+0.175
+0.200
+0.225
+0.250
+0.275
+Silhouette score
+(b) Silhouette score
+0.0
+0.1
+0.2
+0.3
+0.4
+0.5
+Cosine similarity
+Figure 4: Cluster recovery on FLAN-XD. (a) B-similarity matrix equation 3; block structure tracks
+the four-task partition, not the eight source datasets. (b) Silhouette peaks at k = 4.
+C
+CONVERGENCE ANALYSIS OF FLAME
+We analyze the convergence of FLAME’s clustered MoE training stage (Phase 3 of Section 3.1). The
+trainable individual expert is the only parameter group that receives a local gradient signal during
+this stage, and the per-step descent of its loss is what the bound below tracks. The Laplace stage
+22
+
+
+Preprint
+of Section 3.3 is a test-time procedure applied to converged MAP weights, so it lies outside the
+optimization scope; we return to it in Section C.6, where the gate floor of the enlarged router is shown
+to supply the per-token Fisher mass it requires.
+C.1
+PROOF-SPECIFIC SETTING
+We adopt the notation of Section 3 and introduce only quantities local to the proof.
+Iteration index.
+Phase 3 runs for T rounds with E local SGD steps per round, for K = TE
+total steps. The global step is k ∈{0, . . . , K −1} and its round is t(k) ∈{1, . . . , T}, with steps
+(t −1)E, . . . , tE −1 belonging to round t.
+Individual expert and frozen experts as Euclidean vectors.
+The trainable individual factors
+are stacked across layers into θ(k)
+n
+= (A(k),(ℓ)
+n
+, B(k),(ℓ)
+n
+)L
+ℓ=1 ∈RPind with Pind = Lr(din +
+dout), equipped with the Frobenius norm.
+The round-t frozen-expert configuration ¯Et
+=
+{( ¯A(e),t, ¯B(e),t)}M
+e=1 is treated as a vector with the natural Frobenius norm.
+Per-token gate on the individual expert.
+The router output is ϕn(x) = Gnx with Gn ∈
+R(2(M+1)−1)×din, mapped to experts by π as in equation 4. The per-token gate weight on the
+individual expert at layer ℓis
+g(ℓ)
+n,I(x; Gn) :=
+X
+i∈TopK(ϕn(x),M+1), π(i)=0
+g(ℓ)
+n,i(x; Gn).
+(14)
+We will use repeatedly that g(ℓ)
+n,I depends on x and Gn but not on θn, because ϕn(x) = Gnx does not
+involve θn.
+Local loss and SGD update.
+Holding ¯Et and Gn fixed throughout round t, the per-sample loss
+is Fn(θn; ξ; ¯Et, Gn) and the local population loss is Lt
+n(θn) := Eξ∼Dn[Fn(θn; ξ; ¯Et, Gn)]. With
+learning rate η > 0, the local SGD update is
+θ(k+1)
+n
+= θ(k)
+n
+−η ∇Fn(θ(k)
+n ; ξ(k)
+n ; ¯Et(k), Gn),
+ξ(k)
+n
+∼Dn,
+(15)
+with E[∇Fn(θ(k)
+n ; ξ(k)
+n ) | θ(k)
+n ] = ∇Lt(k)
+n
+(θ(k)
+n ). The router Gn is fixed within a round and absorbed
+into the loss notation throughout the analysis.
+C.2
+ASSUMPTIONS
+Assumption 1 (Per-layer core gradient). There exist LΦ, GΦ > 0 such that the gn,I-stripped Jacobian
+factors Φ(ℓ)
+n defined in equation 20 below satisfy, for every n, ξ, Gn, ¯E visited during training and
+every θ, θ′,
+(i)
+L
+X
+ℓ=1
+∥Φ(ℓ)
+n (ξ; θ) −Φ(ℓ)
+n (ξ; θ′)∥2 ≤L2
+Φ∥θ −θ′∥2,
+(ii)
+L
+X
+ℓ=1
+∥Φ(ℓ)
+n (ξ; θ)∥2 ≤G2
+Φ.
+Assumption 2 (Bounded loss). There exists L⋆
+n ∈R with Lt
+n(θ) ≥L⋆
+n for every θ and every t.
+Assumption 3 (Gate floor and ceiling). There exists gmin ∈(0, 1] such that gmin ≤g(ℓ)
+n,I(x; Gn) ≤1
+for every n, Gn, ℓand every x in the support of Dn.
+The ceiling ≤1 is automatic since g(ℓ)
+n,I is a sum of softmax weights. The floor gmin > 0 is structural
+for FLAME: the top-(M +1) rule on 2(M +1)−1 positions with M +1 wired to the individual expert
+forces, by pigeonhole, at least one individual position into every selection, and the post-softmax
+weight on the selected position is bounded away from 0 on any compact range of router logits
+(preserved by standard regularization throughout training).
+Assumption 4 (Lipschitz in frozen experts). There exists CS > 0 such that |Fn(θ; ξ; ¯E, Gn) −
+Fn(θ; ξ; ¯E′, Gn)| ≤CS∥¯E −¯E′∥for every n, θ, ξ, Gn and every two configurations visited during
+training.
+23
+
+
+Preprint
+Algorithm 1 FLAME: Federated Laplace-Aligned Mixture of Experts
+Require: Clients {1, . . . , N} with local data {Dn}N
+n=1; frozen LLM weights W 0; LoRA rank r;
+number of pre-clustering rounds Tw; total rounds T; local epochs per round E; cluster-count
+upper bound Mmax; posterior samples S.
+Local warmup
+▷rounds 1, . . . , Tw
+1: for t = 1, . . . , Tw, each client n in parallel do
+2:
+Train (An, Bn) on Dn for E epochs without aggregation.
+3: end for
+Clustering at the server
+4: Form the pairwise distance matrix equation 3 and partition clients into {C1, . . . , CM} by agglom-
+erative clustering with M ≤Mmax selected by silhouette score.
+Clustered MoE training
+▷rounds Tw+1, . . . , T
+5: for t = Tw + 1, . . . , T do
+6:
+Server: for each client n ∈Cj, build the intra-cluster RoW expert with P = Cj \ {n} and the
+M −1 cross-cluster experts with P = Cj′ for j′̸ = j, in each case using equation 6-equation 8
+for A and equation 9 for B.
+7:
+Client n in parallel: load the frozen RoW and cross-cluster expert states; train (An, Bn)
+and the router ϕn on Dn under equation 4 for E epochs; upload (An, Bn) to the server.
+8: end for
+Post-hoc KFAC Laplace
+▷per client, no communication
+9: for each client n in parallel do
+10:
+Populate the KFAC factors (ΩF
+n , ΛF
+n ) separately for F ∈{A, B} via equation 10, with the
+frozen experts and trained router fixed.
+11:
+Select the prior precision αn by maximizing log p(Dn; αn) on a one-dimensional grid.
+12:
+Draw S posterior factor pairs (An,s, Bn,s) via equation 11 at every adapted layer and predict
+via equation 12.
+13: end for
+Assumption 5 (Slowly-varying frozen experts). Define δt := ∥¯Et+1 −¯Et∥, the cumulative drift
+∆T := PT
+t=1 δt is finite.
+C.3
+PER-STEP LEMMAS
+Lemma 1 (Per-layer Jacobian factorization). For every n, ξ = (x, y), ¯E, Gn and every adapted layer
+ℓ, the per-layer gradient admits the exact factorization
+∇θ(ℓ)
+n Fn(θn; ξ; ¯E, Gn) = g(ℓ)
+n,I(x; Gn) Φ(ℓ)
+n (ξ; θn; ¯E, Gn),
+(16)
+where Φ(ℓ)
+n
+is the per-layer Jacobian factor obtained by pulling the gate scalar g(ℓ)
+n,I out of the
+gradient.
+Proof. By equation 4, the layer-ℓoutput is
+y(ℓ)
+out(x; θn, ¯E, Gn) = W 0,(ℓ)x + g(ℓ)
+n,I(x; Gn) B(ℓ)
+n A(ℓ)
+n x + S(ℓ)(x; ¯E, Gn),
+(17)
+where S(ℓ)(x; ¯E, Gn) = PM
+e=1 g(ℓ)
+n,e(x; Gn) ¯B(e),(ℓ) ¯A(e),(ℓ)x collects the frozen-expert contributions
+and depends on x, ¯E, Gn.
+Let hℓ:= ∇y(ℓ)
+outFn denote the upstream gradient at layer ℓ. Applying the chain rule to equation 17
+and using that g(ℓ)
+n,I(x; Gn) does not depend on θn, so it can be pulled out as a scalar,
+∇A(ℓ)
+n Fn = g(ℓ)
+n,I(x; Gn) (B(ℓ)
+n )⊤hℓx⊤,
+(18)
+∇B(ℓ)
+n Fn = g(ℓ)
+n,I(x; Gn) hℓ(A(ℓ)
+n x)⊤.
+(19)
+Define
+Φ(ℓ)
+n (ξ; θn; ¯E, Gn) :=
+ (B(ℓ)
+n )⊤hℓx⊤, hℓ(A(ℓ)
+n x)⊤
+;
+(20)
+stacking equation 18–equation 19 gives equation 16.
+24
+
+
+Preprint
+Remark 1 (No router-Jacobian remainder). Because g(ℓ)
+n,I(x; Gn) is independent of θn, no remainder
+term arises from differentiating the gate weights, so equation 16 is an exact equality. This holds
+because the router parameters Gn and the LoRA factors θn are disjoint in FLAME.
+A direct consequence of Lemma 1 is the global identity
+∥∇Fn(θn; ξ; ¯E, Gn)∥2 =
+L
+X
+ℓ=1
+ g(ℓ)
+n,I(x; Gn)
+2Φ(ℓ)
+n (ξ; θn; ¯E, Gn)
+2.
+(21)
+Lemma 2 (Effective LΦ-smoothness). Under Assumptions 1 and 3, Lt
+n is LΦ-smooth for every fixed
+t.
+Proof. By Lemma 1 and the θ-independence of g(ℓ)
+n,I,
+∥∇Fn(θ; ξ) −∇Fn(θ′; ξ)∥2 =
+X
+ℓ
+(g(ℓ)
+n,I)2∥Φ(ℓ)
+n (ξ; θ) −Φ(ℓ)
+n (ξ; θ′)∥2 ≤L2
+Φ∥θ −θ′∥2,
+using the ceiling g(ℓ)
+n,I ≤1 and Assumption 1(i). Jensen’s inequality ∥EZ∥≤E∥Z∥extends the
+bound to ∇Lt
+n.
+Lemma 3 (Bounded second moment). Under Assumptions 1 and 3, ∥∇Fn(θ; ξ)∥2 ≤G2
+Φ pointwise,
+hence Eξ∥∇Fn(θ; ξ)∥2 ≤G2
+Φ.
+Proof. From equation 21 and g(ℓ)
+n,I ≤1, ∥∇Fn(θ; ξ)∥2 ≤P
+ℓ∥Φ(ℓ)
+n ∥2 ≤G2
+Φ by Assumption 1
+(ii).
+Lemma 4 (Per-step descent inequality). Under Assumptions 1, 2, 3, and the SGD update equation 15
+with η ∈(0, 1/LΦ], every step k within round t satisfies
+E
+h
+Lt
+n(θ(k+1)
+n
+)
+ θ(k)
+n
+i
+≤Lt
+n(θ(k)
+n ) −η
+2
+∇Lt
+n(θ(k)
+n )
+2 + LΦη2
+2
+G2
+Φ.
+(22)
+Proof. Lemma 2 and the standard descent lemma for LΦ-smooth functions give, deterministically,
+Lt
+n(θ(k+1)
+n
+) ≤Lt
+n(θ(k)
+n ) −η
+
+∇Lt
+n(θ(k)
+n ), ∇Fn(θ(k)
+n ; ξ(k)
+n )
+
++ LΦη2
+2
+∥∇Fn(θ(k)
+n ; ξ(k)
+n )∥2.
+(23)
+Take conditional expectation given θ(k)
+n
+on both sides. The cross term equals η∥∇Lt
+n(θ(k)
+n )∥2 by
+unbiasedness. The quadratic term is bounded via E∥Z∥2 = ∥EZ∥2 + Var(Z) with Var(Z) ≤
+E∥Z∥2 ≤G2
+Φ by Lemma 3, giving ≤∥∇Lt
+n∥2 + G2
+Φ. Substituting,
+E[Lt
+n(θ(k+1)
+n
+) | θ(k)
+n ] ≤Lt
+n(θ(k)
+n ) −η
+ 1 −LΦη
+2
+
+∥∇Lt
+n(θ(k)
+n )∥2 + LΦη2
+2
+G2
+Φ.
+Since η ≤1/LΦ ⇒1 −LΦη/2 ≥1/2, this yields equation 22.
+C.4
+FROZEN-EXPERT DRIFT UNDER GRASSMANNIAN AGGREGATION
+We now bound the cumulative drift ∆T of Theorem 8 under FLAME’s choice of aggregator. The
+Grassmannian construction equation 6–equation 8 can be rewritten as a projection of the Euclidean
+mean onto the consensus row-space (Equation equation 25 below). This rewriting separates the
+per-round change of ¯AP into a basis-frame component, which the Grassmannian projection removes,
+and a row-space component, which both aggregators retain.
+Projection form of the Grassmannian aggregate.
+Let P ⊆{1, . . . , N} \ {n} be a peer set
+(intra-cluster RoW or cross-cluster), with consensus basis ¯Qt
+P from equation 7 at round t. Define the
+consensus projector
+Πt
+P := ( ¯Qt
+P)⊤¯Qt
+P ∈Rdin×din,
+(24)
+which is a rank-r orthogonal projector onto the consensus row-space. Combining equation 8 with the
+definition of ¯AEucl
+P
+=
+1
+|P|
+P
+m∈P Am yields the explicit factorization
+¯AGrass
+P
+(t) =
+¯AEucl
+P
+(t) Πt
+P,
+(25)
+i.e., the Grassmannian aggregator is the Euclidean mean projected onto the consensus row-space.
+25
+
+
+Preprint
+Lemma 5 (Gauge invariance of the consensus projector). For any peer transformation Am 7→RmAm
+with Rm ∈GL(r), the matrices Q⊤
+mQm, ¯PP, and ΠP are invariant.
+Proof. rowspan(RmAm) = rowspan(Am), so the orthogonal projector Q⊤
+mQm depends only on
+the row-space, not on the basis. The remaining quantities are constructed from {Q⊤
+mQm}m∈P via
+equation 6 and equation 24 and inherit gauge invariance.
+Lemma 6 (Drift decomposition: Grass dominates Eucl). For any peer set P and consecutive rounds
+t, t + 1,
+ ¯AGrass
+P
+(t + 1) −¯AGrass
+P
+(t)
+
+F ≤
+ ¯AEucl
+P
+(t + 1) −¯AEucl
+P
+(t)
+
+F +
+ ¯AEucl
+P
+(t)
+
+F
+Πt+1
+P
+−Πt
+P
+
+op.
+(26)
+In particular, when the consensus row-space is stable across rounds (Πt+1
+P
+= Πt
+P),
+ ¯AGrass
+P
+(t + 1) −¯AGrass
+P
+(t)
+
+F ≤
+ ¯AEucl
+P
+(t + 1) −¯AEucl
+P
+(t)
+
+F ,
+(27)
+with strict inequality whenever the Euclidean residual has a nonzero component outside the consensus
+row-space.
+Proof. Using equation 25, add and subtract ¯AEucl
+P
+(t) Πt+1
+P :
+¯AGrass
+P
+(t + 1) −¯AGrass
+P
+(t) =
+  ¯AEucl
+P
+(t + 1) −¯AEucl
+P
+(t)
+
+Πt+1
+P
++ ¯AEucl
+P
+(t)
+ Πt+1
+P
+−Πt
+P
+
+.
+Apply the triangle inequality ∥XY ∥F ≤∥X∥F ∥Y ∥op and enforce ∥Πt+1
+P ∥op = 1 to the first term,
+we obtain equation 26. When Πt+1
+P
+= Πt
+P = Π, the second term vanishes, and the bound reduces to
+equation 27, with strict inequality iff the Euclidean residual has a nonzero component in Π⊥. The
+Euclidean aggregator ¯AEucl
+P
+has no analogous projection step and incurs the residual in full.
+Consequence for ∆T under FLAME’s empirical regime.
+Section 2.2 of the main text (cf. Fig-
+ure 1(a)) documents that within-cluster client A-row-spaces are tightly aligned across the converged
+training trajectory; equivalently, the consensus projectors Πt
+P change slowly across rounds, and the
+second term of equation 26 is dominated by the first component. By equation 27, the per-round
+contribution of the A-factor to δt is strictly smaller under Grass than under Eucl whenever the
+Euclidean residual carries a basis-frame component outside the consensus row-space, i.e., the LoRA
+gauge ambiguity of Section 2.2. The per-round contribution of the B-factor is identical under both
+aggregators (both use Euclidean averaging on B, by Observation 2). Hence
+∆Grass
+T
+≤∆Eucl
+T
+,
+(28)
+with strict inequality whenever the LoRA gauge varies across rounds.
+Lemma 7 (Loss continuity across rounds). Under Assumption 4, for every θ and every two consecu-
+tive rounds t, t + 1,
+Lt+1
+n
+(θ) −Lt
+n(θ)
+ ≤CS δt.
+(29)
+Proof. Take expectation over ξ ∼Dn of the pointwise bound from Assumption 4 with ∥¯Et+1−¯Et∥=
+δt, and apply |E[X −Y ]| ≤E|X −Y |.
+C.5
+MAIN CONVERGENCE THEOREM
+Theorem 8 (Convergence of FLAME’s individual expert). Under Assumptions 1–5, the SGD up-
+date equation 15 runs for K = TE steps with learning rate η ∈(0, 1/LΦ], for every client n,
+1
+K
+K−1
+X
+k=0
+E
+∇Lt(k)
+n
+(θ(k)
+n )
+2 ≤2(L1
+n(θ(0)
+n ) −L⋆
+n)
+ηK
+|
+{z
+}
+initial gap
++ LΦ η G2
+Φ
+|
+{z
+}
+noise floor
++
+2CS∆T
+ηK
+| {z }
+aggregation drift
+.
+(30)
+With D0 := L1
+n(θ(0)
+n ) −L⋆
+n + CS∆T and the choice
+η = min
+
+1
+LΦ ,
+q
+2D0
+LΦG2
+ΦK
+
+,
+(31)
+26
+
+
+Preprint
+equation 30 simplifies to
+1
+K
+K−1
+X
+k=0
+E
+∇Lt(k)
+n
+(θ(k)
+n )
+2 ≤2
+q
+2LΦG2
+ΦD0
+K
++ 2LΦD0
+K
+= O
+ K−1/2
+.
+(32)
+The constant CS∆T in equation 30 is strictly smaller under FLAME’s Grassmannian-on-A aggregator
+than under Euclidean-on-A aggregation, by equation 28.
+Proof. Step 1: Within-round telescope. Sum the per-step descent equation 22 over k = (t −
+1)E, . . . , tE −1 and take total expectation:
+η
+2
+tE−1
+X
+k=(t−1)E
+E
+∇Lt
+n(θ(k)
+n )
+2 ≤E
+
+Lt
+n(θ((t−1)E)
+n
+)
+
+−E
+
+Lt
+n(θ(tE)
+n
+)
+
++ ELΦη2
+2
+G2
+Φ.
+(33)
+Step 2: Cross-round bridge. The iterate θ(tE)
+n
+is shared between the end of round t and the start of
+round t + 1, but the loss switches from Lt
+n to Lt+1
+n
+. Lemma 7 gives
+E
+
+Lt+1
+n
+(θ(tE)
+n
+)
+
+≤E
+
+Lt
+n(θ(tE)
+n
+)
+
++ CSδt.
+(34)
+Step 3: Cross-round telescope. Sum equation 33 over t = 1, . . . , T and chain via equation 34:
+at each round boundary, −E[Lt
+n(θ(tE)
+n
+)] is replaced by −E[Lt+1
+n
+(θ(tE)
+n
+)] + CSδt, then cancels the
+matching term that opens round t + 1. Only the global endpoints survive:
+η
+2
+K−1
+X
+k=0
+E
+∇Lt(k)
+n
+(θ(k)
+n )
+2 ≤L1
+n(θ(0)
+n ) −E
+
+LT
+n(θ(T E)
+n
+)
+
++
+T −1
+X
+t=1
+CSδt + KLΦη2
+2
+G2
+Φ.
+(35)
+Step 4: Lower bound and rearrange. Apply Assumption 2 (E[LT
+n(θ(T E)
+n
+)] ≥L⋆
+n), use PT −1
+t=1 δt ≤
+∆T , and divide by ηK/2 to obtain equation 30.
+Step 5:
+Closed-form rate.
+The unconstrained minimizer of
+2D0
+ηK + LΦηG2
+Φ is η⋆
+=
+p
+2D0/(LΦG2
+ΦK), attaining 2
+p
+2LΦG2
+ΦD0/K. We split into two cases for equation 31:
+• If η⋆≤1/LΦ (large K), η = η⋆gives bound 2
+p
+2LΦG2
+ΦD0/K; the second term in
+equation 32 is non-negative slack.
+• If η⋆> 1/LΦ (small K, equivalent to K < 2LΦD0/G2
+Φ), η = 1/LΦ gives initial-gap
+term 2LΦD0/K and noise-floor term G2
+Φ. The condition K < 2LΦD0/G2
+Φ implies G2
+Φ <
+2
+p
+2LΦG2
+ΦD0/K, so the bound in equation 32 dominates.
+Step 6: Comparison to Euclidean aggregation. The cumulative drift ∆T enters equation 30
+(and D0) linearly through the additive term 2CS∆T
+ηK
+, so the bound is monotone in ∆T ; equation 28
+gives ∆Grass
+T
+≤∆Eucl
+T
+with strict inequality whenever the LoRA gauge varies across rounds. The
+Grassmannian-aggregator bound is therefore strictly tighter in this regime.
+C.6
+ROLE OF THE GATE FLOOR: FISHER MASS
+Theorem 8 uses the gate ceiling but not the floor. The floor gmin > 0 enters elsewhere: it gives a
+uniform per-token lower bound on the gradient on the individual expert, and hence on the Fisher
+mass accumulated by the post-hoc Laplace stage of Section 3.3.
+Lemma 9 (Per-step gradient lower bound). Under Assumption 3, for every n, θ, ξ = (x, y), Gn, ¯E
+and every ℓ,
+∇θ(ℓ)
+n Fn(θ; ξ; ¯E, Gn)
+2 ≥g2
+min
+Φ(ℓ)
+n (ξ; θ; ¯E, Gn)
+2.
+(36)
+Proof. Lemma 1 gives ∥∇θ(ℓ)
+n Fn∥= g(ℓ)
+n,I∥Φ(ℓ)
+n ∥≥gmin∥Φ(ℓ)
+n ∥by the floor; squaring yields equa-
+tion 36.
+27
+
+
+Preprint
+Corollary 1 (Uniform Fisher contribution). The Kronecker-factored Fisher equation 10 accumulated
+by FLAME’s post-hoc Laplace stage receives a contribution from every token ξ in the support of Dn
+with multiplicative weight at least g2
+min, uniformly in ξ.
+Proof. The KFAC factors are gradient outer products; equation 36 provides a uniform pointwise
+lower bound on each token’s contribution.
+Why FLAME and not FedALT.
+For FLAME’s enlarged-gate router, gmin > 0 is structurally
+guaranteed: pigeonhole on the 2(M + 1) −1-dimensional softmax forces at least one individual
+position into every top-(M + 1) selection, with post-softmax weight bounded away from 0 on the
+compact range of router logits. For FedALT’s unconstrained two-expert mixer, no such bound holds:
+the gate weight on the individual expert can be driven arbitrarily small on tokens where the mixer
+prefers the Row expert, so gmin = 0 in general. Corollary 1 therefore applies to FLAME but not to
+FedALT, formalizing the qualitative contrast of Section 3.3.
+Comparison to prior personalized federated LoRA analyses.
+The convergence analyses in
+FedALT (Bian et al., 2026) and FedLEASE (Wang et al., 2026) establish a parameter-sequence
+stability bound of the form ∥Zt+1
+k
+−Zt
+k∥→O(ϵ/(1 −β)) under per-client strong convexity and
+smoothness, where β is the Lipschitz constant of the optimal-parameter map with respect to the
+frozen aggregate. Theorem 8 works in the nonconvex SGD setting and provides an O(K−1/2) rate to
+a stationary point, so the two analyses target different quantities and are not directly comparable as
+numerical statements. What is specific to our bound is that each additive term in equation 30 traces
+back to a single FLAME component: the smoothness and variance constants LΦ and G2
+Φ are induced
+by the gate ceiling of the enlarged router, the cumulative drift is controlled by the Grassmannian
+aggregator through Lemma 6, and the Fisher-mass condition used by the Laplace stage is supplied
+by the gate floor through Corollary 1. The FedALT and FedLEASE bounds depend on β alone,
+which is consistent with neither method introducing a manifold-aware aggregator or a Bayesian
+post-processing step that would require this kind of decomposition.
+28

@@ -1,0 +1,4020 @@
+PureLoRA+: Rethinking Joint Training
+for Multimodal Continual Instruction Tuning
+Huiyu Yi1,2
+Bogang Zhang1,2,*
+Yongqi Xu1,2,*
+Xu Zhiming1,2
+Dunwei Tu1,2
+Baile Xu1,2,†
+Furao Shen1,2,†
+1School of Artificial Intelligence, Nanjing University, China
+2National Key Laboratory for Novel Software Technology, Nanjing University, China
+huiyuyi@smail.nju.edu.cn, {xubaile, frshen}@nju.edu.cn
+*Equal contribution as second authors.
+†Corresponding authors.
+Abstract
+Full-data joint training is commonly regarded as a perfor-
+mance upper bound for multimodal continual instruction
+tuning (MCIT). We revisit this view by comparing a shared
+adapter, jointly trained experts, and independently trained
+experts under the same LoRA parameter budget. Surpris-
+ingly, the simple PureLoRA baseline can outperform joint
+training by learning task-specific adaptations separately
+and combining experts through soft routing only at infer-
+ence. Through update interventions and training trajecto-
+ries, we reveal two costs of joint optimization: cross-task
+update interference and asynchronous learning progress.
+Fixed-pool routing comparisons further show that expert
+matching and weight allocation jointly affect generation
+quality. These findings motivate PureLoRA+, which im-
+proves how independently learned experts are retained and
+composed. Expert Checkpoint Selection retains a suitable
+state for each task based on validation generation quality.
+Whitened Prototype Matching estimates within-task covari-
+ance to improve prototype matching. Routing Scale Cal-
+ibration solves a one-dimensional convex problem to cal-
+ibrate the concentration of expert weights. The two rout-
+ing components share a compact frozen-feature buffer; cal-
+ibration requires neither raw-image replay nor generative-
+model forward passes. On the 34-task FLEX benchmark,
+PureLoRA+ achieves a MacroScore of 59.80, exceeding
+one- and three-epoch PureLoRA by 5.21 and 1.90 points,
+respectively. UCIT and TriGap show limited routing gains
+under near-saturated expert matching. The routing compo-
+nents also improve SAME and DISCO with little additional
+computation or storage.
+S
+M
+PureLoRA
+0
+20
+40
+60
+80
+MacroScore
+(a) UCIT
+68.08
+78.33
+71.52
+79.24
+76.20
+80.41
+S
+M
+PureLoRA
+(b) TriGap
+47.10
+52.48
+46.03
+52.88
+49.08
+53.73
+Epoch 1
+Epoch 3 extension
+Figure 1. Test M of S, M, and PureLoRA on UCIT and Tri-
+Gap, using expert ranks 16 and 8, respectively. Each benchmark
+matches the LoRA A/B budget across methods. Solid bars show
+one-epoch results; hatched extensions mark three-epoch scores.
+1. Introduction
+Multimodal continual instruction tuning (MCIT) requires
+a multimodal model to acquire new capabilities sequen-
+tially while continuing to answer earlier tasks with lim-
+ited access to historical data. Pretrained vision–language
+models [2, 16] provide general visual understanding and
+language generation capabilities, while LoRA [13] enables
+task adaptation with relatively few parameters.
+Training
+multiple tasks together is naturally appealing: capabili-
+ties learned from one task may benefit another. Full-data
+joint training further allows the model to revisit every task
+throughout training, eliminating catastrophic forgetting. It
+is therefore commonly used as an upper-bound reference for
+continual learning.
+We begin with S, a joint model in which all tasks share a
+single LoRA. In sequential fine-tuning, CoIN [5] shows that
+1
+arXiv:2612.00077v1  [cs.LG]  30 Nov 2026
+
+
+replacing a single LoRA with routable experts can encour-
+age specialization and mitigate forgetting. We bring this
+question to joint training: under the same LoRA parameter
+budget, we train multiple experts and their router together
+on all tasks, obtaining M. PureLoRA [29], in contrast, trains
+one LoRA independently for each task and combines ex-
+perts only at inference, providing a minimal baseline for
+task-independent adaptation. The comparison in Fig. 1 re-
+veals a surprising result: independently trained PureLoRA
+achieves higher full-test scores on both UCIT and TriGap.
+This prompts us to reconsider whether joint training should
+serve as a performance upper bound.
+Why can a sim-
+ple method that learns tasks separately outperform a joint
+model with access to all training data?
+Through update interventions and analyses of training
+trajectories, we identify two costs of joint training. Updates
+from other tasks can weaken capabilities already acquired
+by the current task, and different tasks reach their best per-
+formance at different training stages. Independent experts
+preserve a separate set of parameters for each task and allow
+each task to retain a suitable training state. However, stan-
+dard PureLoRA trains every expert for the same number of
+epochs, leaving this freedom to select states independently
+unused.
+At inference, PureLoRA combines experts according to
+the similarity between the input image and question and task
+prototypes. Routing comparisons with a fixed expert pool
+show that both expert selection and weight allocation affect
+the quality of generated answers. With distinctive task in-
+puts, prototype matching can already approach perfect task
+identification. As expert pools grow and input formats over-
+lap, matching and weight allocation become more conse-
+quential [29]. With the same similarity scores, soft compo-
+sition can outperform hard selection. Standard PureLoRA
+nevertheless fixes both the cosine metric and routing scale,
+leaving these choices untuned.
+Motivated by this analysis of PureLoRA and joint train-
+ing, we propose PureLoRA+.
+During training, Expert
+Checkpoint Selection (ECS) generates answers on the cur-
+rent task’s validation set and uses that task’s evaluation met-
+ric to choose which checkpoint to retain. For expert com-
+position, Whitened Prototype Matching (WPM) estimates
+within-task variation from a small buffer of replay features,
+reducing the influence of unstable directions on similar-
+ity. Routing Scale Calibration (RSC) uses the same feature
+buffer and source labels to determine how concentrated the
+expert weights should be. WPM can change the ranking of
+experts, while RSC adjusts their relative weights for a given
+ranking. Experts still learn separately; data guide which
+states to retain and how to combine them.
+Our contributions are threefold:
+• We systematically examine joint training as a per-
+formance upper bound. We compare a shared adapter,
+jointly trained experts, and independently trained experts,
+and use update interventions and training trajectories to ex-
+plain their performance differences.
+• We analyze the strengths and untapped potential of
+PureLoRA’s independent training and soft routing. We
+investigate how separate parameters protect task capabili-
+ties and how expert selection and soft composition affect
+generation, identifying expert checkpoints, matching met-
+rics, and routing scales as three directions for improvement.
+• We propose PureLoRA+. ECS, WPM, and RSC retain
+suitable expert states for individual tasks and improve ex-
+pert matching and composition using a small shared feature
+buffer. PureLoRA+ reaches 59.80 MacroScore on 34-task
+FLEX, and its routing components also improve SAME and
+DISCO.
+2. Related Work
+2.1. Multimodal Continual Instruction Tuning
+MCIT expands model capabilities through sequential in-
+struction tuning, with retention of earlier tasks as a cen-
+tral challenge [5]. Methods stabilize shared experts, as in
+MoELoRA and SAME [5, 28], or expand, decompose, and
+select task parameters, as in PureLoRA, ProgLoRA, HiDe-
+LLaVA, and DISCO [10, 11, 29, 33]. Other approaches use
+embedding or prompt expansion [3, 34], regularization [6],
+or parameter isolation [35, 36].
+Task competition and unequal learning rates are also cen-
+tral to multi-task learning, motivating task grouping, gradi-
+ent coordination, and dynamic balancing [4, 8, 15, 25, 32].
+We examine their effects on MCIT expert training.
+2.2. Expert Composition and Routing
+Methods compose independent task LoRAs at inference
+using different selection and weighting signals:
+unsuit-
+able experts may introduce irrelevant updates, while single-
+expert selection may forgo useful cross-task contributions.
+AdapterFusion separates task adaptation from knowledge
+composition [23]. Arrow selects experts by aligning hid-
+den states with representative LoRA directions [22]; Latent-
+LoRA estimates task weights from a Gaussian mixture
+over frozen embeddings [1]; FLEX formulates task iden-
+tification as class-incremental learning and incorporates
+multi-prototype, random-projection, and reconstruction-
+based classifiers [20, 29–31].
+3. Problem Setup and Comparison Framework
+3.1. Multimodal Continual Instruction Tuning
+The model sequentially learns T tasks with training sets Di.
+Input x = (I, Q) contains an image and a text instruction,
+possibly with conversation history. After training task t, it
+is tested on tasks 1, . . . , t without task identities at infer-
+ence. Continual learning accesses only current-task data
+2
+
+
+and bounded historical replay; joint training accesses all
+task training sets simultaneously.
+The compared models freeze the pretrained backbone
+and learn LoRA adaptation parameters. P/M training av-
+erages valid tokens within each current answer, excluding
+inputs, historical answers, and padding; S’s loss reduction
+is specified in Supplement A.4. Generated answers are eval-
+uated with each task’s official metric; their arithmetic mean
+is the MacroScore M.
+3.2. S, M, and PureLoRA
+We compare three learning strategies. S jointly trains one
+rank-(T × r) LoRA on all tasks. M jointly trains T rank-
+r experts and their routers. PureLoRA (P) independently
+trains one rank-r expert per task. All three have equal LoRA
+A/B parameter counts over the same adapted modules. S to
+M compares a shared adapter with expert mixtures; M to P
+compares joint with independent learning.
+For M and P, adapted module ℓprocesses token u as
+h′
+ℓ,u = W0,ℓhℓ,u + κ
+X
+i
+qℓ,u,iBℓ,iAℓ,ihℓ,u,
+(1)
+where hℓ,u is the module input, W0,ℓis frozen, Aℓ,i, Bℓ,i
+are expert factors, and κ is the LoRA scale. Let Θ0 and Θi
+denote the frozen backbone and expert i parameters. M’s
+linear routers compute softmax weights from hℓ,u, varying
+across modules and tokens; the answer loss jointly trains
+all experts and routers. P updates only Θi on task i and
+combines frozen experts at inference.
+P uses nearest-class-mean (NCM) matching [21]. Let
+um(x) ∈Rdm be the normalized frozen image or current-
+instruction feature and νm
+i
+its mean training-feature proto-
+type for task i, with m ∈{I, Q}. With routing scale α
+(default 28),
+sNCM
+i
+(x) = 1
+2
+
+cos(uI(x), νI
+i ) + cos(uQ(x), νQ
+i )
+
+,
+qP
+i (x) =
+exp{αsNCM
+i
+(x)}
+Pt
+j=1 exp{αsNCM
+j
+(x)}
+.
+(2)
+Missing modalities are excluded from the average. Text
+matching encodes only the current instruction, excluding
+historical answers. Weights are computed once before each
+generation and fixed across all adapted modules and gener-
+ated tokens: qℓ,u,i = qP
+i (x). P1 and P3 denote expert pools
+independently trained for one and three epochs; numbers
+following M likewise indicate training epochs.
+3.3. Joint Hard Routing
+With P’s expert pool frozen, we train a linear classi-
+fier on all task training data using source-task labels and
+task-balanced cross-entropy, obtaining joint hard routing
+PJR. The classifier reads frozen image–text features and
+Table 1. Cross-task update interference on UCIT, measured by
+CLEVR accuracy (%).
+Update branch
+CLEVR
+Starting model
+80.43
+Interleaved tasks
+82.17
+Target task only
+83.40
+Other tasks only
+79.60
+Other-task learning rate ×0.5
+82.80
+modality-validity indicators, selects one expert before gen-
+eration, and fixes that choice across all modules and gener-
+ated tokens. Like S and M, PJR accesses all training data
+and serves as an “upper-bound” reference for the indepen-
+dently trained expert paradigm under full-data access.
+P, NCM hard routing, and PJR share the same expert
+pool. They compare soft composition with hard selection
+under identical NCM scores, and prototype matching with
+full-data learned matching under hard selection. Complete
+objectives, parameter counts, and representational relations
+appear in Supplement B.
+4. Independent Learning and Expert Routing
+4.1. Joint and Independent Training
+After three epochs, P scores 80.408 on UCIT and 53.732 on
+TriGap, compared with 79.242 and 52.884 for M (Fig. 1).
+LoRA A/B budgets are matched across methods within each
+benchmark. FLEX shows a different outcome after three
+epochs: M reaches 60.926 versus P’s 57.903 (Table 4). Joint
+training’s benefit therefore depends on the task setting. We
+examine parameter updates, learning progress, and infer-
+ence routing. Section 6.4 examines fixed-expert retrieval
+on FLEX.
+4.2. Cross-Task Update Interference
+Training on one task in M modifies experts also used by
+other tasks. We examine how these shared updates affect
+CLEVR by comparing interleaved, target-only, and other-
+task updates from the same starting state. Branches that
+update CLEVR use identical target data.
+Target-only updates yield the highest CLEVR score,
+even though interleaved updates also improve over the
+starting model (Table 1). Halving the other-task learning
+rate improves over full-rate interleaving while retaining the
+same update schedule.
+Other-task updates can therefore
+limit the benefit of target-task training. P does not modify
+expert i when training task j, preserving expert i’s single-
+expert function and leaving expert composition to inference.
+Supplement D provides full settings, FLEX diagnostics, and
+theoretical derivations.
+3
+
+
+1
+2
+3
+3.5
+Training epoch
+−20
+−15
+−10
+−5
+0
+Score − task peak (pp)
+(a) UCIT
+★★
+★★
+★★
+ImageNet-R
+ArxivQA
+Vizcap
+IconQA
+CLEVR
+Flickr30k
+1
+2
+3
+3.5
+Training epoch
+−30
+−20
+−10
+0
+Score − task peak (pp)
+(b) TriGap
+★
+★★
+★★★★★
+★★
+PMCVQA
+DocVQA
+ChartQA
+IconQA
+InfographicVQA
+ArxivQA
+Roadside
+ChemVQA
+FloodNetVQA
+CLEVR
+Figure 2. M’s per-task scores relative to their maxima: (a) UCIT;
+(b) TriGap, with rank 16 per expert. Zero is each task’s best mea-
+sured score; stars mark peak epochs.
+4.3. Asynchronous Learning Progress
+Figure 2 shows different task-specific peak epochs.
+On
+UCIT, ArxivQA and Flickr30k peak at epoch 2, while
+IconQA and CLEVR peak at epoch 3.5. On TriGap, Arx-
+ivQA peaks at epoch 1, while IconQA and ChemVQA peak
+at epoch 3.5. Continuing joint training therefore improves
+some tasks while others decline, requiring a shared check-
+point to trade off their progress. P stores task parameters in-
+dependently, allowing experts from different training stages
+to coexist.
+This motivates selecting each task’s retained
+state by its validation generation quality. Supplement D.4
+quantifies the cost of a shared checkpoint.
+4.4. Soft Routing Approaches Joint Routing
+We vary the routing scale α in Eq. (2) with the one-epoch
+FLEX expert pool fixed. NCM soft routing improves from
+54.596 at α = 28 to 56.272 at α = 80. NCM hard rout-
+ing scores 54.261, and full-data PJR scores 56.394. With a
+suitable scale, simple NCM soft routing comes within 0.122
+points of PJR, approaching the performance of a router
+trained on all task data.
+This result identifies two opportunities: improving the
+metric for expert ranking and calibrating the scale for
+weight concentration.
+Standard PureLoRA uses a fixed
+1
+10
+28
+80
+480
+Routing scale α (log scale)
+40
+45
+50
+55
+
+Joint hard PJR: 56.394
+NCM hard: 54.261
+56.272
+NCM soft routing
+Figure 3. Routing scale on FLEX. The solid curve shows NCM
+soft routing; dashed lines show NCM hard and full-data joint hard
+routing. The star is the best measured soft-routing score.
+cosine metric and a manually chosen scale, leaving both
+choices open to data-driven refinement.
+5. PureLoRA+
+Building on these findings, PureLoRA+ retains indepen-
+dently trained task experts and improves their state selec-
+tion and inference composition (Fig. 4). Expert Checkpoint
+Selection (ECS) retains a suitable checkpoint for each task.
+Using a shared feature buffer, Whitened Prototype Match-
+ing (WPM) exploits within-task variation to improve expert
+matching, while Routing Scale Calibration (RSC) automat-
+ically calibrates the mixture scale from data.
+5.1. Expert Checkpoint Selection
+For task i, we split training data into Dfit
+i and temporary val-
+idation data Vi by original conversation and image groups,
+keeping each group in one partition. Training updates only
+the current expert and saves states Θ(e)
+i
+at candidate check-
+points e ∈Ei.
+For each validation input, we generate an answer using
+task i’s expert and evaluate the entire validation set with the
+task’s official metric mi. Writing Yi = {y}(x,y)∈Vi for the
+reference answers, we obtain
+ˆy(e)
+i
+(x) = Decode(Θ0, Θ(e)
+i , x),
+bSi(e) = mi
+
+{ˆy(e)
+i
+(x)}x∈Vi, Yi
+
+.
+(3)
+We select
+e⋆
+i ∈arg max
+e∈Ei
+bSi(e),
+Θ⋆
+i = Θ(e⋆
+i )
+i
+,
+(4)
+breaking ties with a fixed, predefined ordering of the candi-
+dates. The final expert pool consists of the selected states
+Θ⋆
+i .
+4
+
+
+Multitask
+All task data
+S
+M
+PJR
+Hard
+Upper
+bound?
+Hard / soft
+Original PureLoRA
+1
+2
+t
+Task-wise experts
+NCM
+Three fixed choices
+Fixed cosine metric
+Fixed weight scale
+Uniform epochs
+Feature buffer
+WPM · Matching
+RSC · Mixing
+ECS · Expert states
+Within-task covariancê
+
+W =̂ 
+−1/2
+Before
+After
+Same transform · cosine
+Scale fit
+q = softmax(⋆s)
+Flat
+Selected
+Sharp
+Task validation
+1
+2
+t
+Inference
+Expert weights q
+Selected
+LoRAs
+CLIP
+WPM
+RSC
+VLM adapted layers
+q1W1
+q2W2
+qtWt
+Frozen layer
++
+Answer
+Original input
+
+Loss
+1
+2
+t
+1
+2
+3
+Epoch
+Score
+Figure 4. PureLoRA+ framework. ECS selects expert states; WPM and RSC share a feature buffer to improve matching and weight
+allocation. Fused image–text scores yield fixed expert weights for generation. Flames/snowflakes denote trainable/frozen modules; curves
+and point clouds illustrate the mechanisms.
+All candidates share the validation set and use the current
+task’s expert. Selection retains complete A/B parameters
+from one checkpoint per task; after current-task data are
+released, only the selected expert and bounded feature cache
+remain.
+5.2. Whitened Prototype Matching
+We sample group-disjoint geometry and calibration sets Gi
+and Ci only from Dfit
+i , grouping by original images and
+conversations. Each set retains up to 512 question–answer
+units, using its actual size when fewer are available. The
+two subsets form one shared per-task buffer of at most 1,024
+frozen image–text feature pairs, with modality masks and
+source labels. Both streams are normalized, stored in FP16,
+and renormalized when read. Inference uses the same quan-
+tization and normalization procedure, yielding ¯um(x).
+Cosine matching treats all directions equally and can be
+affected by within-task variation in backgrounds, layouts,
+or wording. WPM estimates this variation from within-task
+residuals and transforms inputs and prototypes identically,
+following the principle of within-class covariance normal-
+ization [12].
+With multiple experts available at stage t, let Gm
+i contain
+geometry samples with valid modality m, with nm
+i = |Gm
+i |
+and Nm = Pt
+i=1 nm
+i . The task prototypes and global mean
+are
+µm
+i =
+1
+nm
+i
+X
+x∈Gm
+i
+¯um(x),
+cm =
+1
+Nm
+t
+X
+i=1
+X
+x∈Gm
+i
+¯um(x).
+(5)
+With the within-task residual ri,m(x) = ¯um(x) −µm
+i , the
+within-task covariance is
+Sm =
+1
+Nm
+t
+X
+i=1
+X
+x∈Gm
+i
+ri,m(x)ri,m(x)⊤.
+(6)
+Keeping the means in Eq. (5) unchanged when constructing
+residuals, we stabilize finite-sample estimation with oracle
+approximating shrinkage (OAS) [7]:
+bΣm = (1 −λm)Sm + λm
+tr(Sm)
+dm
+Idm,
+Wm = bΣ−1/2
+m
+,
+(7)
+5
+
+
+where OAS estimates λm. Each modality has one shared
+covariance matrix and transformation.
+We subtract the same global mean from the input and
+each task prototype, then apply the same transformation:
+vm(x) = Wm
+ ¯um(x) −cm
+
+,
+bm
+i = Wm
+ µm
+i −cm
+
+.
+(8)
+Their matching score is
+sm
+i (x) =
+vm(x)⊤bm
+i
+∥vm(x)∥2∥bm
+i ∥2
+.
+(9)
+Equation (9) is a centered cosine under the metric bΣ−1
+m :
+directions with larger within-task variance receive less
+weight, so WPM can change expert rankings.
+Supple-
+ment B.5 gives the expanded identity.
+To combine image and text scores, let om(x) indicate
+whether the input actually contains modality m, and let
+pm
+i
+indicate whether expert i has a corresponding proto-
+type. Define ωm
+i (x) = om(x)pm
+i
+and the eligible expert
+set At(x) = {i ≤t : P
+m ωm
+i (x) > 0}. For an eligible
+expert, the fused score is
+si(x) =
+P
+m∈{I,Q} ωm
+i (x)sm
+i (x)
+P
+m∈{I,Q} ωm
+i (x)
+.
+(10)
+When both modalities are valid, they receive equal weight;
+when one is missing, only the other is used. Modality va-
+lidity comes from the original input records. Blank images
+inserted by the encoding pipeline are excluded from visual
+matching.
+For cosine matching, we directly compute the cosine
+similarity between ¯um(x) and the geometry-set prototype
+µm
+i , then combine modalities using Eq. (10). The calibra-
+tion set is used exclusively to fit the routing scale.
+5.3. Routing Scale Calibration
+Generation also depends on expert-weight allocation: ex-
+cessive concentration amplifies matching errors, whereas
+diffuse weights dilute relevant experts.
+Following scalar
+temperature calibration [9], RSC learns a global scale from
+independent calibration samples to control soft-routing con-
+centration.
+For the eligible expert set At(x) at stage t, a nonnegative
+scale α controls concentration:
+qj(x; α) =
+exp{αsj(x)}
+P
+k∈At(x) exp{αsk(x)},
+j ∈At(x),
+α ≥0.
+(11)
+All other experts receive zero weight. At α = 0, the dis-
+tribution is uniform over eligible experts; larger scales con-
+centrate more weight on experts with higher scores.
+For calibration sample xn, let cn be its source task and
+ni = |Ci| be task i’s actual number of calibration samples.
+Write An = At(xn), Kn = |An|, and snj = sj(xn). We
+smooth source-task targets [26]. When multiple experts are
+eligible, the source expert receives most of the target mass,
+with the remainder distributed uniformly over the other eli-
+gible experts:
+eyn,cn = ncn + 1
+ncn + 2,
+eynj =
+1
+(ncn + 2)(Kn −1),
+j ∈An \ {cn}.
+(12)
+If only one expert is eligible, it receives all target mass.
+Tasks receive equal weight, as do samples within each task,
+giving wn = 1/(tncn). RSC minimizes soft-target cross-
+entropy on the calibration set:
+Jt(α) =
+X
+n
+wn
+h
+log
+X
+j∈An
+eαsnj −α
+X
+j∈An
+eynjsnj
+i
+. (13)
+Soft targets assign positive mass to alternative eligible ex-
+perts. If any sample has unequal eligible scores, its target
+mean score is below the maximum and its loss grows as
+the scale tends to infinity. The optimum is therefore finite
+even if the source expert always ranks first; Supplement B.5
+gives details.
+With scores fixed, write qn = q(xn; α). The gradient
+is the difference between predicted and target mean scores;
+the curvature is the predicted score variance:
+J ′
+t (α) =
+X
+n
+wn
+
+Eqn[snj] −Eeyn[snj]
+
+,
+J ′′
+t (α) =
+X
+n
+wn Varqn(snj) ≥0.
+(14)
+We solve this one-dimensional problem in FP64, starting
+from α = 0. Each Newton candidate is projected onto the
+nonnegative half-line, followed by backtracking along the
+projected direction until a descent condition is satisfied. If
+every sample has equal scores across its eligible experts, the
+scale is unidentifiable and routing assigns uniform weights
+within each sample’s eligible set.
+Calibration uses only frozen features, matching scores,
+and source task labels; identical features and matching met-
+rics therefore yield the same scale for P1 and ECS. Before
+generation, Eq. (11) computes weights once; Eq. (1) com-
+bines LoRA updates in every adapted module with those
+weights fixed throughout generation. Supplement B.6 gives
+the complete training and inference procedure.
+6. Experiments
+6.1. Experimental Setup
+Benchmarks and metrics.
+We evaluate UCIT [10] (6
+tasks), TriGap [28] (10), and FLEX [29] (34). FLEX is our
+6
+
+
+Task-category M ↑
+Overall
+Method
+Classification
+Captioning
+MCQ
+VQA
+M ↑
+G ↑
+R ↑
+Multitask-S
+74.19
+48.66
+68.16
+43.59
+53.45
+—
+—
+Multitask-M
+74.79
+50.12
+69.12
+45.27
+54.81
+—
+—
+Multitask-PJR
+61.99
+58.98
+73.34
+48.81
+56.39
+91.59
+90.94
+MoELoRA [5]
+18.79
+30.95
+60.63
+42.39
+42.00
+—
+—
+ProgLoRA [33]
+36.33
+41.50
+63.38
+41.68
+45.35
+—
+—
+HiDe-LLaVA [10]
+59.49
+45.81
+58.49
+35.54
+44.39
+56.59
+79.69
+SAME [28]
+47.99
+51.70
+67.79
+44.38
+50.16
+53.65
+75.30
+DISCO [11]
+44.85
+51.57
+70.30
+44.56
+50.32
+43.90
+63.95
+PureLoRA [29]
+57.04
+57.02
+72.42
+47.51
+54.60
+60.81
+83.77
+PureLoRA+ (W+R)
+66.66±0.20
+(+9.62)
+58.53±1.01
+(+1.51)
+73.81±0.51
+(+1.40)
+48.74±0.09
+(+1.24)
+57.11±0.13
+(+2.52)
+79.73
+85.68
+PureLoRA (3 ep.)
+62.51
+58.01
+75.62
+50.54
+57.90
+59.88
+80.81
+PureLoRA+
+69.44±0.29
+(+6.93)
+58.88±0.81
+(+0.88)
+76.77±0.34
+(+1.15)
+51.55±0.08
+(+1.01)
+59.80±0.06
+(+1.90)
+79.73
+85.68
+Table 2. FLEX results (34 tasks; 5/2/7/20 per category). S/M train for one epoch; PJR uses one-epoch experts. W+R denotes WPM+RSC;
+PureLoRA+ adds ECS. PureLoRA+ rows report mean±sample std. over three training seeds (42–44). Red parentheses: gains over the
+preceding PureLoRA row, before rounding. Bold/underline: best/second-best generation means.
+main routing benchmark; shorter UCIT/TriGap sequences
+have near-saturated matching (full results in Supplement C).
+We average official task scores without weighting to obtain
+M. External-routing metrics are the task-averaged source-
+expert weight G and sample-weighted strict source-expert
+matching rate R, both in percent.
+Implementation.
+Controlled models use LLaVA-1.5-
+7B [16] in PRISM [27], freezing the language backbone,
+vision encoder, and multimodal projector. FLEX experts
+adapt attention/FFN projections with rank-8 LoRA (κ = 2).
+PureLoRA uses AdamW [17] (peak learning rate 2 × 10−4;
+effective batch 16). The PureLoRA+ variants in Table 2 and
+the UCIT/TriGap training-seed comparisons use seeds 42–
+44; other experiments use 42. Frozen CLIP-L/14-336 [24]
+provides image/current-instruction routing features; decod-
+ing is deterministic. WPM and RSC share cached frozen
+features without raw replay; efficiency details appear in
+Supplement F.
+6.2. Main Results on FLEX
+Table 2 pairs W+R and full PureLoRA+ with one- and
+three-epoch PureLoRA, respectively,
+matching expert-
+training epochs and LoRA capacity.
+PureLoRA (54.60)
+exceeds MoELoRA (42.00) and ProgLoRA (45.35), ap-
+proaching Multitask-M (54.81). W+R reaches 57.11±0.13
+(+2.52 over PureLoRA), exceeding all three full-data ref-
+erences.
+Full PureLoRA+ reaches 59.80 ± 0.06 (+1.90
+over three-epoch PureLoRA’s 57.90; +5.21 over one-epoch
+PureLoRA). It leads overall and in MCQ/VQA; Multitask-
+M leads classification and Multitask-PJR captioning. Over
+three-epoch PureLoRA, gains are 6.93 points (classifica-
+SAME
+DISCO
+48
+50
+52
+54
+
++1.13
++1.98
+(a) Generation result
+50.16
+50.32
+51.29
+52.30
+SAME
+G
+SAME
+R
+DISCO
+G
+DISCO
+R
+40
+50
+75
+100
+Routing (%)
+53.65
+64.77
+75.30
+75.80
+43.90
+59.93 63.95
+67.69
+(b) Source-expert weight and matching
+Original
++ WPM + RSC
+Figure 5. WPM+RSC transfers to SAME and DISCO. (a) M and
+gains; (b) G, R (%), with lines linking before/after results. Experts
+and native composition remain fixed.
+tion), 0.88 (captioning), 1.15 (MCQ), and 1.01 (short-
+answer VQA), improving all categories beyond longer
+training.
+Strict matching rises from 83.77% to 85.68%, and
+source-expert weight from 60.81% to 79.73%. Seed-42 ab-
+lations separate checkpoint selection from routing; training-
+seed statistics appear in Supplementary Table S7.
+7
+
+
+Method
+ECS
+WPM
+RSC
+M ↑
+G ↑
+R ↑
+PureLoRA
+–
+–
+–
+54.60
+60.81
+83.77
++ WPM
+–
+✓
+–
+56.63
+75.95
+85.68
++ RSC
+–
+–
+✓
+56.10
+74.32
+83.77
++ WPM + RSC
+–
+✓
+✓
+56.98
+79.73
+85.68
+PureLoRA (3 ep.)
+–
+–
+–
+57.90
+59.88
+80.81
++ ECS
+✓
+–
+–
+58.10
+59.88
+80.81
++ ECS + WPM
+✓
+✓
+–
+59.42
+75.95
+85.68
++ ECS + RSC
+✓
+–
+✓
+58.89
+71.18
+80.81
+PureLoRA+
+✓
+✓
+✓
+59.85
+79.73
+85.68
+Table 3. FLEX ablations. Upper: routing components with one-
+epoch experts. Lower: uniform three-epoch experts versus ECS
+and its combinations.
+Component variants use the ECS split
+and their own prototypes; α = 28 without RSC. Metrics follow
+Sec. 6.1.
+6.3. Component Ablations
+Table 3 separates one-epoch routing (upper) from ECS and
+its routing combinations (lower), using variant-specific pro-
+totypes and scales.
+With one-epoch experts, WPM and RSC score 56.63 and
+56.10; combining them reaches 56.98 and improves both
+routing metrics.
+Against uniformly retained third-epoch experts, ECS
+raises M from 57.90 to 58.10 with identical routing weights
+and unchanged G, R, isolating task-specific checkpoint se-
+lection from longer training. On the selected pool, adding
+WPM or RSC reaches 59.42 or 58.89; combining both
+reaches 59.85, exceeding the stronger pair by 0.43 points.
+With identical WPM+RSC weights, one-epoch and
+ECS-selected experts score 56.98 and 59.85. Training and
+selection improve expert capabilities; WPM and RSC im-
+prove their composition.
+6.4. Expert Capability and Retrieval
+P leads on UCIT/TriGap at both training budgets (Table 4a).
+On FLEX, M and P are nearly tied after one epoch (54.81
+versus 54.60), whereas M leads by 3.02 points after three
+(60.93 versus 57.90). Longer training strengthens the joint
+reference on FLEX.
+We examine a third factor behind P’s advantage: reli-
+able expert retrieval. Parameter isolation protects learned
+adaptations, but shifts the burden to retrieving them from
+an expanding expert pool. Freezing preserves an expert’s
+parameters; successful inference still requires retrieving it
+and assigning it appropriate weight.
+FLEX [29] attributes easy routing on UCIT/TriGap to
+short sequences and textual fingerprints—instruction pat-
+terns that reveal dataset identity without visual under-
+standing. Source matching around 99% and source-expert
+(a) Cross-benchmark comparison
+Benchmark
+Epoch
+S
+M
+P
+P: G
+P: R
+UCIT
+1
+68.08
+71.52
+76.20
+94.65
+99.75
+3
+78.33
+79.24
+80.41
+93.57
+99.79
+TriGap
+1
+47.10
+46.03
+49.08
+95.35
+99.02
+3
+52.48
+52.88
+53.73
+95.35
+99.02
+FLEX
+1
+53.45
+54.81
+54.60
+60.81
+83.77
+3
+58.37
+60.93
+57.90
+59.88
+80.81
+(b) Fixed-expert retrieval: accuracy (%)
+P: NCM×28
+P: source expert
+M: native
+60.63
+85.94
+80.94
+Table 4.
+(a) Full-test M after one/three epochs with matched
+LoRA budgets; one-epoch FLEX P uses the standard PureLoRA
+baseline. P’s NCM×28 G, R (%). Expert rank: UCIT 16, other-
+wise 8. (b) Three-epoch ImageNet accuracy on shared inputs (5
+subtasks × 64); P paths share expert weights.
+weights above 93% at both budgets let P benefit from iso-
+lated training with few selection errors.
+FLEX weakens
+these cues and includes more confusable tasks. Joint train-
+ing learns across these tasks, whereas P must retrieve the ap-
+propriate independent expert. This trade-off supports joint
+training as a strong reference for long, overlapping task
+streams closer to practice.
+On the same ImageNet inputs, keeping P’s experts fixed
+and selecting the known source expert raises accuracy above
+M (Table 4b), revealing capabilities not fully exploited
+by NCM. Near-saturated identification and concentrated
+weights leave little routing headroom on UCIT/TriGap,
+whereas FLEX exposes both matching and allocation er-
+rors. We therefore evaluate routing primarily on FLEX and
+retain UCIT/TriGap as near-saturated references.
+6.5. Generalization to Other Methods
+We apply WPM+RSC to SAME and DISCO on FLEX us-
+ing PureLoRA+’s feature-buffer budget and calibration ob-
+jective.
+Trained experts and native composition remain
+fixed; we evaluate full-test generation and external-routing
+G and R.
+Figure 5 shows M gains of 1.13 for SAME (50.16 →
+51.29) and 1.98 for DISCO (50.32 →52.30), with both
+routing metrics improving. SAME gains 11.12 percentage
+points in G and 0.50 in R, highlighting weight allocation
+alongside expert selection. Matching accuracy measures the
+top-ranked expert, whereas generation depends on the full
+weight distribution. Without expert retraining, these gains
+indicate WPM and RSC’s reusability for prototype-guided
+soft expert composition beyond PureLoRA.
+8
+
+
+7. Conclusion
+We revisit joint training as a performance reference for
+MCIT and demonstrate the value of learning task adapta-
+tions separately and composing experts at inference. Up-
+date interventions and training trajectories reveal cross-
+task interference and asynchronous learning progress as
+two costs of joint optimization.
+Building on these find-
+ings, PureLoRA+ improves expert retention and composi-
+tion through checkpoint selection, covariance-based proto-
+type matching, and routing scale calibration. Routing gains
+are largest on FLEX, while UCIT and TriGap show near-
+saturated matching; transfer to SAME and DISCO demon-
+strates that the routing components also benefit other meth-
+ods with little additional computation or storage.
+Limitations. Retaining one expert per task increases stor-
+age as the task stream grows, and the matching metric and
+routing scale are shared across inputs. Future work will ex-
+plore compact expert pools and input-adaptive composition
+for longer, more heterogeneous task streams.
+9
+
+
+LLM Usage Statement
+OpenAI
+Codex
+assisted
+with
+literature
+review,
+re-
+search
+and
+experiment
+workflows,
+code
+develop-
+ment, and manuscript preparation.
+The authors take
+full responsibility for all content in this manuscript.
+References
+[1] Reza Rahimi Azghan, Gautham Krishna Gudur, Pavan K
+Turaga, Giulia Pedrielli, and Hassan Ghasemzadeh. Latent-
+lora: Compact latent-space adapters with gradient-free rout-
+ing for continual learning. In Findings of the Association
+for Computational Linguistics: EMNLP 2026, pages 29563–
+29580, 2026. 2
+[2] Jinze Bai, Shuai Bai, Shusheng Yang, Shijie Wang, Sinan
+Tan, Peng Wang, Junyang Lin, Chang Zhou, and Jin-
+gren Zhou.
+Qwen-vl: A versatile vision-language model
+for understanding, localization, text reading, and beyond.
+arXiv:2308.12966, 2023. 1
+[3] Meng Cao, Yuyang Liu, Yingfei Liu, Tiancai Wang, Jiahua
+Dong, Henghui Ding, Xiangyu Zhang, Ian Reid, and Xiao-
+dan Liang. Continual llava: Continual instruction tuning in
+large vision-language models. arXiv:2411.02564, 2024. 2
+[4] Rich Caruana. Multitask learning. Machine Learning, 28(1):
+41–75, 1997. 2
+[5] Cheng Chen, Junchen Zhu, Xu Luo, Heng Tao Shen,
+Jingkuan Song, and Lianli Gao. Coin: A benchmark of con-
+tinual instruction tuning for multimodal large language mod-
+els. In Advances in Neural Information Processing Systems,
+pages 57817–57840. Curran Associates, Inc., 2024. 1, 2, 7,
+18
+[6] Jinpeng Chen, Runmin Cong, Yuzhi Zhao, Hongzheng Yang,
+Guangneng Hu, Horace Ip, and Sam Kwong. SEFE: Super-
+ficial and essential forgetting eliminator for multimodal con-
+tinual instruction tuning. In Proceedings of the 42nd Interna-
+tional Conference on Machine Learning, PMLR 267, pages
+7982–8001. PMLR, 2025. 2
+[7] Yilun Chen, Ami Wiesel, Yonina C. Eldar, and Alfred O.
+Hero.
+Shrinkage algorithms for mmse covariance estima-
+tion. IEEE Transactions on Signal Processing, 58(10):5016–
+5029, 2010. 5, 14, 25
+[8] Zhao Chen, Vijay Badrinarayanan, Chen-Yu Lee, and An-
+drew Rabinovich. GradNorm: Gradient normalization for
+adaptive loss balancing in deep multitask networks. In Pro-
+ceedings of the 35th International Conference on Machine
+Learning, PMLR 80, pages 794–803. PMLR, 2018. 2
+[9] Chuan Guo, Geoff Pleiss, Yu Sun, and Kilian Q. Weinberger.
+On calibration of modern neural networks. In Proceedings
+of the 34th International Conference on Machine Learning,
+PMLR 70, pages 1321–1330. PMLR, 2017. 6, 15
+[10] Haiyang Guo, Fanhu Zeng, Ziwei Xiang, Fei Zhu, Da-Han
+Wang, Xu-Yao Zhang, and Cheng-Lin Liu. HiDe-LLaVA:
+Hierarchical decoupling for continual instruction tuning of
+multimodal large language model.
+In Proceedings of the
+63rd Annual Meeting of the Association for Computational
+Linguistics (Volume 1: Long Papers), pages 13572–13586,
+Vienna, Austria, 2025. Association for Computational Lin-
+guistics. 2, 6, 7, 12, 18
+[11] Haiyang Guo, Fanhu Zeng, Fei Zhu, Wenzhuo Liu, Da-
+Han Wang, Jian Xu, Xu-Yao Zhang, and Cheng-Lin Liu.
+Federated continual instruction tuning.
+In Proceedings of
+the IEEE/CVF International Conference on Computer Vision
+(ICCV), pages 1325–1335, 2025. 2, 7, 18
+[12] Andrew O. Hatch, Sachin Kajarekar, and Andreas Stol-
+cke. Within-class covariance normalization for SVM-based
+speaker recognition. In Interspeech 2006, pages 1471–1474,
+2006. 5, 14
+[13] Edward J. Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-
+Zhu, Yuanzhi Li, Shean Wang, Lu Wang, and Weizhu Chen.
+LoRA: Low-rank adaptation of large language models. In In-
+ternational Conference on Learning Representations, 2022.
+1, 12, 13
+[14] Justin Johnson, Bharath Hariharan, Laurens van der Maaten,
+Li Fei-Fei, C. Lawrence Zitnick, and Ross Girshick. Clevr:
+A diagnostic dataset for compositional language and elemen-
+tary visual reasoning. In Proceedings of the IEEE Confer-
+ence on Computer Vision and Pattern Recognition (CVPR),
+pages 2901–2910, 2017. 12
+[15] Bo Liu, Xingchao Liu, Xiaojie Jin, Peter Stone, and Qiang
+Liu. Conflict-averse gradient descent for multi-task learn-
+ing. In Advances in Neural Information Processing Systems,
+pages 18878–18890. Curran Associates, Inc., 2021. 2, 19
+[16] Haotian Liu, Chunyuan Li, Yuheng Li, and Yong Jae Lee.
+Improved baselines with visual instruction tuning. In Pro-
+ceedings of the IEEE/CVF Conference on Computer Vision
+and Pattern Recognition (CVPR), pages 26296–26306, 2024.
+1, 7, 12
+[17] Ilya Loshchilov and Frank Hutter.
+Decoupled weight de-
+cay regularization. In International Conference on Learning
+Representations, 2019. 7, 13
+[18] Ahmed Masry, Do Xuan Long, Jia Qing Tan, Shafiq Joty,
+and Enamul Hoque. ChartQA: A benchmark for question
+answering about charts with visual and logical reasoning. In
+Findings of the Association for Computational Linguistics:
+ACL 2022, pages 2263–2279, Dublin, Ireland, 2022. Associ-
+ation for Computational Linguistics. 12
+[19] Minesh Mathew, Dimosthenis Karatzas, and C.V. Jawahar.
+Docvqa: A dataset for vqa on document images. In Proceed-
+ings of the IEEE/CVF Winter Conference on Applications of
+Computer Vision (WACV), pages 2200–2209, 2021. 12
+[20] Mark D. McDonnell, Dong Gong, Amin Parvaneh, Ehsan
+Abbasnejad, and Anton van den Hengel. Ranpac: Random
+projections and pre-trained models for continual learning. In
+Advances in Neural Information Processing Systems, pages
+12022–12053. Curran Associates, Inc., 2023. 2
+[21] Thomas Mensink, Jakob Verbeek, Florent Perronnin, and
+Gabriela Csurka. Distance-Based Image Classification: Gen-
+eralizing to new classes at near-zero cost. IEEE Transactions
+on Pattern Analysis and Machine Intelligence, 35(11):2624–
+2637, 2013. 3, 14
+[22] Oleksiy Ostapenko, Zhan Su, Edoardo Ponti, Laurent Char-
+lin, Nicolas Le Roux, Lucas Caccia, and Alessandro Sordoni.
+Towards modular LLMs by building and reusing a library
+10
+
+
+of LoRAs. In Proceedings of the 41st International Confer-
+ence on Machine Learning, PMLR 235, pages 38885–38904.
+PMLR, 2024. 2
+[23] Jonas
+Pfeiffer,
+Aishwarya
+Kamath,
+Andreas
+R¨uckl´e,
+Kyunghyun Cho, and Iryna Gurevych. AdapterFusion: Non-
+destructive task composition for transfer learning. In Pro-
+ceedings of the 16th Conference of the European Chapter
+of the Association for Computational Linguistics: Main Vol-
+ume, pages 487–503, Online, 2021. Association for Compu-
+tational Linguistics. 2
+[24] Alec Radford, Jong Wook Kim, Chris Hallacy, Aditya
+Ramesh, Gabriel Goh, Sandhini Agarwal, Girish Sastry,
+Amanda Askell, Pamela Mishkin, Jack Clark, Gretchen
+Krueger, and Ilya Sutskever.
+Learning transferable visual
+models from natural language supervision. In Proceedings
+of the 38th International Conference on Machine Learning,
+PMLR 139, pages 8748–8763. PMLR, 2021. 7, 13
+[25] Trevor Standley, Amir Zamir, Dawn Chen, Leonidas Guibas,
+Jitendra Malik, and Silvio Savarese.
+Which tasks should
+be learned together in multi-task learning? In Proceedings
+of the 37th International Conference on Machine Learning,
+PMLR 119, pages 9120–9132. PMLR, 2020. 2
+[26] Christian Szegedy, Vincent Vanhoucke, Sergey Ioffe, Jon
+Shlens, and Zbigniew Wojna. Rethinking the inception ar-
+chitecture for computer vision. In Proceedings of the IEEE
+Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 2818–2826, 2016. 6, 15
+[27] Jun-Tao Tang, Yu-Cheng Shi, Zhen-Hao Xie, and Da-
+Wei Zhou.
+Prism:
+A plug-in reproducible infrastruc-
+ture for scalable multimodal continual instruction tuning.
+arXiv:2605.26110, 2026. 7
+[28] Zhen-Hao Xie, Jun-Tao Tang, Yu-Cheng Shi, Han-Jia Ye,
+De-Chuan Zhan, and Da-Wei Zhou.
+SAME: Stabilized
+mixture-of-experts for multimodal continual instruction tun-
+ing. In Proceedings of the 43rd International Conference
+on Machine Learning, PMLR 306, pages 139659–139683.
+PMLR, 2026. 2, 6, 7, 12, 18
+[29] Huiyu Yi, Yongqi Xu, Bogang Zhang, Dunwei Tu, Zhiming
+Xu, Zhen-Hao Xie, Baile Xu, and Furao Shen. Beyond rout-
+ing saturation: A long-horizon class-incremental perspective
+on expert routing in multimodal continual instruction tuning.
+arXiv preprint arXiv:2608.01437, 2026. 2, 6, 7, 8, 12, 13,
+14, 16, 18
+[30] Huiyu Yi, Zhiming Xu, Dunwei Tu, Zhicheng Wang, Baile
+Xu, and Furao Shen. Beyond point-wise neural collapse: A
+topology-aware hierarchical classifier for class-incremental
+learning.
+In Proceedings of the 43rd International Con-
+ference on Machine Learning, PMLR 306, pages 148901–
+148921. PMLR, 2026.
+[31] Jiazuo Yu, Yunzhi Zhuge, Lu Zhang, Ping Hu, Dong Wang,
+Huchuan Lu, and You He. Boosting continual learning of
+vision-language models via mixture-of-experts adapters. In
+Proceedings of the IEEE/CVF Conference on Computer Vi-
+sion and Pattern Recognition (CVPR), pages 23219–23230,
+2024. 2
+[32] Tianhe Yu, Saurabh Kumar, Abhishek Gupta, Sergey Levine,
+Karol Hausman, and Chelsea Finn.
+Gradient surgery for
+multi-task learning. In Advances in Neural Information Pro-
+cessing Systems, pages 5824–5836. Curran Associates, Inc.,
+2020. 2, 19
+[33] Yahan Yu, Duzhen Zhang, Yong Ren, Xuanle Zhao, Xiuyi
+Chen, and Chenhui Chu. Progressive LoRA for multimodal
+continual instruction tuning.
+In Findings of the Associa-
+tion for Computational Linguistics: ACL 2025, pages 2779–
+2796, Vienna, Austria, 2025. Association for Computational
+Linguistics. 2, 7, 18
+[34] Fanhu Zeng, Fei Zhu, Haiyang Guo, Xu-Yao Zhang, and
+Cheng-Lin Liu.
+ModalPrompt:
+Towards efficient mul-
+timodal continual instruction tuning with dual-modality
+guided prompt. In Proceedings of the 2025 Conference on
+Empirical Methods in Natural Language Processing, pages
+12126–12141, Suzhou, China, 2025. Association for Com-
+putational Linguistics. 2
+[35] Hengyuan Zhao, Ziqin Wang, Qixin Sun, Kaiyou Song, Yilin
+Li, Xiaolin Hu, Qingpei Guo, and Si Liu. Llava-cmoe: To-
+wards continual mixture of experts for large vision-language
+models. arXiv:2503.21227, 2025. 2
+[36] Hongbo Zhao, Fei Zhu, Haiyang Guo, Meng Wang, Run-
+dong Wang, Gaofeng Meng, and Zhaoxiang Zhang. Mllm-
+cl: Continual learning for multimodal large language mod-
+els. arXiv:2506.05453, 2025. 2
+11
+
+
+Supplementary Material
+A. Experimental Setup
+A.1. Benchmarks and Task Catalogs
+A.1.1. UCIT
+UCIT [10] contains six tasks, presented in the order
+ImageNet-R, ArxivQA, Vizcap, IconQA, CLEVR [14], and
+Flickr30k. Each task has 3,000 test inputs, giving 18,000
+in total. Vizcap and Flickr30k use their official aggregate
+captioning score; the other four tasks use accuracy.
+A.1.2. TriGap
+TriGap [28] contains ten tasks in the order PMCVQA,
+DocVQA [19], ChartQA [18], IconQA, InfographicVQA,
+ArxivQA, Roadside,
+ChemVQA, FloodNetVQA, and
+CLEVR. Its 30,483 test inputs include 5,349 DocVQA,
+2,500 ChartQA, 2,801 InfographicVQA, 1,833 Flood-
+NetVQA, and 3,000 for each remaining task. DocVQA and
+InfographicVQA use ANLS [19]; the remaining tasks use
+accuracy. TriGap uses its original question-ID scoring pro-
+tocol throughout.
+A.1.3. FLEX
+FLEX [29] contains 34 tasks and 85,037 test inputs: five
+classification, two captioning, seven multiple-choice, and
+twenty short-answer VQA tasks. Table S6 lists all tasks
+by category.
+Classification splits ImageNet-1K into five
+class-disjoint 200-class tasks. Answer-format instructions
+are shared within categories, so the outer response format
+alone does not uniquely identify an expert. Official task
+scorers are used for all benchmarks.
+A.2. Supervision and Evaluation Metrics
+We consider T tasks with training sets Di. Each exam-
+ple contains an input x = (I, Q) and an answer y =
+(y1, . . . , yLy), where I is an image, Q contains the current
+instruction and available conversation history, and Ly is the
+number of supervised answer tokens. After task t, eval-
+uation covers tasks 1, . . . , t without providing task iden-
+tities. Continual training accesses the current task’s data;
+joint training accesses every task’s training set.
+For frozen pretrained parameters Θ0 and LoRA parame-
+ters Θ, P/M training uses the per-QA answer loss
+ℓ(x, y; Θ) = −1
+Ly
+Ly
+X
+k=1
+log pΘ0,Θ(yk | x, y<k).
+(A1)
+The loss averages valid answer tokens within each QA unit.
+Images and input text condition generation; input positions
+and padding are excluded from supervision. In expanded
+multi-turn examples, preceding turns provide context and
+only the current answer is supervised.
+For models with
+Table S1.
+ECS data splits and rank-8 LoRA budgets.
+Fitting
+counts are measured after validation splitting. Panel (b) counts
+A/B parameters over the same adapted modules; each expert has
+rank 8.
+(a) Task counts and QA units.
+Benchmark Tasks
+Fitting Validation
+Test
+UCIT
+6 209,032
+3,073 18,000
+TriGap
+10 190,731
+5,137 30,483
+FLEX
+34 575,778
+15,874 85,037
+(b) Equivalent adaptation budgets.
+Benchmark
+Experts
+S rank
+A/B parameters
+UCIT
+6
+48
+119,930,880
+TriGap
+10
+80
+199,884,800
+FLEX
+34
+272
+679,608,320
+trainable routers, their parameters are also included in the
+loss arguments.
+Generated answers are scored with each task’s official
+metric. At the end of the sequence, the task-balanced mean
+is
+M = 1
+T
+T
+X
+i=1
+Scorei .
+(A2)
+A.3. Data Splits and Adaptation Budgets
+Table S1 reports the fitting and validation sizes used for
+ECS, together with rank-8 adaptation budgets. Each vali-
+dation partition is created once and shared by all candidate
+checkpoints. Geometry and calibration samples are drawn
+from the fitting partition, without further reducing the ex-
+amples used to train the expert.
+After excluding images overlapping with the test set, the
+available QA counts are 212,105, 195,868, and 591,652 for
+UCIT, TriGap, and FLEX. Their validation fractions are
+1.449%, 2.623%, and 2.683%. MathVista uses 64 valida-
+tion and 436 fitting QAs (12.8% validation). AI2D uses
+193 validation and 1,733 fitting QAs, and VQARAD uses
+180 and 1,612. TriGap’s FloodNetVQA uses 518 validation
+and 5,380 fitting QAs, with 123 validation image groups.
+A.4. Training and Routing Details
+We use LLaVA-1.5-7B [16] and freeze the language back-
+bone, vision encoder, and multimodal projector. LoRA [13]
+adapts the Q, K, V, and O projections of each attention block
+and the gate, up, and down projections of each FFN. These
+224 linear modules contain 19,988,480 A/B parameters per
+rank-8 expert, with scaling κ = 2.
+P/M use a peak learning rate of 2×10−4. S uses 2×10−4
+on UCIT and 5 × 10−5 on TriGap and FLEX. With a peak
+12
+
+
+learning rate of 2×10−4, the TriGap and FLEX S baselines
+collapsed during training; reducing it to 5 × 10−5 restored
+stable training.
+TriGap and FLEX S and UCIT S3 use the same mean of
+per-QA answer-token losses as P/M. UCIT S1 uses cross-
+entropy averaged over all valid assistant tokens within each
+training microbatch.
+P/M use AdamW [17]. P/M and FLEX S warm up for
+0.03 epoch and follow a three-epoch cosine schedule to 2 ×
+10−5. UCIT S1 warms up over 3% of its schedule; UCIT S3
+follows the P/M three-epoch schedule. TriGap S3 continues
+S1 with a restarted Adam state. S uses rank T × r; M and P
+use T rank-r experts. Base comparisons use seed 42, with
+seeds 43–44 added for our FLEX variants.
+Diagnostic experiments specify their expert rank in Sec-
+tion D.
+UCIT and TriGap use BF16 generation. FLEX S/M/P
+evaluations use FP32; the standard one-epoch PureLoRA
+baseline uses the full-training expert pool and BF16 gener-
+ation.
+For ECS, the validation partition is fixed before train-
+ing and shared by all candidate states.
+Candidates gen-
+erate answers deterministically through the current task’s
+expert and are scored by that task’s official metric. UCIT
+and TriGap evaluate epochs {1, 2, 3, 3.5}; FLEX evaluates
+{1, 2, 3}. Ties prefer earlier candidates on UCIT and Tri-
+Gap. On FLEX, exact ties prefer epoch 3, then the ear-
+lier remaining candidate.
+P3 and ECS share their train-
+ing/validation split.
+Image matching uses the projected CLIP [24] image rep-
+resentation, and question matching uses the pooled CLIP
+text representation; both have 768 dimensions. Text match-
+ing encodes the current question and its options within the
+encoder’s 77-token limit. Standard NCM×28 [29] uses all
+expert-training features to form task means. PureLoRA+
+retains group-disjoint geometry and calibration features.
+FLEX stores 34,228 feature pairs: 33 tasks contribute 512
+geometry and 512 calibration samples each, while Math-
+Vista contributes 217 and 219. UCIT and TriGap retain
+6,144 and 10,240 feature pairs. Fixed-epoch and ECS eval-
+uations with identical matching geometry and calibration
+states use the same routing weights.
+A.5. Input and Answer Formats
+The generation model receives the task instruction, avail-
+able image, and conversation context.
+Classification re-
+quests a class name; multiple-choice QA requests an option
+letter; short-answer VQA requests a word, phrase, or num-
+ber; captioning requests a concise description. For example,
+classification uses “What is the object in the image? An-
+swer the question using a single word or phrase.” Multiple-
+choice inputs retain the question and options.
+The external router encodes the available image and cur-
+rent question, including options, while excluding histori-
+cal and target answers. Modality masks follow the orig-
+inal input record; pipeline-inserted blank images are ex-
+cluded from visual matching. Each instruction produces
+one weight vector, fixed across adapted layers and gener-
+ated tokens.
+B. Method and Implementation Details
+B.1. Adaptation and Training Objectives
+At adapted linear module ℓ, expert i modifies the frozen
+weight W0,ℓthrough
+∆Wℓ,i = κBℓ,iAℓ,i,
+Aℓ,i ∈Rr×din,ℓ,
+Bℓ,i ∈Rdout,ℓ×r,
+(A3)
+where r is the rank and κ is the LoRA scale [13]. The input
+and output at token position u are hℓ,u and h′
+ℓ,u.
+S jointly trains one rank-(T × r) LoRA on all tasks:
+h′
+ℓ,u = W0,ℓhℓ,u + κBS
+ℓAS
+ℓhℓ,u.
+(A4)
+Writing its parameters as ΘS and D = ST
+i=1 Di, its objec-
+tive is
+min
+ΘS LS(D; ΘS).
+(A5)
+Here LS uses the loss reduction specified in Section A.4.
+M organizes the adaptation into T rank-r experts. Every
+module has a trainable linear router that reads its intermedi-
+ate token feature:
+qM
+ℓ,u = softmax
+ gψℓ(hℓ,u)
+
+,
+h′
+ℓ,u = W0,ℓhℓ,u + κ
+T
+X
+i=1
+qM
+ℓ,u,iBℓ,iAℓ,ihℓ,u.
+(A6)
+Let Θ = {Aℓ,i, Bℓ,i}ℓ,i and ψ = {ψℓ}ℓ. M jointly opti-
+mizes experts and routers with the same answer loss:
+min
+Θ,ψ
+1
+|D|
+X
+(x,y)∈D
+ℓ(x, y; Θ, ψ).
+(A7)
+An update on one task changes the experts and routers it
+uses and can therefore affect the computation shared with
+other tasks.
+P independently trains rank-r expert Θi on task i, updat-
+ing only that expert:
+min
+Θi
+1
+|Di|
+X
+(x,y)∈Di
+ℓ(x, y; Θi),
+i = 1, . . . , T.
+(A8)
+Each expert trains along its own single-expert path. Input-
+dependent composition is introduced at inference. P1 and
+P3 denote pools independently trained for one and three
+epochs; M1 and M3 denote corresponding joint training
+epochs.
+13
+
+
+B.2. NCM and Input-Level Soft Composition
+Let ϕm(x) ∈Rdm be frozen features for modality m ∈
+{I, Q}. Text matching encodes the current instruction and
+excludes historical answers. Features and mean task proto-
+types are [21, 29]
+um(x) =
+ϕm(x)
+∥ϕm(x)∥2
+,
+νm
+i
+=
+1
+|Dm
+i |
+X
+x∈Dm
+i
+um(x),
+(A9)
+where Dm
+i contains task i’s training inputs with that modal-
+ity. When both modalities are available,
+sNCM
+i
+(x) = 1
+2
+"
+uI(x)⊤νI
+i
+∥νI
+i ∥2
++ uQ(x)⊤νQ
+i
+∥νQ
+i ∥2
+#
+.
+(A10)
+Missing modalities are excluded from the average. P uses
+the default routing scale α = 28:
+qP
+i (x) =
+exp{28sNCM
+i
+(x)}
+Pt
+j=1 exp{28sNCM
+j
+(x)}
+,
+i ≤t.
+(A11)
+The weights are computed once before generation and re-
+main fixed across all adapted modules and generated tokens:
+h′
+ℓ,u = W0,ℓhℓ,u + κ
+t
+X
+i=1
+qP
+i (x)Bℓ,iAℓ,ihℓ,u.
+(A12)
+M routes from intermediate features at each module and to-
+ken; P computes one input-level weight vector for the entire
+generation.
+B.3. Joint Hard Routing
+We freeze the independently trained experts and train an
+input-level hard router on all task training sets. Its input
+z(x) concatenates frozen image and current-instruction fea-
+tures and modality-validity indicators. Source tasks pro-
+vide classifier labels, and a linear classifier minimizes task-
+balanced cross-entropy:
+πγ(x) = softmax(Wgz(x) + bg),
+min
+γ
+−1
+t
+t
+X
+i=1
+1
+|Di|
+X
+x∈Di
+log πγ,i(x),
+(A13)
+where γ = (Wg, bg). The highest-probability expert is se-
+lected once and used throughout generation:
+bi(x) = arg max
+i≤t πγ,i(x),
+qJR
+i (x) = 1[i = bi(x)].
+(A14)
+Like S and M, PJR accesses all training data, provid-
+ing a full-data learned-routing reference for a fixed inde-
+pendent expert pool.
+NCM hard routing instead selects
+arg maxi sNCM
+i
+(x). NCM soft versus hard routing com-
+pares composition under identical scores; NCM hard rout-
+ing versus PJR compares matching rules under hard selec-
+tion.
+B.4. Parameter Counts and Representational Rela-
+tion
+S has rank T × r, whereas M and P each contain T rank-r
+experts. Over identical adapted modules, their A/B param-
+eter counts are
+NAB = (T × r)
+X
+ℓ
+ din,ℓ+ dout,ℓ
+
+.
+(A15)
+This budget counts adaptation factors; M additionally learns
+router parameters. S to M compares a shared adapter with
+expert mixtures; M to P compares joint with independent
+learning.
+M can represent every adaptation update of S. Partition
+S’s factors along the rank dimension:
+BS
+ℓ= [BS
+ℓ,1, . . . , BS
+ℓ,T ],
+AS
+ℓ=
+
+
+AS
+ℓ,1
+...
+AS
+ℓ,T
+
+,
+BS
+ℓAS
+ℓ=
+T
+X
+i=1
+BS
+ℓ,iAS
+ℓ,i.
+(A16)
+Equal router logits produce qM
+ℓ,u,i = 1/T. Set BM
+ℓ,i = TBS
+ℓ,i
+and AM
+ℓ,i = AS
+ℓ,i. Then
+κ
+T
+X
+i=1
+qM
+ℓ,u,iBM
+ℓ,iAM
+ℓ,i = κ
+T
+X
+i=1
+BS
+ℓ,iAS
+ℓ,i
+= κBS
+ℓAS
+ℓ.
+(A17)
+The construction holds for every module and token, so M
+represents S’s adaptation function while allowing more flex-
+ible input-dependent routing.
+B.5. Matching Geometry and Scale Calibration
+B.5.1. The Transformed Cosine Metric
+Write am(x) = ¯um(x)−cm and dm
+i = µm
+i −cm. The main
+method applies Wm = bΣ−1/2
+m
+to both vectors [7, 12]. Since
+W ⊤
+mWm = bΣ−1
+m , their transformed cosine equals
+sm
+i (x) =
+a⊤
+mbΣ−1
+m dm
+i
+q
+a⊤
+mbΣ−1
+m am
+q
+(dm
+i )⊤bΣ−1
+m dm
+i
+,
+(A18)
+where am abbreviates am(x). Each eigen-direction receives
+the inverse of the corresponding shrinkage-covariance
+eigenvalue. Directions with higher within-task variation re-
+ceive less weight. The denominator normalizes input and
+prototype lengths under the same metric.
+14
+
+
+B.5.2. Soft Targets Yield a Finite Optimal Scale
+Using the main calibration objective Jt, sample weights
+wn, eligible sets An, and scores snj, the large-scale log-
+sum-exp limit gives
+lim
+α→∞
+Jt(α)
+α
+=
+X
+n
+wn
+h
+max
+j∈An snj
+−
+X
+j∈An
+eynjsnj
+i
+.
+(A19)
+The soft targets [26] assign positive mass to every eligible
+expert. If at least one sample has unequal eligible scores, its
+target mean is strictly below its maximum. The right-hand
+side of Eq. (A19) is then positive, so the objective grows
+as α →∞. Continuity yields a finite minimizer over the
+nonnegative half-line. If every sample has equal eligible
+scores, its routing weights remain uniform over its eligible
+experts.
+B.6. Complete Training and Inference Procedure
+Algorithm S1 gives the training and inference procedure.
+The stage state contains the frozen expert pool Pt, geome-
+try and calibration caches BG
+t , BC
+t , matching geometry Ht,
+and scale αt [9]. The first task uses its sole expert directly;
+subsequent stages fit WPM and RSC from the accumulated
+feature caches.
+Algorithm S1 PureLoRA+
+Require: Θ0, {Dt, Et}T
+t=1
+Ensure: Stage state Rt = (Pt, BG
+t , BC
+t , Ht, αt)
+1: P0 = BG
+0 = BC
+0 = ∅
+2: for t = 1, . . . , T do
+3:
+ECS: select and freeze the task expert
+4:
+(Dfit
+t , Vt) ←GroupSplit(Dt)
+5:
+{Θ(e)
+t }e∈Et ←TrainExpert(Θ0, Dfit
+t ; Et)
+6:
+e⋆
+t ∈arg maxe∈Et bSt(e)
+[(3)–(4)]
+7:
+Θ⋆
+t ←Freeze(Θ
+(e⋆
+t )
+t
+); Pt ←Pt−1 ∪{(t, Θ⋆
+t )}
+8:
+WPM: update prototypes and matching geometry
+9:
+(Gt, Ct) ←GroupSample(Dfit
+t ; 512, 512)
+10:
+BG
+t ←BG
+t−1 ∪Encode(Gt; t)
+11:
+BC
+t ←BC
+t−1 ∪Encode(Ct; t)
+12:
+if t = 1 then
+13:
+Ht ←∅; αt ←0; save Rt.
+14:
+Release raw data and temporary states; continue.
+15:
+end if
+16:
+Ht ←FitWPM(BG
+t )
+[(5)–(8)]
+17:
+RSC: calibrate expert-weight concentration
+18:
+({snj}, {An}) ←Score(BC
+t ; Ht, Pt)
+19:
+αt ←arg minα≥0 Jt(α)
+[(13)–(14)]
+20:
+Save Rt; release raw task data and temporary states.
+21: end for
+22: Infer: read x, Rt.
+23: if |Pt| = 1 then
+24:
+Return Decode(Θ0, Pt, (1), x).
+25: end if
+26: z ←Encode({x}).
+27: ({sj(x)}, At(x)) ←Score(z; Ht, Pt)
+28: q(x) ←0t
+29: qAt(x)(x) ←softmax({αtsj(x)}j∈At(x))
+30: Return Decode(Θ0, Pt, q(x), x).
+C. Additional Performance Results
+C.1. Complete S/M/P Comparisons
+At one epoch, P exceeds M by 1.627 points on UCIT and
+3.052 on TriGap, while FLEX M exceeds P by 0.209 points
+(Table S2). At three epochs, P retains an advantage over
+M on UCIT and TriGap, while FLEX M reaches 60.926
+and exceeds P by 3.023 points. Joint optimization gains
+substantially from additional training on FLEX.
+C.2. Results on UCIT and TriGap
+WPM and RSC increase the source-expert weight G and
+strict matching rate R by 5.10 and 0.15 percentage points on
+UCIT and by 3.51 and 0.79 percentage points on TriGap, re-
+spectively, while producing only small changes in the final
+macro score M. This is because PureLoRA routing is al-
+ready near saturation on both benchmarks: most inputs cor-
+rectly identify the source expert and assign it a high weight,
+so further improvements in matching and weight allocation
+have a limited effect on expert composition and thus yield
+little improvement in generation performance. In contrast,
+15
+
+
+Benchmark Epochs r
+S
+M
+P
+UCIT
+1 8 72.553 73.492 75.118
+TriGap
+1 8 47.103 46.025 49.077
+FLEX
+1 8 53.447 54.805 54.596
+UCIT
+3 8 78.705 79.367 80.867
+TriGap
+3 8 52.477 52.884 53.732
+FLEX
+3 8 58.375 60.926 57.903
+Table S2. S/M/P generation scores with rank-8 experts. Each row
+matches the LoRA A/B budget: M and P have T rank-r experts,
+and S has rank T × r. P uses NCM×28. FLEX P1 is the standard
+full-training baseline; S/M use the fitting split. The three-epoch
+UCIT S/M comparison uses P’s seed-42 initialization and fitting
+split, batch size 16, zero dropout, and per-QA answer loss.
+continual learning for real-world tasks must accommodate
+long, growing task sequences. As similar tasks accumulate,
+routing must distinguish increasingly similar inputs within
+a larger expert pool, leaving more room for improvement.
+FLEX more closely reflects this practical setting through 34
+tasks with shared answer formats that weaken task-identity
+cues [29]. The larger performance gains from WPM and
+RSC on FLEX show that improving matching and weight
+allocation translates more effectively into generation gains
+when the expert pool is larger and tasks are harder to distin-
+guish.
+C.3. Task-Level Results on FLEX
+Table S6 reports all 34 task scores underlying the main
+FLEX comparison. PureLoRA+ improves 29 of the 34 tasks
+relative to PureLoRA. The largest gains include ChemVQA
+(+26.13), IconQA (+19.56), SLAKE (+15.68), and CLEVR
+(+9.86). Scores decrease on OCRVQA and Flickr30k.
+16
+
+
+Table S3. Full UCIT results with rank-8 experts (single-LoRA S1 has rank 48). Each task has 3,000 test examples. Vizcap and Flickr30k
+use the native caption Average; the other tasks use Accuracy. P1 and P3 use NCM with α = 28 unless stated; PureLoRA+ uses ECS-
+selected expert states. G is the task-averaged source-expert weight and R the sample-weighted strict source-expert matching rate (%).
+Dashes indicate methods without task-specific expert assignments.
+Method
+ImageNet-R
+ArxivQA
+Vizcap
+IconQA
+CLEVR
+Flickr30k
+M ↑
+G ↑
+R ↑
+S1
+88.60
+93.07
+60.49
+73.73
+63.87
+55.56
+72.553
+–
+–
+M1
+87.60
+93.20
+60.70
+76.50
+65.07
+57.88
+73.492
+–
+–
+PureLoRA (P1)
+88.57
+93.77
+59.67
+81.70
+68.37
+58.63
+75.118
+93.57
+99.79
+P1 + WPM+RSC
+88.60
+93.70
+61.86
+81.63
+68.10
+58.65
+75.423
+98.67
+99.94
+P3
+91.40
+94.20
+63.75
+93.37
+85.03
+57.45
+80.867
+93.57
+99.79
+PureLoRA+
+91.47
+94.23
+63.15
+93.57
+85.00
+58.58
+81.000
+98.67
+99.94
+Table S4. Full TriGap results with rank-8 experts (single-LoRA S1 has rank 80). DocVQA and InfographicVQA use ANLS; the remaining
+tasks use Accuracy. P1 and P3 use NCM with α = 28 unless stated. PureLoRA+ uses ECS-selected expert states. G is the task-averaged
+source-expert weight and R the sample-weighted strict source-expert matching rate (%). Dashes indicate methods without task-specific
+expert assignments.
+Method
+PMC
+Doc
+Chart
+Icon
+Info
+Arxiv
+Road
+Chem
+Flood
+CLEVR
+M ↑
+G ↑
+R ↑
+S1
+44.30
+45.61
+21.04
+66.13
+39.88
+93.93
+13.10
+24.83
+82.54
+39.67
+47.103
+–
+–
+M1
+42.67
+44.57
+19.76
+62.13
+39.96
+93.23
+13.23
+22.27
+82.43
+40.00
+46.025
+–
+–
+PureLoRA (P1)
+43.70
+45.40
+21.48
+66.57
+40.44
+93.50
+13.37
+24.37
+82.54
+59.40
+49.077
+95.35
+99.02
+P1 + WPM+RSC
+43.40
+45.15
+22.12
+66.73
+40.86
+93.47
+13.33
+24.27
+82.38
+58.90
+49.061
+98.87
+99.81
+P3
+44.23
+46.81
+24.56
+82.40
+39.32
+93.73
+13.37
+38.57
+83.63
+70.70
+53.732
+95.35
+99.02
+PureLoRA+
+43.20
+46.91
+25.00
+83.90
+39.92
+93.77
+13.33
+40.63
+83.85
+71.03
+54.154
+98.87
+99.81
+Benchmark
+Method
+Seed 42
+Seed 43
+Seed 44
+Mean ±s
+UCIT
+PureLoRA (P1)
+75.118
+74.567
+75.958
+75.214 ± 0.701
+UCIT
+P1 + WPM+RSC
+75.423
+74.938
+76.223
+75.528 ± 0.649
+TriGap
+PureLoRA (P1)
+49.077
+49.135
+49.404
+49.205 ± 0.174
+TriGap
+P1 + WPM+RSC
+49.061
+49.049
+49.356
+49.155 ± 0.174
+Table S5. Training-seed results on UCIT and TriGap with rank-8 one-epoch experts. Seeds vary expert initialization and training order;
+data splits, routing features, WPM/RSC states, and decoding settings remain fixed. Both methods use the same expert pool within each
+seed. We report M and its sample standard deviation s.
+17
+
+
+Task
+Multitask
+S
+Multitask
+M
+Multitask
+PJR
+MoELoRA
+ProgLoRA
+HiDe
+SAME
+DISCO
+PureLoRA
+PureLoRA+
+(W+R)
+PureLoRA+
+Image Classification
+ImageNet200 1
+73.20
+73.87
+74.40
+4.17
+72.67
+81.40
+51.73
+28.37
+54.03
+67.63
+72.90
+ImageNet200 2
+71.77
+72.40
+72.73
+14.27
+31.97
+65.23
+51.13
+42.23
+58.53
+70.50
+74.83
+ImageNet200 3
+76.10
+76.77
+52.13
+22.73
+24.10
+47.70
+51.03
+52.07
+58.47
+64.17
+65.33
+ImageNet200 4
+73.13
+74.10
+55.00
+23.77
+23.90
+55.00
+44.97
+51.87
+58.87
+67.53
+68.47
+ImageNet200 5
+76.73
+76.83
+55.67
+29.03
+29.00
+48.10
+41.10
+49.70
+55.30
+63.73
+64.33
+Captioning
+Vizcap
+48.72
+48.05
+60.54
+25.70
+33.80
+38.85
+46.52
+46.44
+56.50
+59.35
+60.31
+Flickr30k
+48.60
+52.18
+57.42
+36.20
+49.19
+52.77
+56.88
+56.70
+57.53
+56.10
+56.47
+Multiple Choice
+ArxivQA
+88.73
+91.97
+94.23
+42.87
+63.87
+78.83
+92.07
+94.03
+94.10
+93.00
+92.53
+IconQA
+60.43
+61.80
+66.97
+35.83
+44.93
+37.17
+45.97
+54.57
+64.67
+69.10
+84.23
+ScienceQA
+81.87
+81.27
+85.33
+81.90
+78.30
+73.30
+77.87
+82.73
+81.13
+86.00
+89.53
+PMCVQA
+37.97
+38.57
+41.37
+37.33
+38.93
+35.40
+41.33
+41.07
+40.90
+41.80
+42.40
+AI2D
+69.02
+70.69
+74.01
+74.84
+70.27
+67.98
+71.73
+73.39
+75.47
+74.22
+76.51
+TQA
+54.69
+55.16
+62.65
+62.80
+60.08
+53.10
+57.72
+60.49
+61.78
+62.90
+64.65
+StockQA
+84.40
+84.40
+88.83
+88.83
+87.30
+63.63
+87.83
+85.80
+88.87
+88.33
+89.67
+Short-Answer VQA
+CLEVR
+46.93
+50.77
+61.53
+18.03
+33.20
+22.50
+56.83
+54.67
+61.57
+58.97
+71.43
+TextVQA
+46.87
+49.10
+54.60
+50.83
+46.37
+49.63
+53.40
+54.23
+54.13
+54.00
+54.07
+GQA
+52.47
+56.40
+59.93
+58.13
+58.47
+56.93
+60.10
+58.73
+59.00
+58.80
+59.70
+VQAv2
+55.27
+59.97
+65.70
+63.00
+61.67
+63.03
+65.17
+65.00
+65.30
+64.87
+65.53
+OCRVQA
+58.40
+61.17
+63.73
+61.13
+60.80
+61.23
+63.60
+64.63
+64.27
+62.70
+60.10
+DocVQA
+28.13
+29.14
+30.35
+28.44
+27.95
+23.25
+28.06
+29.97
+30.18
+31.13
+32.26
+ChartQA
+14.56
+16.24
+18.60
+13.36
+12.00
+10.04
+15.04
+14.56
+16.76
+17.84
+20.04
+InfographicVQA
+35.69
+35.86
+39.67
+36.16
+36.14
+36.20
+38.89
+39.07
+39.40
+40.09
+39.94
+Roadside
+9.57
+8.70
+11.17
+7.83
+7.80
+7.63
+10.80
+8.80
+10.37
+11.00
+13.40
+ChemVQA
+38.27
+37.13
+38.73
+28.43
+30.27
+13.73
+32.27
+37.70
+38.30
+41.80
+64.43
+FloodNetVQA
+80.14
+81.29
+81.56
+75.56
+70.65
+46.54
+73.27
+74.41
+81.07
+80.63
+83.31
+AOKVQA
+46.52
+50.26
+59.42
+51.09
+46.79
+54.11
+54.71
+55.36
+56.91
+59.12
+59.66
+OKVQA
+51.57
+55.17
+65.11
+61.18
+57.71
+61.91
+62.70
+63.36
+64.26
+63.63
+64.29
+ArtVQA
+23.43
+23.87
+25.83
+21.43
+20.00
+9.23
+18.13
+18.67
+24.43
+25.73
+26.80
+MathVista
+32.60
+32.60
+28.80
+28.80
+31.00
+26.20
+28.00
+25.80
+26.40
+30.80
+31.80
+PathVQA
+53.10
+53.30
+56.10
+47.13
+44.63
+27.67
+38.30
+38.27
+51.93
+54.17
+58.00
+PlantVillageVQA
+54.93
+54.33
+57.80
+50.63
+47.20
+26.30
+50.80
+50.83
+56.80
+58.03
+61.63
+SLAKE
+66.16
+66.83
+70.34
+58.37
+55.04
+39.45
+58.65
+56.27
+63.88
+72.34
+79.56
+VQARAD
+39.91
+44.79
+47.23
+49.00
+46.78
+37.47
+40.13
+42.57
+45.68
+47.89
+49.45
+ACL-OCR
+37.31
+38.39
+39.91
+39.26
+39.05
+37.74
+38.83
+38.39
+39.48
+39.48
+37.31
+Overall M
+53.45
+54.81
+56.39
+42.00
+45.35
+44.39
+50.16
+50.32
+54.60
+56.98
+59.85
+Table S6. Seed-42 per-task FLEX scores for the methods in Table 2 [5, 10, 11, 28, 29, 33]. M averages all 34 tasks. HiDe denotes
+HiDe-LLaVA. PureLoRA and PureLoRA+ (W+R) use one-epoch experts; PureLoRA+ adds ECS. W+R denotes WPM+RSC. Bold and
+underlined values mark the best and second-best scores in each row, respectively.
+18
+
+
+C.4. Training-Seed Variability on FLEX
+We repeat LoRA training with seeds 42, 43, and 44, vary-
+ing expert initialization and within-task training order while
+fixing the data split, feature buffer, WPM/RSC states, and
+deterministic decoding. Each run evaluates all 34 tasks and
+85,037 test examples. Table S7 reports individual scores
+and their mean with sample standard deviation s (denomi-
+nator n −1). The routing metrics G and R are unchanged
+across training seeds because the frozen features and rout-
+ing states are fixed.
+Method
+Seed 42
+Seed 43
+Seed 44
+Mean ±s
+PureLoRA+ (W+R)
+56.982
+57.240
+57.121
+57.114 ± 0.129
+PureLoRA+
+59.849
+59.739
+59.824
+59.804 ± 0.058
+Table S7. FLEX training-seed results. W+R denotes WPM+RSC.
+Each score averages the official scores of all 34 tasks.
+D. Joint-Training Analysis
+D.1. Local Effects of Cross-Task Updates
+Let ϑ collect all jointly trainable parameters. For M, ϑ =
+(Θ, ψ) contains all expert factors and router parameters, ex-
+cluding the frozen backbone Θ0. Let Li(ϑ) be task i’s aver-
+age answer loss on fixed diagnostic inputs, and δj the com-
+plete parameter increment produced by an optimizer step
+on task j. This increment incorporates the optimizer state.
+Write gi = ∇ϑLi(ϑ) and Hi = ∇2
+ϑLi. Taylor expansion
+Table S8. CLEVR update interventions from M3. QA counts mea-
+sure CLEVR exposure; steps count optimizer updates.
+Branch
+CLEVR
+QAs
+Steps
+Score
+Initial M3
+0
+0
+80.43
+Interleaved
+800
+256
+82.17
+Target only
+800
+50
+83.40
+Other tasks only
+0
+206
+79.60
+Other-task LR ×0.5
+800
+256
+82.80
+along the update segment gives
+Li(ϑ + δj) −Li(ϑ)
+= g⊤
+i δj + 1
+2δ⊤
+j Hi(ϑ + ξδj)δj,
+(A20)
+where ξ ∈(0, 1). A negative first-order term points toward
+lower target loss, and a positive term toward higher loss [15,
+32]. If ∥Hi∥2 ≤βi along the segment, the second-order
+term is at least −βi∥δj∥2
+2/2. Hence
+g⊤
+i δj > βi
+2 ∥δj∥2
+2
+=⇒Li(ϑ + δj) > Li(ϑ).
+(A21)
+This is a sufficient condition for an other-task update to
+strictly increase the target loss.
+Independent training changes only the current task’s pa-
+rameter block. Task i’s fixed single-expert path depends
+only on Θi, so for j̸ = i,
+Lsingle
+i
+(Θi; Θj + δj) = Lsingle
+i
+(Θi; Θj).
+(A22)
+Tasks maintain separate adaptation parameters during train-
+ing; inference routing in Eq. (A12) determines their com-
+bined contributions.
+D.2. CLEVR and Vizcap Update Interventions
+The CLEVR diagnostic starts from UCIT M3 with rank
+16 per expert. All branches copy the same model, Adam
+state, and random state and use a fixed schedule of 256 task
+batches with learning rate 2 × 10−5. Each step contains 16
+QAs; 50 steps use CLEVR and 206 use the other five tasks,
+interleaved in a predetermined order.
+The interleaved branch performs all steps, the target-only
+branch keeps the 50 CLEVR steps, and the other-task-only
+branch keeps the remaining 206. Skipped steps do not up-
+date the optimizer. Interleaved and target-only branches use
+the same 800 CLEVR training QAs in the same order. The
+reduced-learning-rate branch retains all steps and uses 10−5
+only on other-task steps. Each branch is evaluated on all
+3,000 CLEVR test inputs.
+Keeping the same 800 target QAs while removing other-
+task updates raises the score from 82.17 to 83.40. Other-
+task-only updates reduce it to 79.60, and halving their learn-
+ing rate yields 82.80 (Table S8).
+19
+
+
+Table S9. Vizcap interventions from M1. QA counts measure
+target exposure; steps count actual optimizer updates.
+Branch
+Vizcap
+QAs
+Steps
+Score
+Initial M1
+0
+0
+59.07
+Interleaved
+688
+256
+59.78
+Target only
+688
+43
+59.89
+Other tasks only
+0
+213
+59.52
+Other-task LR ×0.5
+688
+256
+59.83
+Table S10.
+FLEX M2 source-update effects relative to
+the zero-current-gradient Adam control.
+The target tasks
+are ImageNet200 1, ArxivQA, Vizcap, IconQA, CLEVR, and
+ChemVQA. NLL increases when ∆> 10−5, decreases when
+∆< −10−5, and is otherwise within threshold.
+State
+Pairs
+Higher
+Lower
+Within
+M2, 34 × r8
+396
+123
+140
+133
+For Vizcap, we start from M1 of the same UCIT rank-
+16 trajectory. Branches share the initial model, Adam state,
+and random state and use the same schedule of 256 task
+batches and QA indices as the CLEVR study, with a fixed
+learning rate of 2 × 10−5. There are 43 Vizcap steps (688
+QAs) and 213 other-task steps. The reduced-learning-rate
+branch changes only the latter steps to 10−5. Skipped steps
+perform no optimizer update.
+The initial model and all
+branches are evaluated on the 3,000 Vizcap test inputs using
+the official captioning metric.
+With identical target-task exposure, Vizcap-only updates
+improve over interleaving by 0.11 points; reducing the
+other-task learning rate improves by 0.05 points (Table S9).
+Both interleaved and target-only updates improve over M1.
+D.3. FLEX Single-Step Interventions
+The FLEX diagnostic starts from rank-8 M2.
+Each of
+34 source tasks provides two 16-QA batches, yielding 68
+one-step interventions. Every intervention copies the same
+model, Adam state, and random state, measures answer
+NLL on 200 fixed QAs spanning six target tasks, and re-
+stores the entire initial training state afterward.
+Let δj denote the actual source-batch update and δ0 the
+update retaining the original Adam momentum with zero
+current gradient. The current batch’s additional effect is
+∆batch
+i←j
+= Li(ϑ + δj) −Li(ϑ + δ0).
+(A23)
+Both updates retain Adam’s history, and the difference be-
+tween their readouts isolates the current source batch’s ad-
+ditional effect. Counting other-task batch–target-task pairs
+gives 34 × 2 × 6 −12 = 396, excluding 12 pairs whose
+source and readout task coincide.
+Other-task batches raise the target NLL in 123 pairs and
+lower it in 140, so other-task updates produce both inter-
+ference and positive transfer across source–target pairs (Ta-
+ble S10).
+D.4. The Cost of a Common Checkpoint
+Figure 2 subtracts each task’s highest measured score from
+its training trajectory; negative values show the deficit in
+score points. Stars mark the earliest epoch in ties; visually
+offset markers are linked to their true positions.
+For the measured candidate epochs E and official test
+score Si(e), the gap between task-wise test maxima and the
+best shared checkpoint is
+∆time = 1
+T
+T
+X
+i=1
+max
+e∈E Si(e)
+−max
+e∈E
+1
+T
+T
+X
+i=1
+Si(e) ≥0.
+(A24)
+Nonnegativity follows because each task’s maximum is at
+least its score at any common epoch. Task-wise test maxima
+exceed the best shared checkpoint by 1.033 points on UCIT
+and 0.580 on TriGap (Table S11).
+Benchmark
+Best
+shared
+Task-wise
+maxima
+Gap
+UCIT
+79.242
+80.275
+1.033
+TriGap
+53.361
+53.941
+0.580
+Table S11. Shared and task-wise maxima of M’s test trajectories,
+using rank 16 per expert and candidate epochs {1, 2, 3, 3.5}.
+Task-specific peak epochs differ across the four candi-
+dates. UCIT has two task peaks at each of epochs 2, 3, and
+3.5. TriGap has one at epoch 1, two at epoch 2, five at epoch
+3, and two at epoch 3.5; FloodNetVQA ties at epochs 3 and
+3.5 and is counted at the earlier epoch. P stores parameters
+by task, allowing experts from different training stages to
+coexist.
+D.5. Theoretical Comparison of Joint, Continual,
+and Independent Adaptation
+Setup and Risk Decomposition
+Let Pi denote the test
+distribution of task i ∈{1, . . . , T} (T ≥2) and ℓ(x, y; f) ≥
+0 a per-example loss (e.g., Eq. (A1) or 1−Score for a [0, 1]-
+bounded metric). Let ¯P be the task-balanced mixture sam-
+pling i ∼Unif{1, . . . , T} and (x, y) ∼Pi. Define the
+task-i risk and multi-task risk as
+Ri(f) := E(x,y)∼Pi
+
+ℓ(x, y; f)
+
+,
+R(f) := 1
+T
+T
+X
+i=1
+Ri(f).
+(A25)
+20
+
+
+All identities below hold identically for any fixed task
+weights. Under the matched LoRA A/B parameter budget
+of Supplement B.4, let FS denote single rank-(T ×r) LoRA
+models (shared by S and SeqFT), FM denote T rank-r ex-
+perts with module- and token-wise linear routers (shared by
+M and MoELoRA), and FP denote T rank-r experts com-
+posed via a fixed input-level external router qP (x) ∈∆T −1
+from frozen global features ϕ(x) (Eq. (A12)).
+For independently trained experts {Θ∗
+i }T
+i=1 (which incur
+zero forgetting by Eq. (A22)), define the oracle-routed iso-
+lated risk R∗
+iso :=
+1
+T
+PT
+i=1 Ri(Θ∗
+i ). For any joint model
+J
+∈{S, M} evaluated at checkpoint e ∈E and any
+PureLoRA model P, letting ∆joint(J) := R(J)−R∗
+iso and
+∆route(P) := R(P) −R∗
+iso yields
+R(P) −R(J) = ∆route(P) −∆joint(J),
+(A26)
+where ∆joint(J) further decomposes into the shared-
+checkpoint cost (Eq. (A24)) and net cross-task interference
+versus transfer (Secs. D.1 and D.3):
+∆joint(J) = R(J(e)) −1
+T
+T
+X
+i=1
+min
+e′∈E Ri(J(e′))
+|
+{z
+}
+∆time(J) ≥0
++ 1
+T
+T
+X
+i=1
+h
+min
+e′∈E Ri(J(e′)) −Ri(Θ∗
+i )
+i
+|
+{z
+}
+∆int(J)
+.
+(A27)
+Within-Paradigm Upper Bounds
+Proposition D.5.1 (S vs. SeqFT and M vs. MoELoRA).
+Let R∗
+S := inff∈FS R(f) and R∗
+M := inff∈FM R(f), and
+let f SeqFT ∈FS and f MoELoRA ∈FM be the final models
+after task T. Then
+R∗
+M ≤R∗
+S ≤R(f SeqFT),
+R∗
+M ≤R(f MoELoRA).
+(A28)
+Moreover, for either continual trajectory {f (t)}T
+t=1 ⊂F ∈
+{FS, FM} with joint optimum R∗
+joint, the excess risk de-
+composes as
+R(f (T )) −R∗
+joint = 1
+T
+T −1
+X
+i=1
+
+Ri(f (T )) −Ri(f (i))
+
+|
+{z
+}
+Cumulative Forgetting FCF
++ 1
+T
+T
+X
+i=1
+Ri(f (i)) −R∗
+joint
+|
+{z
+}
+Sequential-Plasticity Gap
+≥0.
+(A29)
+Proof. Feasibility (f SeqFT ∈FS, f MoELoRA ∈FM) and
+the representational inclusion FS ⊆FM (Supplement B.4,
+Eqs. (A16)–(A17)) directly give (A28). Adding and sub-
+tracting 1
+T
+PT −1
+i=1 Ri(f (i)) yields (A29).
+Up to finite-epoch non-convex optimization error, S
+and M therefore serve as hypothesis-space upper bounds
+for SeqFT and MoELoRA, respectively; by (A29), their
+empirical deficit reflects both the sequential-plasticity gap
+and—primarily in practice—cumulative forgetting FCF
+(e.g., MoELoRA 42.00 vs. M 54.81 on FLEX, Table 2).
+Non-Dominance Between Joint Training and PureLoRA
+Proposition D.5.2 (Incomparability of S/M and P). In
+general, FM̸ ⊆FP and FP̸ ⊆FM; moreover, there ex-
+ist task suites where R(P) < R∗
+M ≤R∗
+S as well as suites
+where R∗
+M ≤R∗
+S < R(P).
+Proof. Consider a single adapted linear layer (W0 = 0, κ =
+1, r = 1, d ≥2) with T = 2 and squared loss ℓ(x, y; f) =
+∥h′ −y∥2
+2.
+• FP̸ ⊆FM and R(P) < R∗
+M ≤R∗
+S: Let both tasks
+share the same unit token input h ∈Rd (∥h∥2 = 1)
+while having distinct global features ϕ1̸ = ϕ2 and op-
+posite targets y = +h (task 1) and y = −h (task 2).
+Any f ∈FM depends only on h and produces a single
+vector v = ∆W M(h)h on both tasks, whereas P sets
+∆W ∗
+1,2 = ±hh⊤with exact global routing qP (ϕ1) =
+(1, 0) and qP (ϕ2) = (0, 1), giving
+R(f) = 1
+2
+ ∥v −h∥2
+2 + ∥v + h∥2
+2
+
+= ∥v∥2
+2 + 1 ≥1 > 0 = R(P).
+Hence R(P) = 0 < 1 ≤R∗
+M ≤R∗
+S, and this exact
+mapping lies in FP \ FM.
+• FM̸ ⊆FP and R∗
+M ≤R∗
+S < R(P): Fix a constant
+global feature ϕ(x) ≡ϕ0. Every f ∈FP uses a con-
+stant weight vector q0 = qP (ϕ0) ∈∆1 and is there-
+fore strictly linear in h (h 7→∆W(q0)h). By contrast,
+FM contains nonlinear token-routed maps such as h 7→
+softmax(e⊤
+1 h, 0)1(e1e⊤
+1 )h (where f(−e1)̸ = −f(e1)),
+proving FM̸ ⊆FP .
+Now let task 1 have (h, y) =
+(e1, e1) and task 2 have (h, y) = (e2, e2) for orthonormal
+e1 ⊥e2. Any rank-1 minimizer ∆W ∗
+i of task i satisfies
+∆W ∗
+i ei = ei, so ∆W ∗
+i = eiv⊤
+i with v⊤
+i ei = 1 (i = 1, 2).
+Under any constant router q0 = (q1, q2) ∈∆1, orthogo-
+nality gives
+∥∆W(q0)e1 −e1∥2
+2
+= (q1 −1)2 + q2
+2(v⊤
+2 e1)2 ≥(q1 −1)2,
+∥∆W(q0)e2 −e2∥2
+2
+= (q2 −1)2 + q2
+1(v⊤
+1 e2)2 ≥(q2 −1)2,
+21
+
+
+whence R(P) ≥1
+2[(q1 −1)2 + (q2 −1)2] ≥1
+4. Mean-
+while, S (rank 2r = 2) takes ∆W S = e1e⊤
+1 + e2e⊤
+2 ,
+yielding R∗
+M = R∗
+S = 0 < 1
+4 ≤R(P).
+Routing Thresholds for Hard and Soft Composition
+Let Ri := Px∼Pi(ˆi(x) = i) and ¯R :=
+1
+T
+PT
+i=1 Ri de-
+note task-averaged strict matching accuracy; the sample-
+weighted percentage R in Sec. 6.1 equals 100 ¯R on task-
+balanced benchmarks (UCIT) and is its sample-weighted
+counterpart on TriGap and FLEX. For hard routing (qj =
+1[j = ˆi(x)]), define the conditional misrouting penalty and
+its upper bound Bmax := maxi max(0, δmis
+i
+), where
+δmis
+i
+:= EPi
+
+ℓ(x, y; Θ∗
+ˆi(x)) −ℓ(x, y; Θ∗
+i ) | ˆi(x)̸ = i
+
+.
+For soft routing (∆W(q) = PT
+j=1 qj∆Wj with q(x; α) =
+softmax(αs(x))), let G :=
+1
+T
+PT
+i=1 EPi[qi(x)] ∈[0, 1]
+(reported in percent as 100G in Sec. 6.1), and for γ > 0
+define the γ-margin routing accuracy
+¯R(γ) := 1
+T
+T
+X
+i=1
+PPi
+
+si(x) −max
+j̸=i sj(x) ≥γ
+
+.
+Theorem D.5.3 (Routing Thresholds for R(P) < R(J)).
+Assume ∆joint(J) > 0.
+1. Hard routing: The routing excess risk satisfies
+∆route(Phard) = 1
+T
+T
+X
+i=1
+(1 −Ri) δmis
+i
+≤(1 −¯R) Bmax.
+(A30)
+Hence, when Bmax > 0, R(Phard) < R(J) holds when-
+ever
+¯R > 1 −∆joint(J)
+Bmax
+.
+(A31)
+Conversely, if δmis
+i
+≥bmin > 0 for all i, then ¯R >
+1 −∆joint(J)/bmin is necessary.
+2. Soft routing:
+Suppose ∆W
+7→
+ℓ(x, y; ∆W) is
+Li-Lipschitz on conv{∆Wj},
+and let Cmax
+:=
+maxi
+ Li maxj̸=i ∥∆Wj −∆Wi∥
+
+> 0 and τ
+:=
+∆joint(J)/Cmax. Then
+∆route(Psoft) ≤Cmax(1 −G),
+(A32)
+so R(Psoft) < R(J) whenever G > 1 −τ. Moreover,
+for any α, γ > 0,
+1 −G(α) ≤
+ 1 −¯R(γ)
+
++ ¯R(γ)
+(T −1)e−αγ
+1 + (T −1)e−αγ ,
+(A33)
+which guarantees R(Psoft(α)) < R(J) for τ ∈(0, 1)
+whenever
+¯R(γ) > 1 −τ,
+α > 1
+γ ln
+ (T −1)(1 −τ)
+τ −(1 −¯R(γ))
+
+.
+(A34)
+Proof. (1) Conditioning on ˆi(x)̸ = i yields Ri(Phard) −
+Ri(Θ∗
+i ) = (1 −Ri)δmis
+i
+; averaging over i gives (A30), and
+substituting into (A26) gives (A31) and the necessity bound.
+(2) Since ∆W(q(x)) −∆Wi = P
+j̸=i qj(x)(∆Wj −
+∆Wi), Lipschitz continuity and the triangle inequality yield
+ℓ(x, y; ∆W(q)) −ℓ(x, y; ∆Wi)
+≤Li∥∆W(q) −∆Wi∥
+≤Li
+
+max
+j̸=i ∥∆Wj −∆Wi∥
+
+(1 −qi(x)),
+whose expectation gives (A32).
+On the margin event
+Ei,γ := {si(x) −maxj̸=i sj(x) ≥γ}, monotonicity of
+u/(1 + u) gives
+1 −qi(x; α) ≤
+(T −1)e−αγ
+1 + (T −1)e−αγ ,
+while 1 −qi(x; α) ≤1 on Ec
+i,γ. Taking expectations and
+averaging over i proves (A33); requiring the right-hand side
+of (A33) to be strictly below τ solves directly to (A34).
+Why Finite-Scale Soft Routing Can Outperform Hard
+Routing
+Proposition D.5.4 (Soft vs. Hard Routing under Imper-
+fect Matching). Suppose ℓ(x, y; ∆W) is locally convex
+on conv{∆Wj} (e.g., in the linearized LoRA regime) and
+|ℓ(x, y; ∆Wj) −ℓ(x, y; ∆Wˆi(x))| ≤B for all j. Write
+ˆi := ˆi(x) and define the harmful non-top-1 set H(x, y) :=
+{j̸ = ˆi : ℓ(x, y; ∆Wj) > ℓ(x, y; ∆Wˆi)}. Then for every
+input x,
+ℓ(x, y; ∆W(q(x; α))) −ℓ(x, y; ∆Wˆi)
+≤
+X
+j̸=ˆi
+qj(x; α)
+ ℓ(x, y; ∆Wj) −ℓ(x, y; ∆Wˆi)
+
+.
+(A35)
+Assume further that: (i) all harmful alternatives maintain a
+uniform score margin, i.e., sˆi(x) −sj(x) ≥γ+ > 0 for ¯P-
+a.e. (x, y, i) and all j ∈H(x, y); and (ii) there exists a sub-
+set U with pU := ¯P(U) > 0 on which inputs are misrouted
+(ˆi̸ = i) with smaller gap sˆi(x) −si(x) ≤γ−< γ+ (0 ≤
+γ−) and strictly lower source-expert loss ℓ(x, y; ∆Wˆi) −
+ℓ(x, y; ∆Wi) ≥δ > 0. Then R(Psoft(α)) < R(Phard)
+holds for every finite α satisfying
+α >
+1
+γ+ −γ−
+ln
+BT(T −1)
+δ pU
+
+.
+(A36)
+Proof. Jensen’s
+inequality
+gives
+ℓ(∆W(q))
+≤
+PT
+j=1 qjℓ(∆Wj);
+subtracting
+ℓ(∆Wˆi)
+yields
+(A35).
+For every harmful expert j
+∈
+H(x, y),
+qj(x; α) ≤e−α(sˆi−sj) ≤e−αγ+, so the positive terms in
+(A35) sum to at most B(T −1)e−αγ+. All remaining terms
+22
+
+
+(j /∈H(x, y)) are non-positive; on U, the source expert
+satisfies i /∈H(x, y), ℓi −ℓˆi ≤−δ, and
+qi(x; α) =
+e−α(sˆi−si)
+PT
+k=1 eα(sk−sˆi) ≥1
+T e−αγ−.
+Taking expectation over ¯P gives
+R(Psoft(α)) −R(Phard)
+≤B(T −1)e−αγ+ −δ pU
+T
+e−αγ−,
+which is strictly negative for all finite α obeying (A36).
+Connection to Benchmarks and PureLoRA+
+By (A34),
+controlling dilution requires α to scale as γ−1 ln(T −1).
+On UCIT (T = 6) and TriGap (T = 10), distinct instruc-
+tions yield large γ, giving R > 99% and 100G > 93%
+at α = 28 so that ∆route(P) ≪∆joint(J) and P sur-
+passes S and M (Table 4a). On 34-task FLEX, larger T and
+shared answer-format prompts shrink γ and reduce 100G
+to ≈60%, causing default P to trail M at three epochs;
+eliminating routing error on the FLEX ImageNet diagnostic
+subset (Table 4b) raises P from 60.63% to 85.94% versus
+M’s 80.94%, confirming a positive task-level joint deficit
+(Ri(M) > Ri(Θ∗
+i )) on these subtasks. Correspondingly,
+ECS retains task-specific validation optima, bypassing the
+shared-checkpoint constraint ∆time(J) and lowering R∗
+iso
+(thereby enlarging ∆joint(J)); WPM enlarges γ and ¯R(γ);
+and RSC learns a finite α∗that raises G(α) without trigger-
+ing the α →∞hard-routing error amplification character-
+ized by Proposition D.5.4 (matching Fig. 3: soft 56.272 vs.
+hard 54.261).
+E. Qualitative Results
+Table S12 compares PureLoRA and PureLoRA+ on the
+same FLEX inputs, showing four improvements, one re-
+gression, and one persistent error. Answers are evaluated
+with each task’s official scorer.
+E.1. Representative Improvements
+Cases (a)–(d) cover object recognition, counting with an
+instructed addition, chart reading, and text recognition.
+PureLoRA+ identifies a tick rather than an acorn, correctly
+counts two existing balls plus three added balls, counts all
+three chart bars, and transcribes “ALLEN” without drop-
+ping a letter. In (a), the highest-weight expert changes from
+ImageNet200 5 to the source ImageNet200 1 expert.
+In
+(b)–(d), the highest-weight expert already belongs to the
+source task under both systems. Improvements appear both
+when the top-ranked expert changes and when its identity
+stays fixed.
+E.2. Failure Cases
+In (e), PureLoRA+ counts four bars instead of five, while
+PureLoRA answers correctly. Its ChartQA expert receives
+97.31% of the weight. In (f), both systems answer eight
+for three existing cubes plus six added cubes, even though
+PureLoRA+ assigns nearly all weight to CLEVR. Counting
+remains incorrect in both cases despite high source-expert
+weights.
+23
+
+
+(a) ImageNet200 1
+What is the object in the image?
+Reference: tick
+PureLoRA: acorn
+PureLoRA+: tick
+Source weight: 17.84% →30.74%
+(b) CLEVR
+Add 3 balls. How many balls exist?
+Reference: 5
+PureLoRA: 4
+PureLoRA+: 5
+Source weight: 97.32% →100.00%
+(c) ChartQA
+How many bars are shown in the chart?
+Reference: 3
+PureLoRA: 2
+PureLoRA+: 3
+Source weight: 32.29% →99.00%
+(d) ACL-OCR
+what is written in the image?
+Reference: ALLEN
+PureLoRA: alen
+PureLoRA+: allen
+Source weight: 34.16% →59.01%
+(e) ChartQA
+How many bars are there in the graph?
+Reference: 5
+PureLoRA: 5
+PureLoRA+: 4
+Source weight: 9.70% →97.31%
+(f) CLEVR
+Add 6 cubes. How many cubes are left?
+Reference: 9
+PureLoRA: 8
+PureLoRA+: 8
+Source weight: 97.62% →100.00%
+Table S12. FLEX examples: (a)–(d) improvements, (e) a regression, and (f) a persistent error. Correct model answers are bold. Source
+weight is the source-task expert’s weight under PureLoRA and PureLoRA+. Questions omit common answer-format instructions.
+F. Routing Time and Storage
+WPM and RSC operate on cached frozen features and
+source labels.
+RSC fits its scalar objective without
+generative-model forward passes. Table S13 reports their
+time and storage costs at FLEX’s final 34-task stage.
+CPU timings use preloaded features on an Intel Xeon
+processor, excluding file I/O and feature extraction. Fit-
+ting and calibration use four threads and median component
+times from three runs after one warm-up; calibration sums
+score-construction and Newton times. Batch-one routing
+uses one thread and reports the median of 816 requests after
+16 warm-up requests per method.
+WPM fitting takes 0.94 s from cached features. Score
+construction and RSC optimization take 0.43 s with co-
+sine matching and 0.94 s with WPM. Computing expert
+weights takes 0.302 ms per input with WPM, compared
+with 0.094 ms for NCM. RSC uses the same online soft-
+max.
+With lossless feature encoding and symmetric-matrix
+24
+
+
+(a) Time cost
+Method
+Statistics
+(s)
+Calibration
+(s)
+Weights
+(ms/input)
+NCM×28
+0.48
+–
+0.094
++ WPM
+0.94
+–
+0.302
++ RSC
+0.48
+0.43
+0.094
++ WPM + RSC
+0.94
+0.94
+0.302
+(b) Additional storage
+Method
+Inference
+(MiB)
+Total
+(MiB)
+Total
+(% of 34 LoRAs)
+NCM×28
+0.00
+0.00
+0.00
++ WPM
+2.10
+37.02
+2.86
++ RSC
+0.00
+35.10
+2.71
++ WPM + RSC
+2.10
+69.86
+5.39
+Table S13. FLEX routing time and extra storage, sharing CLIP
+features and lossless encoding. Storage is relative to NCM×28;
+total includes retained features. Each rank-8 BF16 LoRA occupies
+38.125 MiB; all 34 occupy 1,296.25 MiB. CPU timing settings are
+described in this section.
+packing, WPM+RSC adds 2.10 MiB of inference state and
+69.86 MiB including retained features, relative to equally
+encoded NCM. The latter is 5.39% of the 34-expert BF16
+LoRA pool.
+G. Centered Cosine, Diagonal Covariance, and
+Full WPM
+This ablation examines which components of WPM im-
+prove expert matching on FLEX: removing a feature com-
+ponent shared across tasks, weighting feature dimensions
+by their within-task variation, or additionally modeling cor-
+relations between dimensions. We compare three matching
+geometries after all 34 tasks.
+For modality m, let µm
+i
+be the prototype of task i, cm
+the mean of all geometry features, and bΣm the OAS-shrunk
+covariance estimate [7] of within-task residuals. Each con-
+dition applies the same transform to a query feature and ev-
+ery eligible task prototype after centering by cm and before
+computing cosine similarity: centered cosine uses the iden-
+tity transform; diagonal covariance scales each dimension
+by the inverse square root of the corresponding diagonal en-
+try of bΣm; and full WPM applies bΣ−1/2
+m
+. The latter two use
+the same covariance estimate.
+Matching geometry
+M ↑
+G ↑
+R ↑
+Centered cosine
+59.05
+73.11
+81.06
+Diagonal covariance
+59.13
+73.80
+81.75
+Full WPM
+59.85
+79.73
+85.68
+Table S14. Matching-geometry ablation after all 34 FLEX tasks
+(seed 42, rank-8 ECS expert pool). M is the equally weighted
+mean of official task test scores; G is the task-averaged source-
+expert weight; R is the sample-weighted strict source-expert
+matching rate.
+Compared with centered cosine, diagonal covariance in-
+creases M by 0.08 points, G by 0.70 percentage points,
+and R by 0.69 percentage points. Compared with diagonal
+covariance, full WPM increases the three metrics by 0.72
+points, 5.93 percentage points, and 3.93 percentage points,
+respectively.
+H. Performance as the Task Sequence Grows
+Final-stage scores show performance only after all tasks
+have been learned and do not reveal how earlier tasks be-
+have as new experts are added. We therefore track scores
+on fixed task test sets and the mean score over seen tasks
+during the FLEX sequence.
+We compare PureLoRA and PureLoRA+ at stages t ∈
+{1, 5, 9, 13, 17, 21, 25, 29, 33, 34}. Four panels in Fig. S1
+show ImageNet200 1, Vizcap, IconQA, and CLEVR, each
+on the same complete official test set at every sampled stage
+after its introduction.
+The fifth panel shows the equally
+weighted mean of official scores over all tasks seen by stage
+t:
+Mt = 1
+t
+t
+X
+i=1
+S(t)
+i ,
+(A37)
+where S(t)
+i
+is the official test score of task i at stage t.
+PureLoRA uses the standard one-epoch, full-training-data
+expert pool with NCM routing, whereas PureLoRA+ uses
+ECS-selected experts with WPM and RSC. Here we com-
+pare the full PureLoRA and PureLoRA+ pipelines across
+stages.
+PureLoRA+ reaches a final seen-task mean of 59.85,
+compared with 54.60 for PureLoRA, while the representa-
+tive tasks follow different trajectories. On ImageNet200 1,
+the two methods score 85.03 and 83.47 at stage 1, then
+76.90 and 55.87 at stage 5, respectively. Their gap therefore
+widens mainly as the first five tasks are introduced and re-
+mains substantial through stage 34, where they score 72.90
+and 54.03. On Vizcap, PureLoRA+ and PureLoRA score
+60.19 and 60.44 at stage 9, respectively, but 60.19 and 56.63
+at stage 13; the widening gap coincides with a decline in
+PureLoRA’s score. PureLoRA+ leads on CLEVR from its
+first sampled stage, reaching 71.43 versus 61.57 at stage 34.
+25
+
+
+1
+5
+9
+13
+17
+21
+25
+29
+34
+Number of seen tasks
+0
+25
+50
+75
+100
+Official score
+PureLoRA
+PureLoRA+
+(a) ImageNet200 1
+1
+5
+9
+13
+17
+21
+25
+29
+34
+Number of seen tasks
+0
+25
+50
+75
+100
+Official score
+PureLoRA
+PureLoRA+
+(b) Vizcap
+1
+5
+9
+13
+17
+21
+25
+29
+34
+Number of seen tasks
+0
+25
+50
+75
+100
+Official score
+PureLoRA
+PureLoRA+
+(c) IconQA
+1
+5
+9
+13
+17
+21
+25
+29
+34
+Number of seen tasks
+0
+25
+50
+75
+100
+Official score
+PureLoRA
+PureLoRA+
+(d) CLEVR
+1
+5
+9
+13
+17
+21
+25
+29
+34
+Number of seen tasks
+0
+25
+50
+75
+100
+Official score
+PureLoRA
+PureLoRA+
+(e) Seen-task mean Mt
+Figure S1. Performance at ten sampled stages of the 34-task FLEX sequence. Panels (a)–(d) use each task’s fixed, complete official test
+set from the first sampled stage after its introduction; panel (e) averages the official scores of all tasks seen at each stage. ImageNet200 1,
+IconQA, and CLEVR use Accuracy; Vizcap uses the official caption Average. PureLoRA uses one-epoch experts trained on all available
+task-training examples and NCM routing. PureLoRA+ uses ECS-selected experts trained on fitting splits and WPM+RSC routing. Stage-
+34 points correspond to the final evaluations in Table 2. All panels share a 0–100 vertical scale and report results from seed 42.
+ImageNet and the classification tasks introduced after it
+share the same prompt format and require fine-grained class
+names as output. At stage 5, PureLoRA assigns an average
+weight of about 37.9% to the expert originating from Ima-
+geNet200 1, compared with about 75.1% for PureLoRA+.
+PureLoRA assigns an average weight of about 28.9% to the
+ImageNet200 2 expert, which is the top-choice expert for
+824 of the 3,000 test samples, making it the main competing
+expert. Per-sample results also show that some PureLoRA
+errors produce names that are semantically related but do
+not match the target class, such as fish for tench and shark
+for great white shark. Thus, the two methods show a large
+gap on this test set, of about 18 points.
+On the Vizcap test set, both methods route almost all in-
+puts to the correct expert at stage 9, and their scores are also
+close (60.19 versus 60.44). By stage 13, the average weight
+PureLoRA assigns to the Vizcap expert falls to about 84%,
+but it remains the top-choice expert for the vast majority
+26
+
+
+of samples; the final gap is 3.81 points. Additionally, under
+the same WPM/RSC routing, replacing the single-epoch ex-
+pert with the ECS expert improves the score by only 0.96
+points. These results suggest that the Vizcap expert is al-
+ready strong, that a single epoch of training is largely suf-
+ficient, and that extended training brings limited additional
+gains.
+I. Task-Wise Epochs Selected by ECS
+Tables S15 and S16 list the checkpoint epochs retained by
+ECS for rank-8 experts in the main experiments.
+UCIT
+and TriGap use seed 42 and candidate epochs {1, 2, 3, 3.5};
+FLEX uses seeds 42–44 and candidate epochs {1, 2, 3}.
+Different tasks select different epochs.
+On UCIT,
+Flickr30k retains epoch 1, Vizcap epoch 2, and ImageNet-R
+epoch 3.5. On TriGap, PMCVQA retains epoch 1, ChartQA
+and InfographicVQA epoch 2, and IconQA, ChemVQA,
+and CLEVR epoch 3.5. The validation scores explain these
+selections: UCIT Flickr30k scores 42.75 at both epochs 1
+and 2, then drops to 39.91 at epoch 3.5; TriGap CLEVR
+rises from 52.73 at epoch 1 to 66.02 at epoch 3.5.
+On FLEX, 14, 15, and 16 of the 34 tasks retain a check-
+point before epoch 3 for seeds 42, 43, and 44, respectively.
+Thirteen tasks select the same epoch across all three seeds,
+while the selections differ for the other 21. For example,
+TextVQA selects epochs 1, 3, and 2, respectively, whereas
+OKVQA selects epoch 1 in all three runs.
+UCIT task
+Epoch
+TriGap task
+Epoch
+ImageNet-R
+3.5
+PMCVQA
+1
+ArxivQA
+3
+DocVQA
+3
+Vizcap
+2
+ChartQA
+2
+IconQA
+3
+IconQA
+3.5
+CLEVR
+3
+InfographicVQA
+2
+Flickr30k
+1
+ArxivQA
+3
+Roadside
+3
+ChemVQA
+3.5
+FloodNetVQA
+3
+CLEVR
+3.5
+Table S15. ECS-retained checkpoint epochs on UCIT and TriGap
+(seed 42, rank-8 experts). Tasks follow their sequence order; se-
+lection uses official validation generation scores.
+FLEX task
+Seed 42
+Seed 43
+Seed 44
+ImageNet200 1
+3
+3
+3
+ImageNet200 2
+3
+2
+3
+ImageNet200 3
+3
+3
+3
+ImageNet200 4
+3
+2
+2
+ImageNet200 5
+3
+2
+3
+ArxivQA
+2
+3
+2
+Vizcap
+3
+2
+1
+IconQA
+3
+3
+3
+CLEVR
+3
+3
+3
+Flickr30k
+2
+1
+2
+ScienceQA
+3
+3
+3
+TextVQA
+1
+3
+2
+GQA
+3
+2
+2
+VQAv2
+2
+1
+2
+OCRVQA
+3
+1
+2
+PMCVQA
+2
+3
+1
+DocVQA
+3
+3
+2
+ChartQA
+2
+2
+3
+InfographicVQA
+2
+2
+2
+Roadside
+2
+3
+3
+ChemVQA
+3
+3
+3
+FloodNetVQA
+3
+3
+3
+AI2D
+3
+3
+2
+AOKVQA
+2
+1
+2
+OKVQA
+1
+1
+1
+ArtVQA
+2
+1
+1
+MathVista
+2
+3
+3
+PathVQA
+2
+3
+3
+PlantVillageVQA
+3
+2
+3
+SLAKE
+3
+3
+3
+VQARAD
+3
+3
+3
+ACL-OCR
+3
+3
+3
+TQA
+2
+1
+1
+StockQA
+3
+3
+3
+Table S16. ECS-retained checkpoint epochs on FLEX for training
+seeds 42–44 (rank-8 experts). Each seed selects from {1, 2, 3}
+using its own official validation generation scores on the shared
+split. Task names follow the display names in the main paper.
+27
